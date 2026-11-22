@@ -415,6 +415,65 @@ describe('the tools', () => {
     expect(input.body).toMatchObject({ input: 'go\r', useMux: true, wait: true, waitTimeout: DEFAULT_WAIT_MS });
   });
 
+  it('send_prompt reports a Stop hook as a definite end of turn', async () => {
+    const fake = fakeCodeman(undefined, {
+      'POST /api/v1/sessions/*': () =>
+        ok({ delivered: true, wait: { signal: 'stop', until: ['stop', 'idle', 'exit'] } }),
+    });
+    const { tools } = runner(config({ allowAnySession: true }), fake);
+    const result = await tools.run('send_prompt', { session_id: USERS, text: 'go' });
+    expect({ outcome: result.structured?.outcome, signal: result.structured?.signal }).toEqual({
+      outcome: 'finished',
+      signal: 'stop',
+    });
+    expect(String(result.structured?.note)).toContain('finished its turn');
+  });
+
+  it.each([{ until: ['stop', 'idle', 'exit'] }, { until: ['idle', 'exit'] }])(
+    'send_prompt reports idle as not definite when until is $until',
+    async ({ until }) => {
+      const fake = fakeCodeman(undefined, {
+        'POST /api/v1/sessions/*': () => ok({ delivered: true, wait: { signal: 'idle', until } }),
+      });
+      const { tools } = runner(config({ allowAnySession: true }), fake);
+      const result = await tools.run('send_prompt', { session_id: USERS, text: 'go' });
+      expect({ outcome: result.structured?.outcome, signal: result.structured?.signal }).toEqual({
+        outcome: 'finished',
+        signal: 'idle',
+      });
+      expect(String(result.structured?.note)).toContain('not definite');
+      expect(String(result.structured?.note)).not.toContain('finished its turn');
+    }
+  );
+
+  it('send_prompt does not claim a finished turn when a wait including stop times out', async () => {
+    const fake = fakeCodeman(undefined, {
+      'POST /api/v1/sessions/*': () =>
+        ok({ delivered: true, wait: { signal: null, until: ['stop', 'idle', 'exit'], timedOut: true } }),
+    });
+    const { tools } = runner(config({ allowAnySession: true }), fake);
+    const result = await tools.run('send_prompt', { session_id: USERS, text: 'go' });
+    expect({ outcome: result.structured?.outcome, signal: result.structured?.signal }).toEqual({
+      outcome: 'still_working',
+      signal: null,
+    });
+    expect(String(result.structured?.note)).not.toContain('finished its turn');
+  });
+
+  it('send_prompt does not claim a finished turn when exit resolves a wait including stop', async () => {
+    const fake = fakeCodeman(undefined, {
+      'POST /api/v1/sessions/*': () =>
+        ok({ delivered: true, wait: { signal: 'exit', until: ['stop', 'idle', 'exit'] } }),
+    });
+    const { tools } = runner(config({ allowAnySession: true }), fake);
+    const result = await tools.run('send_prompt', { session_id: USERS, text: 'go' });
+    expect({ outcome: result.structured?.outcome, signal: result.structured?.signal }).toEqual({
+      outcome: 'exited',
+      signal: 'exit',
+    });
+    expect(String(result.structured?.note)).not.toContain('finished its turn');
+  });
+
   it('send_prompt reports a still-working timeout and a dead pane distinctly', async () => {
     const slow = fakeCodeman(undefined, {
       'POST /api/v1/sessions/*': () => ok({ delivered: true, wait: { signal: null, timedOut: true } }),
