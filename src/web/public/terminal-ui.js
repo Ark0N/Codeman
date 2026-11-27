@@ -2553,7 +2553,9 @@ Object.assign(CodemanApp.prototype, {
           }
         }
 
-        if (self._supportsCodexResponseFiles?.(getSessionId())) {
+        // Sidebar file tabs belong to the Codex files setting (_codexFilePreviewsEnabled): off,
+        // the row keeps master's links and its clicks reach Codex untouched.
+        if (self._supportsCodexResponseFiles?.(getSessionId()) && self._codexFilePreviewsEnabled?.()) {
           const sidebar = codexSidebarFileRow(terminal, bufferLineNumber - 1);
           if (sidebar) {
             const lineEnd = bufferLineNumber * terminal.cols + terminal.cols;
@@ -6552,6 +6554,8 @@ Object.assign(CodemanApp.prototype, {
     const col = pos.col - 1;
     const sidebar = codexSidebarFileRow(terminal, row - 1);
     if (sidebar && col > sidebar.divider) {
+      // A sidebar tab click is taken only with the Codex files setting on; off, it reaches Codex.
+      if (!this._codexFilePreviewsEnabled?.()) return null;
       const entry = sidebar.entries.find(({ start, end }) => col >= start && col < end);
       return entry ? { ...entry, row, sidebar: true } : null;
     }
@@ -6569,19 +6573,33 @@ Object.assign(CodemanApp.prototype, {
     return label && label.length <= 240 ? { label, row, start, end } : null;
   },
 
+  /**
+   * The parsed conversation behind a Codex click. `context=full` makes the server read and parse
+   * the whole rollout, so the messages are kept for the session until its next turn: one entry
+   * (the last session asked about), reused only while the session is idle and its `lastSubmitAt`
+   * is unchanged. A working session's rollout is still growing, so it is never cached.
+   */
+  async _codexResponseMessages(sessionId) {
+    const session = this.sessions?.get?.(sessionId);
+    const key = session?.status === 'idle' ? `${session.lastSubmitAt || 0}` : null;
+    const cached = this._codexResponseMessagesCache;
+    if (key && cached?.sessionId === sessionId && cached.key === key) return cached.messages;
+    const response = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}/last-response?context=full`, {
+      signal: AbortSignal.timeout(3000),
+    });
+    if (!response.ok) return null;
+    const { data } = await response.json();
+    const messages = Array.isArray(data?.messages) ? data.messages : null;
+    this._codexResponseMessagesCache = key && messages ? { sessionId, key, messages } : null;
+    return messages;
+  },
+
   async _openCodexTerminalResponseFile(terminal, sessionId, point, clicked, stillCurrent, forward) {
     let path;
     try {
-      const response = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}/last-response?context=full`, {
-        signal: AbortSignal.timeout(3000),
-      });
-      if (response.ok) {
-        const { data } = await response.json();
-        if (!stillCurrent()) return;
-        if (Array.isArray(data?.messages)) {
-          path = this._findCodexResponseFile(data.messages, clicked.label, sessionId, clicked.sidebar);
-        }
-      }
+      const messages = await this._codexResponseMessages(sessionId);
+      if (!stillCurrent()) return;
+      if (messages) path = this._findCodexResponseFile(messages, clicked.label, sessionId, clicked.sidebar);
     } catch {
       // Preserve the native click if the transcript cannot be resolved.
     }
@@ -6596,7 +6614,12 @@ Object.assign(CodemanApp.prototype, {
 
   // Desktop counterpart of the touchend tap branch: hand-encode an SGR report
   // for a plain left-click when the server strips mouse DECSETs (see
-  // _shouldReportMouseToCli). Every skip below is a click that already has
+  // _shouldReportMouseToCli). In a session whose CLI publishes a Codex rollout
+  // transcript, a plain click on an underlined label (or, with the Codex files
+  // setting on, on a sidebar file tab) is first resolved against the
+  // conversation (_openCodexTerminalResponseFile): a single previewable file
+  // opens in the preview, anything else is forwarded as the SGR report below
+  // once the lookup settles. Every skip below is a click that already has
   // a meaning elsewhere: synthetic/compat clicks after a touch tap (touchend
   // reported already), modified clicks (shift keeps xterm's selection
   // override), double/triple clicks (word/line selection), drag-selections,
@@ -6636,8 +6659,11 @@ Object.assign(CodemanApp.prototype, {
       return;
     }
 
+    // A second click (a double-click selecting the word) supersedes this one through the
+    // selection it leaves: it returns at `ev.detail !== 1` before it can replace `click`.
     const stillCurrent = () =>
       this._codexTerminalLinkClicks.get(terminal) === click &&
+      !terminal.hasSelection?.() &&
       (target.sessionId ? terminal.element?.isConnected : this.activeSessionId === sessionId && this.terminal === terminal);
     void this._openCodexTerminalResponseFile(terminal, sessionId, { clientX, clientY }, link, stillCurrent, forward)
       .catch((error) => console.error('Unable to open Codex terminal response file:', error));

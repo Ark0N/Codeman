@@ -509,6 +509,7 @@ describe('terminal touch tap mouse guard', () => {
         getCell: (column: number) => ({ getWidth: () => 1, isUnderline: () => column >= 2 && column < 12 }),
       };
     };
+    app._supportsCodexResponseFiles = () => true;
     app._openCodexTerminalResponseFile = vi.fn().mockResolvedValue(undefined);
     app._sendSyntheticSgrTap = vi.fn();
 
@@ -524,13 +525,18 @@ describe('terminal touch tap mouse guard', () => {
     expect(app._openCodexTerminalResponseFile).toHaveBeenCalledWith(
       app.terminal,
       'sess-1',
-      session,
       { clientX: 40, clientY: 10 },
       { label: 'Word brief', row: 1, start: 2, end: 12 },
       expect.any(Function),
       expect.any(Function)
     );
     expect(app._sendSyntheticSgrTap).not.toHaveBeenCalled();
+    // A double-click selects the word: its second click returns before it can supersede
+    // this one, so the selection it leaves is what makes the pending lookup stale.
+    const stillCurrent = app._openCodexTerminalResponseFile.mock.calls[0][4];
+    expect(stillCurrent()).toBe(true);
+    app.terminal.hasSelection = () => true;
+    expect(stillCurrent()).toBe(false);
   });
 
   it('desktop click: skips clicks that already have a meaning elsewhere', () => {

@@ -605,6 +605,8 @@ Object.assign(CodemanApp.prototype, {
     // in the template, so an unchecked box and a hidden button stay consistent).
     document.getElementById('appSettingsShowSessionButton').checked = settings.showSessionButton ?? defaults.showSessionButton ?? false;
     document.getElementById('appSettingsShowAwayDigestButton').checked = settings.showAwayDigestButton ?? defaults.showAwayDigestButton ?? false;
+    // Codex files (Response files button, sidebar file tabs, Dock): per-device, default OFF.
+    document.getElementById('appSettingsCodexFilePreviews').checked = settings.codexFilePreviewsEnabled ?? defaults.codexFilePreviewsEnabled ?? false;
     document.getElementById('appSettingsShowCronButton').checked = settings.showCronButton ?? defaults.showCronButton ?? false;
     document.getElementById('appSettingsShowGitStatus').checked = settings.showGitStatus ?? defaults.showGitStatus ?? false;
     document.getElementById('appSettingsGitStatusTree').checked = settings.gitStatusTree ?? defaults.gitStatusTree ?? true;
@@ -3163,6 +3165,7 @@ Object.assign(CodemanApp.prototype, {
       spawnedTabsFollowParent: document.getElementById('appSettingsSpawnedTabsFollowParent').checked,
       showSessionButton: document.getElementById('appSettingsShowSessionButton').checked,
       showAwayDigestButton: document.getElementById('appSettingsShowAwayDigestButton').checked,
+      codexFilePreviewsEnabled: document.getElementById('appSettingsCodexFilePreviews').checked,
       showCronButton: document.getElementById('appSettingsShowCronButton').checked,
       showGitStatus: document.getElementById('appSettingsShowGitStatus').checked,
       gitStatusTree: document.getElementById('appSettingsGitStatusTree').checked,
@@ -3480,6 +3483,8 @@ Object.assign(CodemanApp.prototype, {
       // SettingsUpdateSchema (.strict()), so sending them would 400 the PUT.
       showSessionButton: _ssb,
       showAwayDigestButton: _adb,
+      // Codex files extras (app.js _codexFilePreviewsEnabled): per-device, absent from the .strict() schema.
+      codexFilePreviewsEnabled: _cfp,
       showCronButton: _crb,
       // Per-device bottom-bar indicator, absent from SettingsUpdateSchema (.strict()): it must not reach the PUT.
       showGitStatus: _sgs,
@@ -4842,6 +4847,11 @@ Object.assign(CodemanApp.prototype, {
       awayDigestBtn.classList.toggle('btn-away-digest--hidden', !showAwayDigestButton);
     }
 
+    // Codex files (Response files button, sidebar file tabs, Dock) — opt-in, hidden by default.
+    // Switching it off takes a docked preview back to floating.
+    this._syncResponseFilesButton?.();
+    if (!this._codexFilePreviewsEnabled?.()) this._setFilePreviewDocked?.(false);
+
     // Cron button (footer toolbar) — opt-in, hidden by default. Same marker pattern.
     const showCronButton = settings.showCronButton ?? defaults.showCronButton ?? false;
     const cronBtn = document.querySelector('.btn-cron');
@@ -5217,7 +5227,7 @@ Object.assign(CodemanApp.prototype, {
       'language',
       'terminalWheelLocalScrollback',
       'autoCopySelection', 'copyStripMargin',
-      'showSessionButton', 'showAwayDigestButton', 'showCronButton', 'showGitStatus', 'gitStatusTree', 'gitStatusMaxRepos', 'gitStatusTimeoutSeconds', 'showEditHistory',
+      'showSessionButton', 'showAwayDigestButton', 'codexFilePreviewsEnabled', 'showCronButton', 'showGitStatus', 'gitStatusTree', 'gitStatusMaxRepos', 'gitStatusTimeoutSeconds', 'showEditHistory',
       'showTabDetachButton',
       'showTabNewButton',
       'mobileOverviewEnabled',

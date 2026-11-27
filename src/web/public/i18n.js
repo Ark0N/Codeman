@@ -487,6 +487,9 @@
     'CPU MHz': 'CPU 频率',
     'Lifecycle Log': '生命周期日志',
     'Response Viewer': '回复查看器',
+    'Codex files': 'Codex 文件',
+    'Codex sessions: a Response files header button, Codex sidebar file tabs open in the preview, and a Dock control on file previews':
+      'Codex 会话：标题栏的回复中的文件按钮、在预览中打开 Codex 侧边栏文件标签，以及文件预览上的停靠控件',
     'Attachments Button': '附件按钮',
     'Multi-monitor Button': '多显示器按钮',
     'Session Manager Button': '会话管理器按钮',

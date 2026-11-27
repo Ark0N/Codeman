@@ -3228,6 +3228,31 @@ class CodemanApp {
     return window.__codemanCliCatalog?.find((entry) => entry.id === mode)?.transcript === 'codex-rollout';
   }
 
+  /**
+   * Per-device opt-in (`codexFilePreviewsEnabled`, App Settings > Header buttons > Codex files),
+   * default OFF. It gates the three Codex file-preview extras together: the Response files header
+   * button, taking a click on a file tab in Codex's own sidebar (and the link suppression on those
+   * rows), and the Dock control on file previews. With it off none of them exists and sidebar clicks
+   * reach Codex as before.
+   */
+  _codexFilePreviewsEnabled() {
+    const settings = this.loadAppSettingsFromStorage?.() || {};
+    const defaults = this.getDefaultSettings?.() || {};
+    return (settings.codexFilePreviewsEnabled ?? defaults.codexFilePreviewsEnabled ?? false) === true;
+  }
+
+  /**
+   * The Response files button shows only with the setting on (its --hidden marker; phones keep it
+   * hidden via mobile.css regardless) AND in a session whose CLI publishes a Codex rollout
+   * transcript (the `hidden` attribute).
+   */
+  _syncResponseFilesButton() {
+    const button = document.getElementById('responseFilesBtn');
+    if (!button) return;
+    button.classList.toggle('btn-response-files--hidden', !this._codexFilePreviewsEnabled());
+    button.hidden = !this._supportsCodexResponseFiles(this.activeSessionId);
+  }
+
   _findCodexResponseFile(messages, label, sessionId, sidebar = false) {
     const [prefix, suffix, ...extra] = sidebar ? label.split('…') : [];
     const abbreviated = Boolean(prefix && suffix && extra.length === 0);
@@ -3287,6 +3312,7 @@ class CodemanApp {
 
   _renderResponseFiles(body, responses, sessionId) {
     const list = document.createElement('ul');
+    list.className = 'response-files-list';
     const seen = new Set();
     for (const response of responses) {
       const rendered = document.createElement('template');
@@ -3298,9 +3324,10 @@ class CodemanApp {
         if (!/^\/(?!\/)/.test(path) || !previewsInFileViewer(path) || seen.has(path)) continue;
         seen.add(path);
         const item = document.createElement('li');
-        const action = document.createElement('a');
-        action.href = '#';
-        action.className = 'rv-path rv-path-link';
+        // A button, not <a href="#">: under <base href> a middle-click on "#" opens the app root.
+        const action = document.createElement('button');
+        action.type = 'button';
+        action.className = 'response-files-item';
         action.textContent = link.textContent.trim() || path.split('/').pop();
         action.title = path;
         action.addEventListener('click', (event) => {
@@ -3333,7 +3360,7 @@ class CodemanApp {
     if (!this.activeSessionId) return;
     const responseSessionId = this.activeSessionId;
     const session = this.sessions?.get?.(responseSessionId);
-    if (filesOnly && !this._supportsCodexResponseFiles(responseSessionId)) return;
+    if (filesOnly && !(this._codexFilePreviewsEnabled() && this._supportsCodexResponseFiles(responseSessionId))) return;
     const returnTerminal = isOpen ? this._responseViewerReturnTerminal : this._focusedPane?.().terminal;
     const request = Symbol('response-viewer');
     this._responseViewerRequest = request;
@@ -6601,8 +6628,7 @@ class CodemanApp {
   // ═══════════════════════════════════════════════════════════════
 
   renderSessionTabs({ immediate = false } = {}) {
-    const responseFilesButton = this.$('responseFilesBtn');
-    if (responseFilesButton) responseFilesButton.hidden = !this._supportsCodexResponseFiles(this.activeSessionId);
+    this._syncResponseFilesButton();
     // Don't re-render while user is typing in the inline rename input
     if (this._inlineRenameActive) return;
     if (immediate) {

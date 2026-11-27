@@ -3764,8 +3764,11 @@ Object.assign(CodemanApp.prototype, {
     const overlay = this.$('filePreviewOverlay');
     if (!overlay) return;
     const terminalWrap = this.$('terminalContainer')?.closest('.terminal-wrap');
+    // Docking is one of the Codex files extras (_codexFilePreviewsEnabled, app.js): with the
+    // setting off a preview only ever floats. Undocking is always allowed.
     dock = Boolean(
       dock &&
+        this._codexFilePreviewsEnabled?.() &&
         terminalWrap?.parentElement?.matches('.main:not(.tiles-active, .webview-active)') &&
         window.matchMedia?.('(min-width: 1180px)').matches
     );
@@ -3913,6 +3916,8 @@ Object.assign(CodemanApp.prototype, {
 
     if (!overlay || !bodyEl) return;
 
+    const dockBtn = this.$('filePreviewDockBtn');
+    if (dockBtn) dockBtn.hidden = !this._codexFilePreviewsEnabled?.();
     if (options.dock) this._setFilePreviewDocked?.(true);
     this._recordFilePreviewHistory(filePath, sessionId, attachmentId, options);
     this._bindFilePreviewChrome();

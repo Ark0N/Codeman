@@ -374,8 +374,11 @@ describe('Codex response files', () => {
       'codex-session'
     );
 
-    const links = Array.from(body.querySelectorAll('a'));
+    const links = Array.from(body.querySelectorAll('button'));
     expect(links.map((link) => link.textContent)).toEqual(['Word brief', 'Image', 'PDF']);
+    // Buttons, not <a href="#">: under <base href> a middle-click on "#" opened the app root.
+    expect(body.querySelector('a')).toBeNull();
+    expect(links.every((link) => link.type === 'button')).toBe(true);
     expect(app.openFilePreview).not.toHaveBeenCalled();
     for (const link of links) link.click();
     expect(app.openFilePreview.mock.calls).toEqual([
@@ -515,6 +518,7 @@ describe('response viewer modes', () => {
     const focused = { focus: vi.fn() };
     app._focusedPane = () => ({ terminal: focused });
     app._shouldFocusTerminalForTabSwitch = () => true;
+    app._codexFilePreviewsEnabled = () => true;
     fetchResponse.mockReset().mockResolvedValue({
       ok: true,
       json: async () => ({ data: { text: '[Plan](out/plan.docx)' } }),
@@ -533,10 +537,40 @@ describe('response viewer modes', () => {
     await app.toggleResponseViewer(true);
     expect(document.getElementById('responseViewer')?.dataset.filesOnly).toBe('true');
     expect(document.getElementById('responseViewerTitle')?.textContent).toBe('Response files');
-    document.querySelector<HTMLAnchorElement>('#responseViewerBody a')?.click();
+    document.querySelector<HTMLButtonElement>('#responseViewerBody button')?.click();
     expect(app.openFilePreview).toHaveBeenCalledWith('/work/live/out/plan.docx', 'session', null, { dock: true });
     expect(focused.focus).toHaveBeenCalledOnce();
     expect(app.terminal.focus).not.toHaveBeenCalled();
+  });
+
+  it('does not open the file picker while the Codex files setting is off', async () => {
+    const { app } = setup('custom-codex');
+    delete app._codexFilePreviewsEnabled; // the real reader: the device settings, default OFF
+    app.loadAppSettingsFromStorage = () => ({});
+    app.getDefaultSettings = () => ({});
+    expect(app._codexFilePreviewsEnabled()).toBe(false);
+    await app.toggleResponseViewer(true);
+    expect(fetchResponse).not.toHaveBeenCalled();
+    expect(document.getElementById('responseViewer')?.classList.contains('visible')).toBe(false);
+  });
+
+  it('hides the Response files button while the setting is off, even in a Codex session', () => {
+    const { app } = setup('custom-codex');
+    document.body.insertAdjacentHTML(
+      'beforeend',
+      '<button id="responseFilesBtn" class="btn-icon-header btn-response-files btn-response-files--hidden" hidden></button>'
+    );
+    const button = document.getElementById('responseFilesBtn')!;
+    app._codexFilePreviewsEnabled = () => false;
+    app._syncResponseFilesButton();
+    expect(button.classList.contains('btn-response-files--hidden')).toBe(true);
+    app._codexFilePreviewsEnabled = () => true;
+    app._syncResponseFilesButton();
+    expect(button.classList.contains('btn-response-files--hidden')).toBe(false);
+    expect(button.hidden).toBe(false);
+    app.activeSessionId = 'claude-session';
+    app._syncResponseFilesButton();
+    expect(button.hidden).toBe(true); // the setting alone never shows it outside a Codex session
   });
 
   it('closes the file picker without focusing an xterm when the keyboard is hidden', async () => {

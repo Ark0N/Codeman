@@ -410,7 +410,7 @@ describe('file viewer on phones', () => {
 });
 
 describe('file preview dock lifecycle', () => {
-  function setup(layout: string, wide = true) {
+  function setup(layout: string, wide = true, codexFiles = true) {
     const { window } = new JSDOM(`<!doctype html><main class="main ${layout}">
       <div class="terminal-wrap"><div id="terminalContainer"></div></div>
       </main><div id="filePreviewOverlay" class="visible">
@@ -445,6 +445,7 @@ describe('file preview dock lifecycle', () => {
       activeSessionId: 'pane-a',
       sessions: new Map([['pane-b', { pid: 1 }]]),
       terminal: { focus: vi.fn() },
+      _codexFilePreviewsEnabled: () => codexFiles,
     });
     const overlay = document.getElementById('filePreviewOverlay')!;
     const main = document.querySelector('.main')!;
@@ -510,5 +511,30 @@ describe('file preview dock lifecycle', () => {
     app._setFilePreviewDocked(true);
     expect(overlay.parentElement).toBe(document.body);
     expect(app._isFilePreviewDocked()).toBe(false);
+  });
+
+  it('never docks while the Codex files setting is off', () => {
+    const { app, document, overlay } = setup('', true, false);
+    app.toggleFilePreviewDock();
+    app._setFilePreviewDocked(true);
+    expect(overlay.parentElement).toBe(document.body);
+    expect(overlay.classList.contains('is-docked')).toBe(false);
+    expect(app._isFilePreviewDocked()).toBe(false);
+  });
+
+  it('sits in page flow when docked, under modals and the response viewer', () => {
+    // The floating overlay's z-index 5100 would put a docked pane above every
+    // modal backdrop (1000) and the response viewer sheet (5000).
+    const docked = stylesCss.match(
+      /\.main:not\(\.tiles-active, \.webview-active\) > \.file-preview-overlay\.is-docked \{([^}]*)\}/
+    );
+    expect(docked).not.toBeNull();
+    expect(docked![1]).toMatch(/z-index:\s*auto;/);
+  });
+
+  it('ships the Dock button hidden, and hidden means hidden at every width', () => {
+    expect(indexHtml).toMatch(/<button type="button" class="btn-icon-sm" id="filePreviewDockBtn" hidden/);
+    expect(stylesCss).toMatch(/#filePreviewDockBtn\[hidden\] \{\s*display: none !important;/);
+    expect(panelsJs).toContain('if (dockBtn) dockBtn.hidden = !this._codexFilePreviewsEnabled?.();');
   });
 });

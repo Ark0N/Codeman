@@ -162,6 +162,7 @@ describe('native Codex sidebar files', () => {
   function setupSidebar() {
     const app = makeApp();
     app._supportsCodexResponseFiles = () => true;
+    app._codexFilePreviewsEnabled = () => true;
     const terminal = fakeTerminal([
       left + '│' + tab,
       ' '.repeat(42) + '│ Open in sidebar',
@@ -190,6 +191,34 @@ describe('native Codex sidebar files', () => {
     expect(linksOn(provider, 5).map(({ text }) => text)).toEqual(['/tmp/normal.png']);
     app._supportsCodexResponseFiles = () => false;
     expect(linksOn(provider, 4).map(({ text }) => text)).toContain('draft.docx');
+  });
+
+  it('leaves sidebar rows to Codex while the Codex files setting is off', () => {
+    const { app, terminal } = setupSidebar();
+    app._codexFilePreviewsEnabled = () => false;
+    // No sidebar label is taken, so the click is forwarded to Codex as before.
+    expect(app._codexTerminalLinkLabel(terminal, 47, 1)).toBeNull();
+    expect(app._codexTerminalLinkLabel(terminal, 52, 4)).toBeNull();
+    // And the row keeps the ordinary linkifier's links, exactly as on master.
+    const provider = app.registerFilePathLinkProvider();
+    expect(linksOn(provider, 4).map(({ text }) => text)).toContain('draft.docx');
+  });
+
+  it('caches the parsed conversation per session until its next turn', async () => {
+    const fetchResponse = vi.fn().mockResolvedValue({ ok: true, json: async () => ({ data: { messages: [] } }) });
+    const app = loadHarness(fetchResponse);
+    const session = { status: 'idle', lastSubmitAt: 1 };
+    app.sessions = new Map([['pane', session]]);
+    await app._codexResponseMessages('pane');
+    await app._codexResponseMessages('pane');
+    expect(fetchResponse).toHaveBeenCalledTimes(1);
+    session.lastSubmitAt = 2; // a new turn
+    await app._codexResponseMessages('pane');
+    expect(fetchResponse).toHaveBeenCalledTimes(2);
+    session.status = 'busy'; // a growing rollout is never served from the cache
+    await app._codexResponseMessages('pane');
+    await app._codexResponseMessages('pane');
+    expect(fetchResponse).toHaveBeenCalledTimes(4);
   });
 });
 
