@@ -57,6 +57,8 @@ function load(host?: Record<string, unknown>) {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const app = Object.create(CodemanApp.prototype) as Record<string, any>;
   app.isSoloWindow = false;
+  app._uiIdentityFrozen = true;
+  app._uiTabId = 't-host-test';
   app.sessions = new Map([['s1', {}]]);
   app.detachedSessions = new Set();
   app.detachedWindows = new Map();
@@ -76,7 +78,7 @@ describe('detach through a host window opener', () => {
 
     app.detachSession('s1');
 
-    expect(openWindow).toHaveBeenCalledWith('http://10.0.0.2:8095/session/s1');
+    expect(openWindow).toHaveBeenCalledWith('http://10.0.0.2:8095/session/s1?holder=t-host-test');
     expect(windowStub.open).not.toHaveBeenCalled();
     expect(app.detachedSessions.has('s1')).toBe(true);
     expect(app.detachedWindows.size).toBe(0);
@@ -123,7 +125,11 @@ describe('detach through a host window opener', () => {
     expect(app.hasHostWindows()).toBe(false);
     expect(app.openInHostWindow('/session/s1')).toBeNull();
     app.detachSession('s1');
-    expect(windowStub.open).toHaveBeenCalledWith('/session/s1', 'codeman-session-s1', expect.any(String));
+    expect(windowStub.open).toHaveBeenCalledWith(
+      '/session/s1?holder=t-host-test',
+      'codeman-session-s1',
+      expect.any(String)
+    );
   });
 
   it('closes and raises a solo window through the host', () => {

@@ -93,9 +93,150 @@ describe('ws-routes', () => {
   });
 
   afterEach(async () => {
+    ctx.uiPriority.dispose();
     await app.close();
   });
 
+  describe('global UI priority', () => {
+    const first = { tabId: 'tab-aaaa', label: 'Computer', viewport: 'desktop' as const };
+    const second = { tabId: 'tab-bbbb', label: 'Phone', viewport: 'mobile' as const };
+    it('refuses a non-holder before consuming seq, closes for redelivery, and accepts the same seq after takeover', async () => {
+      ctx.uiPriority.claim('admin', second);
+      const dedup = vi.spyOn(ctx._session, 'shouldApplyInput');
+      const ws = await connectWs('/ws/sessions/ws-test-session/terminal?tab=tab-aaaa');
+      const closed = waitForClose(ws);
+      const ack = nextMessage(ws);
+      ws.send(JSON.stringify({ t: 'i', d: 'x', cid: 'client', seq: 1 }));
+      expect(await ack).toEqual({ t: 'ia', seq: 1, err: 'not_holder' });
+      expect((await closed).code).toBe(1013);
+      expect(dedup).not.toHaveBeenCalled();
+      expect(ctx._session.writeBuffer).toEqual([]);
+      ctx.uiPriority.claim('admin', first);
+      const again = await connectWs('/ws/sessions/ws-test-session/terminal?tab=tab-aaaa');
+      try {
+        const next = nextMessage(again);
+        again.send(JSON.stringify({ t: 'i', d: 'x', cid: 'client', seq: 1 }));
+        expect(await next).toEqual({ t: 'ia', seq: 1 });
+        expect(ctx._session.writeBuffer).toEqual(['x']);
+      } finally {
+        again.close();
+      }
+    });
+
+    it('never applies a later in-flight seq after an arrival refusal, even once priority is off', async () => {
+      ctx.uiPriority.claim('admin', second);
+      const dedup = vi.spyOn(ctx._session, 'shouldApplyInput');
+      const ws = await connectWs('/ws/sessions/ws-test-session/terminal?tab=tab-aaaa');
+      const closed = waitForClose(ws);
+      const ack = nextMessage(ws);
+      ws.send(JSON.stringify({ t: 'i', d: 'one', cid: 'client', seq: 1 }));
+      expect(await ack).toEqual({ t: 'ia', seq: 1, err: 'not_holder' });
+      ctx.uiPriority.setEnabled(false);
+      if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ t: 'i', d: 'two', cid: 'client', seq: 2 }));
+      expect((await closed).code).toBe(1013);
+      expect(dedup).not.toHaveBeenCalled();
+      expect(ctx._session.writeBuffer).toEqual([]);
+    });
+
+    it('invalidates a frame held behind the guarded lease before dedup or write', async () => {
+      ctx.uiPriority.claim('admin', first);
+      const queued = Promise.withResolvers<() => void>();
+      vi.spyOn(ctx._session, 'holdForGuardedLease').mockImplementation((run) => {
+        queued.resolve(run);
+        return 'held';
+      });
+      const dedup = vi.spyOn(ctx._session, 'shouldApplyInput');
+      const ws = await connectWs('/ws/sessions/ws-test-session/terminal?tab=tab-aaaa');
+      try {
+        const ack = nextMessage(ws);
+        ws.send(JSON.stringify({ t: 'i', d: 'old', cid: 'client', seq: 2 }));
+        const run = await queued.promise;
+        ctx.uiPriority.claim('admin', second);
+        run();
+        expect(await ack).toEqual({ t: 'ia', seq: 2, err: 'not_holder' });
+        expect(dedup).not.toHaveBeenCalled();
+        expect(ctx._session.writeBuffer).toEqual([]);
+      } finally {
+        ws.close();
+      }
+    });
+
+    it('stops every later held frame once one held frame lost its pass, across an OFF/ON toggle', async () => {
+      ctx.uiPriority.claim('admin', first);
+      const runs: Array<() => void> = [];
+      vi.spyOn(ctx._session, 'holdForGuardedLease').mockImplementation((run) => {
+        runs.push(run);
+        return 'held';
+      });
+      const dedup = vi.spyOn(ctx._session, 'shouldApplyInput');
+      const ws = await connectWs('/ws/sessions/ws-test-session/terminal?tab=tab-aaaa');
+      try {
+        const ack = nextMessage(ws);
+        const closed = waitForClose(ws);
+        ws.send(JSON.stringify({ t: 'i', d: 'two', cid: 'client', seq: 2 }));
+        await vi.waitFor(() => expect(runs).toHaveLength(1));
+        ctx.uiPriority.setEnabled(false);
+        ws.send(JSON.stringify({ t: 'i', d: 'three', cid: 'client', seq: 3 }));
+        await vi.waitFor(() => expect(runs).toHaveLength(2));
+        ctx.uiPriority.setEnabled(true);
+        for (const run of runs) run();
+        expect(await ack).toEqual({ t: 'ia', seq: 2, err: 'not_holder' });
+        expect((await closed).code).toBe(1013);
+        expect(ctx._session.writeBuffer).toEqual([]);
+        expect(dedup).not.toHaveBeenCalled();
+      } finally {
+        ws.close();
+      }
+    });
+
+    it('leaves untagged input unchanged even while another tab holds priority', async () => {
+      ctx.uiPriority.claim('admin', second);
+      const ws = await connectWs('/ws/sessions/ws-test-session/terminal');
+      try {
+        const ack = nextMessage(ws);
+        ws.send(JSON.stringify({ t: 'i', d: 'legacy', cid: 'client', seq: 3 }));
+        expect(await ack).toEqual({ t: 'ia', seq: 3 });
+        expect(ctx._session.writeBuffer).toEqual(['legacy']);
+      } finally {
+        ws.close();
+      }
+    });
+
+    it('drops unsequenced input from a non-holder without closing the socket', async () => {
+      ctx.uiPriority.claim('admin', second);
+      Object.defineProperty(ctx._session, 'ptyGeometry', { get: () => ({ cols: 100, rows: 30 }), configurable: true });
+      const ws = await connectWs('/ws/sessions/ws-test-session/terminal?tab=tab-aaaa');
+      try {
+        ws.send(JSON.stringify({ t: 'i', d: 'loose' }));
+        // Frames are handled in order: the refused resize's confirm proves 'loose' was processed.
+        const confirm = nextMessage(ws);
+        ws.send(JSON.stringify({ t: 'z', c: 160, r: 40 }));
+        expect(await confirm).toEqual({ t: 'zc', c: 100, r: 30 });
+        ctx.uiPriority.claim('admin', first);
+        const ack = nextMessage(ws);
+        ws.send(JSON.stringify({ t: 'i', d: 'kept', cid: 'client', seq: 1 }));
+        expect(await ack).toEqual({ t: 'ia', seq: 1 });
+        expect(ctx._session.writeBuffer).toEqual(['kept']);
+      } finally {
+        ws.close();
+      }
+    });
+
+    it('refuses non-holder resizes without changing desktop claims, but confirms current geometry', async () => {
+      ctx.uiPriority.claim('admin', second);
+      Object.defineProperty(ctx._session, 'ptyGeometry', { get: () => ({ cols: 100, rows: 30 }), configurable: true });
+      const ws = await connectWs('/ws/sessions/ws-test-session/terminal?tab=tab-aaaa');
+      try {
+        const confirm = nextMessage(ws);
+        ws.send(JSON.stringify({ t: 'z', c: 160, r: 40, v: 'desktop' }));
+        expect(await confirm).toEqual({ t: 'zc', c: 100, r: 30 });
+        expect(ctx._session.resize).not.toHaveBeenCalled();
+        expect(ctx._session.claimDesktopSizing).not.toHaveBeenCalled();
+      } finally {
+        ws.close();
+      }
+    });
+  });
   // ========== Session not found ==========
 
   describe('session not found', () => {

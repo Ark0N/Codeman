@@ -29,6 +29,7 @@ import { performance } from 'node:perf_hooks';
 import { resolve } from 'node:path';
 import vm from 'node:vm';
 import { describe, expect, it, vi } from 'vitest';
+import { priorityTab } from './mocks/ui-priority-fake.js';
 
 /** The mixin runs inside the vm context, so its `fetch` must live there too. */
 let currentFetch: ReturnType<typeof vi.fn> = vi.fn();
@@ -61,6 +62,7 @@ function makeApp(overrides: Record<string, unknown> = {}) {
   const fetchMock = vi.fn(async () => ({ json: async () => ({ data: { changed: true } }) }));
   currentFetch = fetchMock;
   const app = {
+    ...priorityTab,
     sendResize: mixin.sendResize,
     // The real chain: sendResize fits, floors and applies through one function
     // now, so the harness must let it (#464).

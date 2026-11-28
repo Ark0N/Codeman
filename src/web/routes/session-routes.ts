@@ -56,6 +56,7 @@ import {
 } from '../../session.js';
 import type { PaneCaptureOptions } from '../../mux-interface.js';
 import { SseEvent } from '../sse-events.js';
+import { UiPriorityLostError } from '../ui-priority.js';
 import { webviewCapabilities } from '../../webview-capabilities.js';
 import { htmlViewCapabilities } from '../../html-view-capabilities.js';
 import {
@@ -132,6 +133,7 @@ import {
   validatePathWithinBase,
   waitCapacityResponse,
   abortOnClientHangUp,
+  uiPriorityPassFor,
 } from '../route-helpers.js';
 import { mutateSettingsFile } from '../settings-writer.js';
 import { buildAgentCaseMarker, writeAgentCaseMarker } from '../../agent-case-marker.js';
@@ -2307,6 +2309,10 @@ export function registerSessionRoutes(
     const { id } = req.params as { id: string };
     const { input, useMux, seq, clientId, wait, waitTimeout } = parseBody(SessionInputWithLimitSchema, req.body);
     const session = findSessionOrFail(ctx, id, req);
+    const pass = uiPriorityPassFor(ctx, req);
+    const priorityError = () =>
+      createErrorResponse(ApiErrorCode.NOT_PRIORITY_HOLDER, 'Another window has UI priority; nothing was applied.');
+    if (!pass) return reply.code(409).send(priorityError());
 
     const inputStr = String(input);
     if (inputStr.length > MAX_INPUT_LENGTH) {
@@ -2341,6 +2347,10 @@ export function registerSessionRoutes(
     if (duplicate && !wantsWait) {
       return {};
     }
+    const refusePriority = () => {
+      if (tagged && !duplicate) session.forgetInputSeq(clientId as string, seq as number);
+      return reply.code(409).send(priorityError());
+    };
 
     // Wake-on-LAN (remote-wake.ts): a wake-enabled remote host that suspended leaves
     // the local ssh pane STALLED, and `send-keys` succeeds against it — the bytes
@@ -2351,7 +2361,9 @@ export function registerSessionRoutes(
     // known reachable inside the probe throttle window; the probe itself is a bare
     // TCP connect on wake-enabled hosts only, at most once per
     // REMOTE_WAKE_PROBE_MIN_INTERVAL_MS.
-    if (!duplicate && (await remoteWake.hasWakeTarget(session))) {
+    const hasWakeTarget = !duplicate && (await remoteWake.hasWakeTarget(session));
+    if (!pass.valid()) return refusePriority();
+    if (hasWakeTarget) {
       if (wantsWait) {
         // Send-and-wait keeps the response open anyway, so blocking on the wake is
         // simpler and more correct than buffering (buffering would break the wait).
@@ -2359,14 +2371,19 @@ export function registerSessionRoutes(
         // paths: writing into the stalled pane would answer `delivered:true` plus a
         // timeout, which is the combination the API docs send callers to the wrong
         // recovery for.
-        if (!(await remoteWake.ensureAwake(session))) {
+        const awake = await remoteWake.ensureAwake(session);
+        if (!pass.valid()) return refusePriority();
+        if (!awake) {
           return createErrorResponse(
             ApiErrorCode.OPERATION_FAILED,
             `${session.remote?.label ?? 'the remote host'} did not come back after a wake-on-LAN request — nothing was sent`
           );
         }
       } else {
-        const outcome = await remoteWake.handleInput(session, inputStr);
+        const outcome = await (pass.tagged
+          ? remoteWake.handleInput(session, inputStr, pass.valid)
+          : remoteWake.handleInput(session, inputStr));
+        if (!pass.valid() || outcome === 'cancelled') return refusePriority();
         // The registry holds the bytes and flushes them in order once the pane is
         // reattached. The client's ACK is this 200 — a tagged retry is deduped
         // (`shouldApplyInput` above already consumed the seq), so nothing is lost.
@@ -2377,6 +2394,7 @@ export function registerSessionRoutes(
         if (outcome === 'dropped') return { buffered: true, dropped: true };
       }
     }
+    if (!pass.valid()) return refusePriority();
 
     // A guarded submit (agent-staging.ts) holds the input lease for the few
     // milliseconds of its conditional Enter, and input that arrives meanwhile is held
@@ -2455,7 +2473,7 @@ export function registerSessionRoutes(
     // rolled back. Otherwise the seq stays recorded as applied and a retry, the
     // very mechanism reliable delivery exists for, is rejected as a duplicate.
     const undoOnFailure = () => {
-      if (tagged) session.forgetInputSeq(clientId as string, seq as number);
+      if (tagged && !duplicate) session.forgetInputSeq(clientId as string, seq as number);
     };
 
     // Whether the bytes actually reached a write path. Only meaningful on the wait
@@ -2473,52 +2491,62 @@ export function registerSessionRoutes(
     // raw write for a caller that really wants it.
     const autoMux = useMux === undefined && isPlainPromptInput(inputStr);
 
+    const cancelled = (partial = false) => {
+      abort.abort();
+      stopDeathWatch();
+      // A pasted prefix cannot be refunded: redelivery would paste it twice.
+      return partial
+        ? reply
+            .code(409)
+            .send(
+              createErrorResponse(
+                ApiErrorCode.NOT_PRIORITY_HOLDER,
+                'Another window has UI priority; input was partially applied and Enter was withheld.'
+              )
+            )
+        : refusePriority();
+    };
+    const muxWrite = () =>
+      pass.tagged
+        ? session.writeViaMux(inputStr, { fromUser: true, valid: pass.valid })
+        : session.writeViaMux(inputStr, { fromUser: true });
+    if (!pass.valid()) return cancelled();
     if (duplicate) {
-      // Redelivery of an already-applied input: skip the write, but still honor the
-      // wait, since the caller's question ("tell me when this settles") is unanswered.
-    } else if ((useMux || autoMux) && waitPromise) {
-      // The response is already staying open for the wait, so the tmux write can be
-      // awaited here. This is the ONE path where a writeViaMux failure is observable.
-      const ok = await session.writeViaMux(inputStr, { fromUser: true }).catch(() => false);
-      if (ok) {
+      // A duplicate never dispatches or gives back a seq consumed by another request.
+    } else if (((useMux || autoMux) && waitPromise) || autoMux || (useMux && pass.tagged)) {
+      // Tagged mux delivery is awaited so a queued cancellation can return 409.
+      const ok = await muxWrite().catch(() => false);
+      if (ok === 'cancelled') return cancelled();
+      if (ok === 'partial') return cancelled(true);
+      if (ok === true) {
         delivered = true;
       } else {
+        if (!pass.valid()) return cancelled();
         console.warn(`[Server] writeViaMux failed for session ${id}, falling back to direct write`);
         delivered = session.write(inputStr, { fromUser: true });
         if (!delivered) undoOnFailure();
       }
-    } else if (autoMux) {
-      // Awaited, unlike the explicit useMux branch below. This shape also reaches here
-      // from the browser's POST fallback, which sends its frames one at a time and
-      // waits for each 2xx; answering only once Enter has gone out is what keeps the
-      // next keystroke from overtaking it.
-      const ok = await session.writeViaMux(inputStr, { fromUser: true }).catch(() => false);
-      if (!ok) {
-        console.warn(`[Server] writeViaMux failed for session ${id}, falling back to direct write`);
-        if (!session.write(inputStr, { fromUser: true })) undoOnFailure();
-      }
     } else if (useMux) {
-      // Fire-and-forget: don't block the HTTP response on a tmux child process.
-      // Fallback to a direct write on failure. Unchanged from before send-and-wait.
+      // Legacy untagged callers retain their fire-and-forget response and fallback.
       session
         .writeViaMux(inputStr, { fromUser: true })
         .then((ok) => {
           if (ok) return;
+          if (!pass.valid()) {
+            undoOnFailure();
+            return;
+          }
           console.warn(`[Server] writeViaMux failed for session ${id}, falling back to direct write`);
           if (!session.write(inputStr, { fromUser: true })) undoOnFailure();
         })
         .catch(() => {
+          if (!pass.valid()) {
+            undoOnFailure();
+            return;
+          }
           if (!session.write(inputStr, { fromUser: true })) undoOnFailure();
         });
     } else {
-      // Same rollback. NOT an error response, deliberately: a session can
-      // legitimately have no PTY yet (created but not started), and callers have
-      // always been able to write to one without a 4xx.
-      //
-      // During a guarded submit (untagged only: a tagged one was refused above) the
-      // write is held and runs in arrival order once the lease is released. The answer
-      // is a 200 once held; a send-and-wait reads `delivered` from the held write. Only
-      // a full hold queue refuses, after releasing the waiter registered above.
       let heldWrite: Promise<boolean> | null = null;
       if (session.guardedInputHeld === true) {
         let settle!: (written: boolean) => void;
@@ -2529,7 +2557,7 @@ export function registerSessionRoutes(
           () => {
             let ok = false;
             try {
-              ok = session.write(inputStr, { fromUser: true });
+              ok = pass.valid() && session.write(inputStr, { fromUser: true });
             } finally {
               settle(ok);
             }
@@ -2544,11 +2572,11 @@ export function registerSessionRoutes(
         }
         if (held === 'held') heldWrite = written;
       }
-      if (heldWrite && !waitPromise) return {};
+      if (heldWrite && !waitPromise && !pass.tagged) return {};
+      if (!pass.valid()) return cancelled();
       delivered = heldWrite ? await heldWrite : session.write(inputStr, { fromUser: true });
-      if (!delivered && tagged) {
-        session.forgetInputSeq(clientId as string, seq as number);
-      }
+      if (!delivered && !pass.valid()) return cancelled();
+      if (!delivered) undoOnFailure();
     }
 
     if (!waitPromise) return {};
@@ -2766,6 +2794,13 @@ export function registerSessionRoutes(
     }
 
     const session = findSessionOrFail(ctx, id, req);
+    const pass = uiPriorityPassFor(ctx, req);
+    if (!pass)
+      return reply
+        .code(409)
+        .send(
+          createErrorResponse(ApiErrorCode.NOT_PRIORITY_HOLDER, 'Another window has UI priority; nothing was applied.')
+        );
     const muxName = session.muxName;
     if (!muxName) {
       return createErrorResponse(ApiErrorCode.INVALID_INPUT, 'No tmux session');
@@ -2789,6 +2824,10 @@ export function registerSessionRoutes(
       await session.performAuxiliaryInput(
         () =>
           new Promise<void>((resolve, reject) => {
+            if (!pass.valid()) {
+              reject(new UiPriorityLostError());
+              return;
+            }
             execFile(
               'tmux',
               ['-L', ctx.mux.muxSocket, 'send-keys', '-H', '-t', muxName, ...hex],
@@ -2801,6 +2840,8 @@ export function registerSessionRoutes(
           })
       );
     } catch (err) {
+      if (err instanceof UiPriorityLostError)
+        return reply.code(409).send(createErrorResponse(ApiErrorCode.NOT_PRIORITY_HOLDER, err.message));
       // A guarded submit's lease holds the key until its Enter is out; only a full
       // hold queue refuses it, and that is a retryable conflict, not a tmux failure.
       if (err instanceof GuardedInputBusyError) {
@@ -2821,8 +2862,18 @@ export function registerSessionRoutes(
     const { id } = req.params as { id: string };
     const { cols, rows, viewportType, force } = parseBody(ResizeSchema, req.body);
     const session = findSessionOrFail(ctx, id, req);
+    const pass = uiPriorityPassFor(ctx, req);
+    if (!pass)
+      return createErrorResponse(
+        ApiErrorCode.NOT_PRIORITY_HOLDER,
+        'Another window has UI priority; nothing was applied.'
+      );
 
-    session.resize(cols, rows, { viewportType, force });
+    session.resize(
+      cols,
+      rows,
+      pass.tagged ? { viewportType, force, authoritative: true, valid: pass.valid } : { viewportType, force }
+    );
     // Answer with the geometry the PTY ACTUALLY holds, which is not always the
     // one asked for: `Session.resize` declines small-viewport requests while a
     // desktop connection holds an active sizing claim. A browser terminal left

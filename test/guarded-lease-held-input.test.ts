@@ -17,6 +17,7 @@ import { registerWsRoutes } from '../src/web/routes/ws-routes.js';
 import { registerSessionRoutes } from '../src/web/routes/session-routes.js';
 import type { SessionPort } from '../src/web/ports/session-port.js';
 import { createRouteTestHarness } from './routes/_route-test-utils.js';
+import { UiPriorityRegistry } from '../src/web/ui-priority.js';
 
 type Frame = { t: 'i'; d: string; seq?: number; cid?: string };
 
@@ -108,7 +109,11 @@ function harness(awaitBeforeGuard = false): Harness {
       handler = h;
     },
   } as unknown as FastifyInstance;
-  const ctx = { sessions: new Map([[session.id, session]]) } as unknown as SessionPort;
+  // Untagged sockets (no `tab` query): the priority lease never gates them.
+  const ctx = {
+    sessions: new Map([[session.id, session]]),
+    uiPriority: new UiPriorityRegistry({ onChange: () => {} }),
+  } as unknown as SessionPort;
   registerWsRoutes(app, ctx, () => ({ bindHost: '127.0.0.1', allowedHosts: [] }));
 
   return {

@@ -518,6 +518,8 @@ describe('while another device holds the width', () => {
       _wsSessionId: SESSION,
       _ws: { send: (frame: string) => sent.push(JSON.parse(frame)) },
       _notePaneOwnedElsewhere: vi.fn(),
+      // This tab holds UI priority, so its resizes are sent.
+      _uiHoldsPriority: () => true,
     }) as Record<string, unknown> & {
       sendResize: (id: string) => Promise<boolean>;
       _onPtyGeometryReport: (id: string, cols: number, rows: number) => void;

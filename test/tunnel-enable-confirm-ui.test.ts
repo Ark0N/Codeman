@@ -5,6 +5,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { JSDOM } from 'jsdom';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { priorityTab } from './mocks/ui-priority-fake.js';
 
 const PUBLIC = join(process.cwd(), 'src/web/public');
 const read = (name: string) => readFileSync(join(PUBLIC, name), 'utf8');
@@ -89,6 +90,7 @@ async function boot(
   );
   // Only peripheral rendering is stubbed. All tunnel logic, settings reads/writes and HTTP helpers run for real.
   const app = Object.create((win as unknown as { __App: { prototype: object } }).__App.prototype);
+  Object.assign(app, priorityTab);
   app.sessions = new Map();
   app.sessionOrder = [];
   for (const name of [

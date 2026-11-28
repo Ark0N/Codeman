@@ -26,6 +26,7 @@ import { join } from 'node:path';
 import vm from 'node:vm';
 import { JSDOM } from 'jsdom';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { priorityTab } from './mocks/ui-priority-fake.js';
 
 const PUBLIC = join(process.cwd(), 'src/web/public');
 const read = (name: string) => readFileSync(join(PUBLIC, name), 'utf8');
@@ -171,6 +172,7 @@ async function boot(
   );
   win.__codemanUser = { username: 'admin', role: 'admin', multiUser: false };
   const target = Object.create(win.__App.prototype);
+  Object.assign(target, priorityTab);
   target.sessions = new Map();
   target.sessionOrder = [];
   target.showToast = vi.fn();
@@ -399,6 +401,7 @@ function loadBackground(put: Answer) {
     vm.runInContext(src, context, { filename });
   }
   const app = new (CodemanApp as any)();
+  Object.assign(app, priorityTab);
   app.showToast = vi.fn();
   app._dismissTunnelConnecting = vi.fn();
   app._updateWelcomeTunnelBtn = vi.fn();

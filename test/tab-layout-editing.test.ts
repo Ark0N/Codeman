@@ -19,6 +19,7 @@ import { join } from 'node:path';
 import vm from 'node:vm';
 import { JSDOM } from 'jsdom';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { priorityTab } from './mocks/ui-priority-fake.js';
 
 const PUBLIC = join(process.cwd(), 'src/web/public');
 const read = (name: string) => readFileSync(join(PUBLIC, name), 'utf8');
@@ -559,6 +560,7 @@ function installFetch(responses: Array<(body: any) => { status: number; body: un
 
 function makeApp(layout: unknown = serverLayout()) {
   const app = Object.create(CodemanApp.prototype) as Record<string, any>;
+  Object.assign(app, priorityTab);
   document.documentElement.setAttribute('data-tab-orientation', 'vertical');
   document.documentElement.dataset.tabRailSort = 'manual';
   document.body.innerHTML = '<div id="sessionTabs" role="tablist" aria-label="Session tabs"></div>';
@@ -1319,7 +1321,7 @@ describe('server echoes and reloads', () => {
     expect(tabs().getAttribute('role')).toBe('tree');
     // Someone else wrote first: the 409 is rebased and retried, not lost.
     const theirs = { ...serverLayout(9), groups: [...serverLayout().groups, { id: 'gz', name: 'Z', refs: [] }] };
-    pending[0].resolve({ ok: false, status: 409, json: async () => ({ success: false, data: { layout: theirs } }) });
+    pending[0].resolve(new Response(JSON.stringify({ success: false, data: { layout: theirs } }), { status: 409 }));
     await flush();
     expect(pending).toHaveLength(2);
     expect(pending[1].body.baseVersion).toBe(9);
@@ -1400,6 +1402,7 @@ describe('server echoes and reloads', () => {
     // Page goes away before the flush ran (dispose stands in for the unload).
     app._persistPendingTabLayoutEdits();
     app._tabLayoutEditor.dispose();
+    await Promise.resolve();
     expect(win.fetch).toHaveBeenCalledWith(
       '/api/tab-layout',
       expect.objectContaining({ method: 'PUT', keepalive: true })

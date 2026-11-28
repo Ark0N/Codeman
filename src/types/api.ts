@@ -31,6 +31,8 @@ export enum ApiErrorCode {
   SESSION_BUSY = 'SESSION_BUSY',
   /** Request conflicts with current state (e.g. already running) */
   CONFLICT = 'CONFLICT',
+  /** Another browser tab holds the UI lease */
+  NOT_PRIORITY_HOLDER = 'NOT_PRIORITY_HOLDER',
   /** Resource already exists */
   ALREADY_EXISTS = 'ALREADY_EXISTS',
   /** Too many requests / rate limited */
@@ -60,6 +62,7 @@ const ErrorMessages: Record<ApiErrorCode, string> = {
   [ApiErrorCode.UNAUTHORIZED]: 'Authentication required',
   [ApiErrorCode.SESSION_BUSY]: 'Session is currently busy',
   [ApiErrorCode.CONFLICT]: 'Request conflicts with the current state',
+  [ApiErrorCode.NOT_PRIORITY_HOLDER]: 'Another window has UI priority',
   [ApiErrorCode.ALREADY_EXISTS]: 'Resource already exists',
   [ApiErrorCode.RATE_LIMITED]: 'Too many requests',
   [ApiErrorCode.OPERATION_FAILED]: 'The operation failed',
@@ -82,6 +85,7 @@ const ErrorStatus: Record<ApiErrorCode, number> = {
   [ApiErrorCode.NOT_FOUND]: 404,
   [ApiErrorCode.SESSION_BUSY]: 409,
   [ApiErrorCode.CONFLICT]: 409,
+  [ApiErrorCode.NOT_PRIORITY_HOLDER]: 409,
   [ApiErrorCode.ALREADY_EXISTS]: 409,
   [ApiErrorCode.OPERATION_FAILED]: 422,
   [ApiErrorCode.FORBIDDEN]: 403,

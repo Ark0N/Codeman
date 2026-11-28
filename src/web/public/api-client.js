@@ -21,14 +21,29 @@ Object.assign(CodemanApp.prototype, {
    * @returns {Promise<Response|null>} Response or null on error
    */
   async _api(path, opts = {}) {
+    await this._uiIdentityReady;
+    // Direct API producers (approvals and Read My Mind) share the same gate.
+    if (
+      /^\/api\/(?:sessions\/[^/]+\/(?:input|send-key|resize)|approvals\/[^/]+\/answer)$/.test(path) &&
+      !this._uiHoldsPriority()
+    )
+      return null;
     const { method = 'GET', body, signal } = opts;
     const fetchOpts = { method, signal };
     if (body !== undefined) {
       fetchOpts.headers = { 'Content-Type': 'application/json' };
       fetchOpts.body = JSON.stringify(body);
     }
+    fetchOpts.headers = this._uiTabHeaders(fetchOpts.headers);
     try {
       const res = await fetch(path, fetchOpts);
+      if (res.status === 409) {
+        const error = await res
+          .clone()
+          .json()
+          .catch(() => null);
+        if (error?.errorCode === 'NOT_PRIORITY_HOLDER') void this._onUiPriorityDenied();
+      }
       return res;
     } catch {
       return null;

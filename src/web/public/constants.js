@@ -1729,6 +1729,9 @@ const SSE_EVENTS = {
   // Transport
   HEARTBEAT: 'sse:heartbeat',
 
+  // UI priority
+  UI_PRIORITY_CHANGED: 'ui:priorityChanged',
+
   // Session lifecycle
   SESSION_CREATED: 'session:created',
   SESSION_UPDATED: 'session:updated',

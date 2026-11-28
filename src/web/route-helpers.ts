@@ -19,6 +19,7 @@ import { SseEvent } from './sse-events.js';
 import { isSensitivePath } from './sensitive-path.js';
 import type { SessionPort } from './ports/session-port.js';
 import type { EventPort } from './ports/event-port.js';
+import { parseUiTabId, type UiPriorityPass, type UiPriorityRegistry } from './ui-priority.js';
 
 /**
  * Longest path PARAMETER the router accepts (Fastify's default is 100). A file
@@ -188,6 +189,13 @@ const MAX_HOOK_DATA_SIZE = 8 * 1024;
  */
 export function getAuthUser(req: FastifyRequest): AuthUser {
   return req.authUser ?? SYNTHETIC_ADMIN;
+}
+
+export function uiPriorityPassFor(
+  ctx: { uiPriority: Pick<UiPriorityRegistry, 'gate'> },
+  req: FastifyRequest
+): UiPriorityPass | null {
+  return ctx.uiPriority.gate(getAuthUser(req).username, parseUiTabId(req.headers['x-codeman-tab']));
 }
 
 /**

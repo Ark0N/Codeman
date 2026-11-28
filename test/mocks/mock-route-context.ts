@@ -10,6 +10,7 @@
 import { vi } from 'vitest';
 import { MockSession, createMockSession } from './mock-session.js';
 import { resolveTerminalHistoryConfig } from '../../src/config/terminal-history.js';
+import { UiPriorityRegistry } from '../../src/web/ui-priority.js';
 
 /**
  * Creates a mock context that satisfies all port interfaces.
@@ -33,6 +34,7 @@ export function createMockRouteContext(options?: {
   return {
     // -- SessionPort --
     sessions,
+    uiPriority: new UiPriorityRegistry({ onChange: () => {} }),
     addSession: vi.fn(async (s: MockSession) => {
       sessions.set(s.id, s);
     }),

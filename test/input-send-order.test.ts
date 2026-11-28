@@ -18,6 +18,7 @@ import { performance } from 'node:perf_hooks';
 import { resolve } from 'node:path';
 import vm from 'node:vm';
 import { describe, expect, it, vi } from 'vitest';
+import { priorityTab } from './mocks/ui-priority-fake.js';
 
 function loadCodemanAppClass() {
   const constants = readFileSync(resolve(import.meta.dirname, '../src/web/public/constants.js'), 'utf8');
@@ -70,6 +71,7 @@ type App = {
 
 function makeApp(): App {
   const app = Object.create((CodemanApp as { prototype: object }).prototype) as App & Record<string, unknown>;
+  Object.assign(app, priorityTab);
   app._clientId = 'c-test';
   app._seqCounters = new Map();
   app._pendingDeliveries = new Map();
@@ -103,7 +105,7 @@ describe('durable input delivery — send ordering', () => {
     // Each keystroke is its own frame, in seq order — never merged into "abc".
     expect(frames.map((f) => f.d)).toEqual(['a', 'b', 'c']);
     expect(frames.map((f) => f.seq)).toEqual([1, 2, 3]);
-    expect(frames.every((f) => f.t === 'i' && f.cid === 'c-test')).toBe(true);
+    expect(frames.every((f) => f.t === 'i' && f.cid === 'c-test.t-test-tab')).toBe(true);
   });
 
   it('POSTs queued input one frame at a time in seq order when no socket is open', async () => {

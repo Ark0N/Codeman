@@ -6,6 +6,58 @@ Implementation detail extracted from `CLAUDE.md` so that file stays small enough
 
 ---
 
+## Per-tab UI priority
+
+Synced `uiPriorityEnabled` is **OFF by default**, enabled only by `=== true`.
+`src/web/ui-priority.ts` owns one in-memory lease per username (`admin` in
+single-user mode), global across sessions and separate from guarded-submit leases.
+State is `{ bootId, rev, holder, enabled }`: `bootId` is fixed at construction;
+`rev` is a process-wide monotonic counter incremented on holder changes (including
+release) and enabled transitions. Transitions clear all holders/timers but retain
+connection counts, then broadcast a neutral `holder: null` state to every SSE client.
+While disabled, gates return the untagged legacy pass and claims refuse without
+mutation; an enabled in-flight pass remains valid while disabled. On re-enable,
+its captured holder revision cannot revive deferred work after take-away-and-back.
+Label/liveness changes may emit without incrementing `rev`.
+
+HTTP carries `X-Codeman-Tab`; terminal WS/SSE carry `tab`. Missing or malformed ids
+bypass gating; while enabled, tagged input/resizes require the holder, even when the lease is
+free. Check before dedup and desktop-claim mutation; revalidate deferred writes,
+wake buffers, mux steps and resize nudges. Gated HTTP routes: session `/input`,
+`/send-key`, `/resize` and approval `/answer`. Refuse with `409 NOT_PRIORITY_HOLDER`;
+sequenced WS input gets `{"t":"ia","seq":N,"err":"not_holder"}` without consuming
+the seq. Untagged resizes keep desktop arbitration; holder resizes are authoritative.
+Any refused sequenced WS frame (at arrival, or held behind a guarded submit whose pass
+went stale before it ran) stalls the socket: every later frame and held callback is
+skipped unACKed and the socket closes `1013`, because applying a later seq would move
+the dedup watermark past the refused one and its redelivery would be dropped as a
+duplicate (`ws-routes.ts`, `priorityStalled`). Unsequenced refusals only drop the frame.
+
+GET `/api/ui-priority`, POST `/api/ui-priority/claim` and exact-user SSE
+`ui:priorityChanged` share [the API contract](api-reference.md#ui-priority).
+Send snapshots after SSE `init` and retain across backpressure. Every SSE removal
+path and WS teardown releases its idempotent attachment. Release after 45 s with
+no attachments or accepted tagged activity; no explicit unload release, so reloads
+keep priority.
+
+`public/ui-priority.js` freezes identity before terminal transports start, using
+sessionStorage and BroadcastChannel duplicate checks. Pop-out inheritance requires
+a live opener's same-browser response. Reliable-input storage/dedup is tab-scoped.
+Refusals refetch and apply boot/revision ordering, not blind queue clearing;
+authoritative loss discards unsent input and shows the terminal-area overlay.
+Regaining priority reasserts main/tile geometry.
+Disabled snapshots cancel claim/retry timers, hide the overlay and drain FIFO/reliable
+queues without changing seq identities or forcing geometry. Re-enable uses the same
+claim-if-free path; OFF must leave every input/resize path on its legacy behaviour.
+The per-session HTTP drainer owns transport handover until its outstanding POST
+settles; only then may a reconnected WS drain. This prevents an early duplicate ACK
+from dropping a failed/refunded POST and keeps later input from overtaking it.
+
+This is cooperative UX, not authorization: untagged API/CLI callers and native
+`codeman tui` attach are never gated; lifecycle/settings remain usable. Admins
+and another user can contend on a shared session through independent leases.
+Already-dispatched asynchronous tmux resizes are not ordered by this lease.
+
 ## Network binding and instance isolation
 
 ### Default bind, and the non-loopback warning path

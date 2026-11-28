@@ -319,6 +319,7 @@ const _SSE_HANDLER_MAP = [
   [SSE_EVENTS.SESSION_ORDER_CHANGED, '_onSessionOrderChanged'],
   // Owner tab layout (grouped vertical rail)
   [SSE_EVENTS.TAB_LAYOUT_CHANGED, '_onTabLayoutChanged'],
+  [SSE_EVENTS.UI_PRIORITY_CHANGED, '_onUiPriorityChanged'],
 
   // Web tabs (dashboard URLs)
   [SSE_EVENTS.WEBVIEW_CHANGED, '_onWebviewChanged'],
@@ -749,19 +750,11 @@ class CodemanApp {
     this.totalTokens = 0;
     this.globalStats = null; // Global token/cost stats across all sessions
     this.eventSource = null;
-    // Stable per-page client ID — lets the server target this connection
-    // for live filter updates (POST /api/events/subscribe) without forcing
-    // an SSE reconnect on session switches.
+    // Per-page transport nonce: connections must not supersede another page.
     this._clientId = (typeof crypto !== 'undefined' && crypto.randomUUID)
       ? crypto.randomUUID()
       : 'c-' + Math.random().toString(36).slice(2) + Date.now().toString(36);
-    // Per-TAB nonce for the WS registry key (COD-137). _loadReliableState()
-    // later replaces _clientId with the browser-wide localStorage identity
-    // (shared by every tab/window of this profile), so the WS upgrade sends
-    // `clientId:nonce` instead — a same-tab reconnect still supersedes its own
-    // socket, but two tabs on one session coexist instead of evicting each
-    // other in a 4010 ping-pong. Input frames keep the bare clientId for seq
-    // dedup.
+    // Reliable input is separately namespaced by the frozen priority tab id.
     this._wsTabNonce = this._clientId;
     this.terminal = null;
     this.fitAddon = null;
@@ -1019,7 +1012,7 @@ class CodemanApp {
     this._persistReliableTimer = null;
     this._reliableAckTimeoutMs = 4000; // unacked WS frame older than this ⇒ socket likely dead
     this._reliableMaxBytes = 256 * 1024; // cap on the persisted backlog
-    this._loadReliableState();
+    // Reliable state loads only after the per-tab identity has been frozen.
     this._reliableSweepTimer = setInterval(() => this._redeliverSweep(), 2000);
     // Flush the durable queue synchronously when the page is hidden/closed —
     // debounced persistence may have a pending write we mustn't lose on reload.
@@ -1170,6 +1163,7 @@ class CodemanApp {
   // ═══════════════════════════════════════════════════════════════
 
   init() {
+    this._uiIdentityReady = this._initUiPriority();
     // Initialize mobile detection first (adds device classes to body)
     MobileDetection.init();
     // Detach/undock: open the cross-window sync channel; if this is a solo
@@ -1233,7 +1227,7 @@ class CodemanApp {
     requestAnimationFrame(() => {
       this.initTerminal();
       this.loadFontSize();
-      this.connectSSE();
+      this._uiIdentityReady.then(() => this.connectSSE());
       // Only fetch state if SSE init event hasn't arrived within 3s (avoids duplicate handleInit)
       this._initFallbackTimer = setTimeout(() => {
         if (this._initGeneration === 0) this.loadState();
@@ -1570,7 +1564,7 @@ class CodemanApp {
     try {
       const filterId = this._sseFilterSessionId(sessionId);
       const body = JSON.stringify({
-        clientId: this._clientId,
+        clientId: this._wsTabNonce,
         sessions: filterId ? [filterId] : null,
       });
       fetch('/api/events/subscribe', {
@@ -1689,6 +1683,8 @@ class CodemanApp {
   detachSession(id, placement = null) {
     if (this.isSoloWindow) return;            // a solo window can't spawn more
     if (!this.sessions.has(id)) return;
+    if (!this._uiIdentityFrozen) return;
+    const soloUrl = CodemanBase.url('/session/' + encodeURIComponent(id) + '?holder=' + encodeURIComponent(this._uiTabId));
     // Already detached → raise the existing popup instead of opening (or
     // reloading) another. Mirrors the tab-click path: after a dashboard reload
     // we hold no WindowProxy ref, so this raises via the channel rather than
@@ -1704,7 +1700,7 @@ class CodemanApp {
     // either, so a hosted tab could never re-dock: refuse before asking the host.
     const hosted = this.hasHostWindows() && !this.windowChannel
       ? false
-      : this.openInHostWindow(CodemanBase.url('/session/' + encodeURIComponent(id)));
+      : this.openInHostWindow(soloUrl);
     if (hosted !== null) {
       if (!hosted) {
         this.showToast?.('Could not open a new window for this session', 'error');
@@ -1716,7 +1712,7 @@ class CodemanApp {
     }
     const features = this._detachWindowFeatures(placement);
     let win = null;
-    try { win = window.open(CodemanBase.url('/session/' + encodeURIComponent(id)), 'codeman-session-' + id, features); } catch {}
+    try { win = window.open(soloUrl, 'codeman-session-' + id, features); } catch {}
     if (!win) {
       this.showToast?.('Pop-out blocked — allow popups for this site to detach a session', 'error');
       return;
@@ -2055,6 +2051,7 @@ class CodemanApp {
   }
 
   connectSSE() {
+    if (!this._uiIdentityFrozen) return this._uiIdentityReady.then(() => this.connectSSE());
     // First, before the offline early return: any path into connectSSE
     // supersedes the previous attempt, and its deadline must go with it.
     this._clearTimer('_sseConnectTimeout');
@@ -2099,7 +2096,7 @@ class CodemanApp {
     // filter so the server only streams session:terminal events for the
     // session we're rendering. Lifecycle/metadata events are sent globally
     // regardless of filter (server side).
-    const _sseParams = new URLSearchParams({ clientId: this._clientId });
+    const _sseParams = new URLSearchParams({ clientId: this._wsTabNonce, tab: this._uiTabId });
     const _sseFilterId = this._sseFilterSessionId(this.activeSessionId);
     if (_sseFilterId) _sseParams.set('sessions', _sseFilterId);
     const eventSource = new EventSource(CodemanBase.url(`/api/events?${_sseParams.toString()}`));
@@ -2388,6 +2385,7 @@ class CodemanApp {
   // Async handlers have their own internal try/catch for fetch errors.
 
   _onInit(data) {
+    void this._refreshUiPriority();
     _crashDiag.log(`INIT: ${data.sessions?.length || 0} sessions`);
     this.handleInit(data);
     // Start the remote-host reachability poller even if no session switch follows
@@ -3974,21 +3972,15 @@ class CodemanApp {
    * bidirectional connection. Falls back to SSE+POST if WS fails.
    */
   _connectWs(sessionId) {
+    if (!this._uiIdentityFrozen) return this._uiIdentityReady.then(() => this._connectWs(sessionId));
     this._disconnectWs();
     this._wsState = 'connecting';
     this._updateConnectionIndicator();
 
     const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
-    // Pass a per-TAB identity on the upgrade URL so the server's connection
-    // registry scopes the per-session limit by connection (COD-137): a same-tab
-    // reconnect supersedes its own socket instead of consuming a new slot and
-    // tripping a spurious 4008, while two tabs of the same browser (which share
-    // the localStorage clientId) each keep their own socket. The bare clientId
-    // still rides the input frames for seq dedup. Omitted if clientId is
-    // unavailable (server then treats the upgrade as anonymous — still admitted
-    // up to the limit).
+    // The upgrade identity is per-page; input dedup uses _inputClientId.
     const cid = this._clientId ? `${this._clientId}:${this._wsTabNonce}` : '';
-    const cidQuery = cid ? `?cid=${encodeURIComponent(cid)}` : '';
+    const cidQuery = `?cid=${encodeURIComponent(cid)}&tab=${encodeURIComponent(this._uiTabId)}`;
     const url = `${proto}//${location.host}${CodemanBase.base}/ws/sessions/${sessionId}/terminal${cidQuery}`;
     const ws = new WebSocket(url);
     this._ws = ws;
@@ -4179,6 +4171,7 @@ class CodemanApp {
         : 'desktop';
     if (type === 'desktop') return;
     this._mobileResizeRetryTimer = setInterval(() => {
+      if (!this._uiHoldsPriority()) return;
       if (document.visibilityState !== 'visible') return;
       if (!this._wsReady || this._wsSessionId !== sessionId) return;
       // Same guard as throttledResize: while the virtual keyboard is up, a
@@ -4204,6 +4197,7 @@ class CodemanApp {
   }
 
   _enqueueInput(sessionId, ops) {
+    if (this._uiPriority?.known && this._uiPriority.enabled !== false && !this._uiPriority.holder) return;
     if (!sessionId || (this.sessions && !this.sessions.has(sessionId))) return;
     const fifo = this._inputFifo(sessionId);
     fifo.ops.push(...ops);
@@ -4211,6 +4205,7 @@ class CodemanApp {
   }
 
   _drainInputFifo(sessionId, fifo) {
+    if (!this._uiHoldsPriority()) return;
     if (fifo.timer !== null || fifo.draining) return;
     fifo.draining = true;
     try {
@@ -4226,8 +4221,10 @@ class CodemanApp {
         if (op.key) {
           fetch(`/api/sessions/${sessionId}/send-key`, {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: this._uiTabHeaders({ 'Content-Type': 'application/json' }),
             body: JSON.stringify({ key: op.key }),
+          }).then(async (res) => {
+            if (res.status === 409 && (await res.json()).errorCode === 'NOT_PRIORITY_HOLDER') void this._onUiPriorityDenied();
           }).catch(() => {});
         } else if (op.write) {
           this._enqueueReliableInput(sessionId, op.write, { useMux: op.useMux });
@@ -4275,6 +4272,7 @@ class CodemanApp {
 
   // Durable delivery starts here; FIFO gaps order enqueueing, not ACK completion.
   _enqueueReliableInput(sessionId, input, opts) {
+    if (this._uiPriority?.known && this._uiPriority.enabled !== false && !this._uiPriority.holder) return;
     if (!sessionId || !input) return;
     const useMux = opts?.useMux === true;
     // Both transports refuse a frame over the server's limit (issue #484), and a
@@ -4351,6 +4349,7 @@ class CodemanApp {
    * and sends no ACK (ws-routes.ts, session-routes input handler).
    */
   _sendInputEphemeral(sessionId, input) {
+    if (!this._uiHoldsPriority()) return;
     if (!sessionId || !input) return;
     const sock = this._inputSocketFor(sessionId);
     if (sock) {
@@ -4366,9 +4365,11 @@ class CodemanApp {
     try {
       fetch(`/api/sessions/${sessionId}/input`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: this._uiTabHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({ input }),
         keepalive: true,
+      }).then(async (res) => {
+        if (res.status === 409 && (await res.json()).errorCode === 'NOT_PRIORITY_HOLDER') void this._onUiPriorityDenied();
       }).catch(() => {});
     } catch {
       // ignore — loss-tolerant
@@ -4402,6 +4403,7 @@ class CodemanApp {
 
   /** Deliver all unacked records for a session, in seq order. */
   _drainSession(sessionId) {
+    if (!this._uiHoldsPriority() || this._uiRefusalPending || this._uiRefusalUnresolved || this._postDraining.has(sessionId)) return;
     const list = this._pendingDeliveries.get(sessionId);
     if (!list || list.length === 0) return;
 
@@ -4414,7 +4416,7 @@ class CodemanApp {
       for (const rec of list) {
         if (rec.sentAt !== 0) continue;
         try {
-          sock.ws.send(JSON.stringify({ t: 'i', d: rec.data, seq: rec.seq, cid: this._clientId }));
+          sock.ws.send(JSON.stringify({ t: 'i', d: rec.data, seq: rec.seq, cid: this._inputClientId }));
           rec.sentAt = Date.now();
           rec.tries++;
         } catch {
@@ -4426,11 +4428,11 @@ class CodemanApp {
 
     // Slow path: no WS — POST records in order, awaiting each (the HTTP 2xx is
     // the ACK). Serialized per session so seq order survives async fetches.
-    if (this._postDraining.has(sessionId)) return;
     this._postDraining.add(sessionId);
     (async () => {
       try {
         for (;;) {
+          if (!this._uiHoldsPriority() || this._uiRefusalPending || this._uiRefusalUnresolved) break;
           const cur = this._pendingDeliveries.get(sessionId);
           if (!cur || cur.length === 0) break;
           // If the WebSocket came back mid-drain, yield to it (the acked stream)
@@ -4443,11 +4445,11 @@ class CodemanApp {
           rec.sentAt = Date.now();
           let resp = null;
           try {
-            const body = { input: rec.data, seq: rec.seq, clientId: this._clientId };
+            const body = { input: rec.data, seq: rec.seq, clientId: this._inputClientId };
             if (rec.useMux) body.useMux = true;
             resp = await fetch(`/api/sessions/${sessionId}/input`, {
               method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
+              headers: this._uiTabHeaders({ 'Content-Type': 'application/json' }),
               body: JSON.stringify(body),
               keepalive: rec.data.length < 65536,
             });
@@ -4456,6 +4458,11 @@ class CodemanApp {
           }
           if (resp && resp.ok) {
             this._ackDelivery(sessionId, rec.seq);
+          } else if (resp && resp.status === 409) {
+            let error;
+            try { error = await resp.json(); } catch { /* Leave a malformed refusal queued. */ }
+            if (error?.errorCode === 'NOT_PRIORITY_HOLDER') void this._onUiPriorityDenied(sessionId, rec.seq);
+            break;
           } else if (resp && (resp.status === 404 || resp.status === 410)) {
             // Session no longer exists — the input can never land. Drop it
             // rather than retry forever (not a "lost" prompt: the target is gone).
@@ -4472,6 +4479,10 @@ class CodemanApp {
         }
       } finally {
         this._postDraining.delete(sessionId);
+        // A reconnect or priority toggle may have requested a WS drain while this
+        // POST still owned the seq. Handover only after its outcome is known: an
+        // early duplicate ACK could lose a failed/refunded POST or reorder input.
+        if (this._inputSocketFor(sessionId)) this._drainSession(sessionId);
       }
     })();
   }
@@ -4528,6 +4539,10 @@ class CodemanApp {
     // frames carry none, and with a second terminal's socket in play
     // `this._wsSessionId` is no longer the only candidate.
     if (!sessionId || !Number.isInteger(seq)) return;
+    if (msg?.err === 'not_holder') {
+      void this._onUiPriorityDenied(sessionId, seq);
+      return;
+    }
     if (msg && msg.err) {
       // Refused for good (e.g. over the size limit): retrying cannot help.
       const rec = (this._pendingDeliveries.get(sessionId) || []).find((r) => r.seq === seq);
@@ -4623,6 +4638,8 @@ class CodemanApp {
   // ---- durable persistence (localStorage; quota- and disabled-storage-safe) --
 
   _loadReliableState() {
+    if (!this._uiIdentityFrozen) return;
+    this._reliableStorageKey = 'codeman:pendingInput:' + this._uiTabId;
     // Stable client identity for server-side dedup across reconnects/reloads.
     try {
       this._clientId = localStorage.getItem('codeman:clientId') || '';
@@ -4637,8 +4654,12 @@ class CodemanApp {
         /* storage disabled — dedup degrades to per-load, still no loss */
       }
     }
+    // HTTP clientId allows 128 chars, including a maximum-length tab id.
+    this._inputClientId = this._clientId.slice(0, 63) + '.' + this._uiTabId;
     try {
-      const raw = localStorage.getItem('codeman:pendingInput');
+      // Never migrate the old browser-wide queue into an arbitrary upgraded tab.
+      localStorage.removeItem('codeman:pendingInput');
+      const raw = localStorage.getItem(this._reliableStorageKey);
       if (!raw) return;
       const saved = JSON.parse(raw);
       if (saved && saved.seqs) {
@@ -4683,6 +4704,7 @@ class CodemanApp {
   }
 
   _persistReliableNow() {
+    if (!this._uiIdentityFrozen || !this._reliableStorageKey) return;
     if (this._persistReliableTimer) {
       clearTimeout(this._persistReliableTimer);
       this._persistReliableTimer = null;
@@ -4708,7 +4730,7 @@ class CodemanApp {
       // the in-memory queue still delivers; only cross-reload durability is lost.
       const payload =
         bytes > this._reliableMaxBytes ? { seqs } : { seqs, pending };
-      localStorage.setItem('codeman:pendingInput', JSON.stringify(payload));
+      localStorage.setItem(this._reliableStorageKey, JSON.stringify(payload));
     } catch {
       /* QuotaExceeded or disabled storage — in-memory delivery is unaffected */
     }

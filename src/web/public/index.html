@@ -610,6 +610,19 @@
            mobile-overview.js removes it, and only when the phone gate passes, so
            desktop (which never loads mobile.css) can never render it. -->
       <div class="mobile-overview" id="mobileOverview" hidden></div>
+      <div class="ui-priority-overlay" id="uiPriorityOverlay" hidden>
+        <div class="offline-overlay-card ui-priority-card" role="alertdialog" aria-modal="true"
+             aria-labelledby="uiPriorityTitle" aria-describedby="uiPriorityBody">
+          <h2 class="offline-overlay-title" id="uiPriorityTitle"></h2>
+          <p class="offline-overlay-body" id="uiPriorityBody"></p>
+          <div class="offline-overlay-host" id="uiPriorityHolder" data-i18n-skip></div>
+          <div class="offline-overlay-actions">
+            <button class="offline-overlay-btn offline-overlay-btn--primary" id="uiPriorityTake"></button>
+            <button class="offline-overlay-btn" id="uiPriorityDismiss" hidden>Not now</button>
+          </div>
+          <p class="offline-overlay-status" id="uiPriorityStatus" role="status" aria-live="polite"></p>
+        </div>
+      </div>
     </main>
     <div class="tab-rail-resize-shield" id="tabRailResizeShield" aria-hidden="true" hidden></div>
 
@@ -3603,6 +3616,19 @@
                 </div>
               </div>
 
+              <div class="set-group">
+                <div class="set-group-head"><h4>Device priority</h4><span class="set-scope">synced</span></div>
+                <div class="set-group-body">
+                  <div class="set-row" data-search="device priority window phone computer tablet resize typing take priority multiple devices">
+                    <div class="set-row-text">
+                      <span class="set-row-label">Device priority</span>
+                      <span class="set-row-desc">When Codeman is open in several windows or on several devices, only one of them types into and resizes the terminals, so a phone no longer shrinks the sessions open on your computer. Opening Codeman somewhere else asks whether to take priority there; the other windows pause behind a "Take priority" button. Off: every window types and resizes, as before.</span>
+                    </div>
+                    <label class="switch switch-sm"><input type="checkbox" id="appSettingsUiPriority" aria-label="Device priority"><span class="slider"></span></label>
+                  </div>
+                </div>
+              </div>
+
               <div class="set-group" id="configBackupGroup">
                 <div class="set-group-head"><h4>Config backups</h4><span class="set-scope">server</span></div>
                 <div class="set-group-body">
@@ -4588,6 +4614,7 @@
   <script defer src="local-model-ui.js"></script>
   <script defer src="entrance-animations.js"></script>
   <script defer src="api-client.js"></script>
+  <script defer src="ui-priority.js"></script>
   <script defer src="subagent-windows.js"></script>
   <script defer src="ultracode-windows.js"></script>
   <script defer src="session-lineage.js"></script>

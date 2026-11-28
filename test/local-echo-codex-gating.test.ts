@@ -21,6 +21,7 @@ import { resolve } from 'node:path';
 import vm from 'node:vm';
 import { describe, expect, it, vi } from 'vitest';
 import type { Mock } from 'vitest';
+import { priorityTab } from './mocks/ui-priority-fake.js';
 
 type OverlayStub = {
   pendingText: string;
@@ -121,6 +122,7 @@ function makeOverlay(pending = ''): OverlayStub {
 
 function makeApp(mode: string, overlay = makeOverlay()): AppInstance {
   const app = Object.create(CodemanApp.prototype) as AppInstance;
+  Object.assign(app, priorityTab);
   app.activeSessionId = 's1';
   app.sessions = new Map([['s1', { mode }]]);
   app._localEchoOverlay = overlay;

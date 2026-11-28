@@ -22,6 +22,7 @@ import { performance } from 'node:perf_hooks';
 import { resolve } from 'node:path';
 import vm from 'node:vm';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { priorityTab } from './mocks/ui-priority-fake.js';
 import {
   documentAddEventListener,
   makeGridApp,
@@ -379,6 +380,7 @@ describe('xterm key handlers swallow a chord that applies', () => {
 
     async function tileHandler(gridOpen: boolean) {
       const app = Object.create(App.prototype) as GridApp;
+      Object.assign(app, priorityTab);
       app.loadAppSettingsFromStorage = () => ({});
       app.isSoloWindow = false;
       app._tileGrid = { open: gridOpen };

@@ -13,6 +13,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import vm from 'node:vm';
 import { describe, expect, it, vi } from 'vitest';
+import { priorityTab } from './mocks/ui-priority-fake.js';
 
 const keyboardSource = readFileSync(resolve('src/web/public/keyboard-accessory.js'), 'utf8');
 const terminalSource = readFileSync(resolve('src/web/public/terminal-ui.js'), 'utf8');
@@ -157,6 +158,7 @@ type Bar = {
 
 function loadBar(sessionMode = 'claude') {
   const app = {
+    ...priorityTab,
     activeSessionId: 'session-1',
     sessions: new Map<string, { mode: string }>([['session-1', { mode: sessionMode }]]),
     terminal: { focus: vi.fn() },
@@ -504,6 +506,7 @@ describe('one-shot Ctrl through the CJK input field', () => {
       _prepareExternalInput: (...args: unknown[]) => void;
       _handleCjkInput(text: string): void;
     };
+    Object.assign(app, priorityTab);
     app.activeSessionId = 'cjk-session';
     app._sendInputAsync = vi.fn();
     app._focusedPane = () => ({ terminal: {}, sessionId: app.activeSessionId, isPrimary: true });
@@ -572,6 +575,7 @@ describe('Send on Enter: a held answer goes out with Enter as its own write', ()
     const { CodemanApp, bar } = loadTerminalModule();
     bar.clearCtrl();
     const app = Object.create(CodemanApp.prototype) as PromptApp;
+    Object.assign(app, priorityTab);
     app.activeSessionId = 'session-a';
     app.sessions = new Map([
       ['session-a', { mode: 'claude' }],

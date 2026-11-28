@@ -5,9 +5,10 @@
  * and referenced by the frontend (`SSE_EVENTS` in `constants.js`).
  * Both files MUST be kept in sync.
  *
- * 163 event constants organized by category:
+ * 164 event constants organized by category:
  * - **Core** (1): init
  * - **Transport** (1): sse:heartbeat
+ * - **UI priority** (1): ui:priorityChanged
  * - **Session lifecycle** (25): created, updated, deleted, terminal, idle, working, ...
  * - **Session: Ralph** (6): ralphLoopUpdate, todoUpdate, completionDetected, ...
  * - **Session: Bash tools** (3): bashToolStart, bashToolEnd, bashToolsUpdate
@@ -71,6 +72,11 @@ export const Init = 'init' as const;
  * staleness watchdog notice the silence and force a reconnect.
  */
 export const Heartbeat = 'sse:heartbeat' as const;
+
+// ─── UI priority ─────────────────────────────────────────────────────────────
+
+/** Exact-user UI priority snapshot, including server boot id and global revision. */
+export const UiPriorityChanged = 'ui:priorityChanged' as const;
 
 // ─── Session Lifecycle ───────────────────────────────────────────────────────
 
@@ -512,6 +518,9 @@ export const SseEvent = {
 
   // Transport
   Heartbeat,
+
+  // UI priority
+  UiPriorityChanged,
 
   // Session lifecycle
   SessionCreated,

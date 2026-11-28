@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Session } from '../src/session.js';
+import { UiPriorityRegistry } from '../src/web/ui-priority.js';
 
 /** Must exceed Session.DESKTOP_CLAIM_IDLE_MS (90s) */
 const PAST_IDLE_MS = 91_000;
@@ -279,5 +280,43 @@ describe('Session resize arbitration', () => {
       session.noteDesktopActivity();
       expect(resize).not.toHaveBeenCalled();
     });
+  });
+});
+
+describe('UI priority authoritative geometry', () => {
+  afterEach(() => vi.useRealTimers());
+  it('bypasses a hot desktop claim and clears the previous mobile override', () => {
+    vi.useFakeTimers();
+    const session = new Session({ workingDir: '/tmp', mode: 'shell' });
+    const resize = attachFakePty(session);
+    session.claimDesktopSizing(Symbol('desktop'));
+    session.resize(160, 48, { viewportType: 'desktop' });
+    vi.advanceTimersByTime(PAST_IDLE_MS);
+    session.resize(50, 20, { viewportType: 'mobile' });
+    session.resize(60, 25, { viewportType: 'mobile', authoritative: true });
+    resize.mockClear();
+    session.noteDesktopActivity();
+    expect(resize).not.toHaveBeenCalled();
+    expect(session.ptyGeometry).toEqual({ cols: 60, rows: 25 });
+    session.resize(70, 28, { viewportType: 'mobile' });
+    expect(resize).not.toHaveBeenCalled();
+    session.resize(70, 28, { viewportType: 'mobile', authoritative: true });
+    expect(resize).toHaveBeenCalledWith(70, 28);
+  });
+
+  it('does not run the old holder nudge timer after takeover even without a newer resize', () => {
+    vi.useFakeTimers();
+    const registry = new UiPriorityRegistry({ onChange: () => {} });
+    registry.claim('admin', { tabId: 'tab-aaaa', label: '', viewport: 'desktop' });
+    const pass = registry.gate('admin', 'tab-aaaa')!;
+    const session = new Session({ workingDir: '/tmp', mode: 'shell' });
+    const resize = attachFakePty(session);
+    attachFakeMux(session);
+    session.resize(160, 48, { force: true, authoritative: true, valid: pass.valid });
+    expect(resize).toHaveBeenCalledWith(160, 47);
+    registry.claim('admin', { tabId: 'tab-bbbb', label: '', viewport: 'mobile' });
+    vi.advanceTimersByTime(Session.FORCED_RESIZE_NUDGE_MS);
+    expect(resize).toHaveBeenCalledTimes(1);
+    registry.dispose();
   });
 });

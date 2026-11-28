@@ -1220,6 +1220,9 @@ export function registerSystemRoutes(
       // partial PUT that omits the key must not switch it off and delete the file.
       agentInboxPersistence.setEnabled(merged.agentInboxPersistEnabled === true);
 
+      // Device priority: default OFF, reconciled from `merged` so partial PUTs preserve it.
+      ctx.uiPriority.setEnabled(merged.uiPriorityEnabled === true);
+
       // Handle image watcher toggle dynamically
       toggleService((merged.imageWatcherEnabled as boolean) ?? false, imageWatcher, 'Image watcher', () => {
         // Re-watch all active sessions that have image watcher enabled (never a remote session: its

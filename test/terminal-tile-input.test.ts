@@ -87,7 +87,7 @@ function loadContext() {
   });
   vm.runInContext(
     `${read('constants.js')}\n${read('terminal-keycode229-recovery.js')}\n${read('app.js')}\n` +
-      `${read('terminal-ui.js')}\n${read('terminal-tile.js')}\n` +
+      `${read('ui-priority.js')}\n${read('terminal-ui.js')}\n${read('terminal-tile.js')}\n` +
       'globalThis.__CodemanApp = CodemanApp;',
     context
   );
@@ -109,6 +109,10 @@ function makeApp(): App {
   const app = Object.create(CodemanApp.prototype) as App;
   app._clientId = 'c-test';
   app._wsTabNonce = 'nonce-1';
+  app._uiIdentityFrozen = true;
+  app._uiTabId = 't-tile-test';
+  app._uiPriority = { known: true, holder: true };
+  app._inputClientId = 'c-test.t-tile-test';
   app._seqCounters = new Map();
   app._pendingDeliveries = new Map();
   app._postDraining = new Set();
@@ -187,7 +191,7 @@ describe('TerminalTile socket identity', () => {
 });
 
 describe('TerminalTile input through the exactly-once queue', () => {
-  it('sends typed input as seq-tagged frames with the bare clientId once the socket opens', async () => {
+  it('sends typed input as seq-tagged frames with the tab-namespaced clientId once the socket opens', async () => {
     const app = makeApp();
     const { ws, term } = await connectTile(app);
     ws.open();
@@ -196,8 +200,8 @@ describe('TerminalTile input through the exactly-once queue', () => {
     term.type('i');
 
     expect(ws.inputFrames().map((f) => [f.d, f.seq, f.cid])).toEqual([
-      ['h', 1, 'c-test'],
-      ['i', 2, 'c-test'],
+      ['h', 1, 'c-test.t-tile-test'],
+      ['i', 2, 'c-test.t-tile-test'],
     ]);
   });
 
@@ -303,7 +307,7 @@ describe('what xterm generates never enters the durable queue', () => {
     expect(input.isTerminalFocusOrMouseReport(framed)).toBe(false);
     term.type(framed);
 
-    expect(ws.inputFrames().map((f) => [f.d, f.seq, f.cid])).toEqual([[framed, 1, 'c-test']]);
+    expect(ws.inputFrames().map((f) => [f.d, f.seq, f.cid])).toEqual([[framed, 1, 'c-test.t-tile-test']]);
     expect(app._pendingDeliveries.get('s-tile')?.map((r) => r.data)).toEqual([framed]);
   });
 });

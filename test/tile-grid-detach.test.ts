@@ -239,7 +239,7 @@ describe('dragging a header out of the window', () => {
     endDrag('s-b', { clientX: -50, clientY: 300, screenX: 900, screenY: 500 });
     await settle();
     expect(windowStub.open).toHaveBeenCalledWith(
-      '/session/s-b',
+      '/session/s-b?holder=t-test-tab',
       'codeman-session-s-b',
       'width=2400,height=1200,left=860,top=430,menubar=no,toolbar=no,location=no,status=no'
     );

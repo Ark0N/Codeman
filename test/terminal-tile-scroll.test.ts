@@ -39,6 +39,7 @@ import vm from 'node:vm';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { STOCK_CLIS } from '../src/config/cli-registry/stock.js';
 import { FakeFit, FakeSocket, FakeTerminal } from './mocks/terminal-tile-fakes.js';
+import { priorityTab } from './mocks/ui-priority-fake.js';
 
 const fetchMock = vi.fn();
 
@@ -117,6 +118,7 @@ type App = Record<string, unknown> & {
 
 function makeApp(sessions: Record<string, Session>, activeSessionId: string | null = 'other'): App {
   const app = Object.create(CodemanApp.prototype) as App;
+  Object.assign(app, priorityTab);
   app._clientId = 'c-test';
   app._wsTabNonce = 'nonce-1';
   app._seqCounters = new Map();

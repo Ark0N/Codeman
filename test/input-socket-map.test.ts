@@ -19,6 +19,7 @@ import { performance } from 'node:perf_hooks';
 import { resolve } from 'node:path';
 import vm from 'node:vm';
 import { describe, expect, it, vi } from 'vitest';
+import { priorityTab } from './mocks/ui-priority-fake.js';
 
 function loadCodemanAppClass() {
   const constants = readFileSync(resolve(import.meta.dirname, '../src/web/public/constants.js'), 'utf8');
@@ -76,6 +77,7 @@ type App = {
 
 function makeApp(): App {
   const app = Object.create((CodemanApp as { prototype: object }).prototype) as App & Record<string, unknown>;
+  Object.assign(app, priorityTab);
   app._clientId = 'c-test';
   app._seqCounters = new Map();
   app._pendingDeliveries = new Map();
@@ -109,8 +111,8 @@ describe('a registered second socket joins the exactly-once queue', () => {
     app._sendInputAsync('other', 'y');
 
     expect(tileFrames.map((f) => [f.d, f.seq, f.cid])).toEqual([
-      ['x', 1, 'c-test'],
-      ['y', 2, 'c-test'],
+      ['x', 1, 'c-test.t-test-tab'],
+      ['y', 2, 'c-test.t-test-tab'],
     ]);
     // Nothing for the other session leaks onto the primary socket.
     expect(primaryFrames).toEqual([]);

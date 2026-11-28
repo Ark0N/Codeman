@@ -15,6 +15,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import vm from 'node:vm';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { priorityTab } from './mocks/ui-priority-fake.js';
 
 class FakeEventSource {
   static CONNECTING = 0;
@@ -79,6 +80,7 @@ type App = Record<string, any>;
 
 function makeApp(): App {
   const app = Object.create(CodemanApp.prototype) as App;
+  Object.assign(app, priorityTab);
   app._clientId = 'client-1';
   app.activeSessionId = null;
   app.reconnectAttempts = 0;

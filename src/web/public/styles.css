@@ -16472,6 +16472,38 @@ html:not([data-skin="og"]) {
   cursor: default;
 }
 
+/* Per-tab priority blocks only the terminal area, below the fixed header. */
+.ui-priority-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 1100;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  background: rgba(6, 8, 12, 0.93);
+  overflow-y: auto;
+}
+
+.ui-priority-overlay:not([hidden]) {
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+}
+
+.ui-priority-overlay[hidden] {
+  display: none !important;
+}
+
+.offline-overlay-card.ui-priority-card {
+  border-color: var(--accent-color, #6366f1);
+}
+
+.ui-priority-card .offline-overlay-btn--primary:hover,
+.ui-priority-card .offline-overlay-btn--primary:focus-visible {
+  background: #b91c1c;
+  border-color: #b91c1c;
+}
+
 /* Above the mobile fixed header (1200) and modals (1300): this is a blocking
    "nothing works right now" state, and it only appears before any session
    state has loaded, so there is no modal underneath to bury. Stays below the

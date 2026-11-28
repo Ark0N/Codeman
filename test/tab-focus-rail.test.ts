@@ -22,6 +22,7 @@ import { join } from 'node:path';
 import vm from 'node:vm';
 import { JSDOM } from 'jsdom';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { priorityTab } from './mocks/ui-priority-fake.js';
 
 const PUBLIC = join(process.cwd(), 'src/web/public');
 const read = (name: string) => readFileSync(join(PUBLIC, name), 'utf8');
@@ -102,6 +103,7 @@ function installFetch() {
 
 function makeApp(layout: Layout | null = grouped(), orientation = 'vertical') {
   const app = Object.create(CodemanApp.prototype) as Record<string, any>;
+  Object.assign(app, priorityTab);
   document.documentElement.setAttribute('data-tab-orientation', orientation);
   document.documentElement.dataset.tabRailSort = 'manual';
   document.body.innerHTML =

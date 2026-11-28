@@ -657,9 +657,14 @@ export function buildPasteTextCommands(tmux: string, target: string, text: strin
  * Run a bracketed paste. A failed paste (the pane or the server is gone) deletes
  * the buffer before the paste's own error propagates; a failing delete is ignored.
  */
-export async function pasteText(run: (cmd: string) => Promise<unknown>, cmds: PasteTextCommands): Promise<void> {
+export async function pasteText(
+  run: (cmd: string) => Promise<unknown>,
+  cmds: PasteTextCommands,
+  valid?: () => boolean
+): Promise<void> {
   await run(cmds.set);
   try {
+    if (valid && !valid()) throw new Error('Input cancelled');
     await run(cmds.paste);
   } catch (err) {
     await run(cmds.discard).catch(() => undefined);
@@ -4432,7 +4437,16 @@ export class TmuxManager extends EventEmitter implements TerminalMultiplexer {
    * - `Enter` key is sent as a SEPARATE tmux invocation after a small delay
    * - Ink (Claude CLI) needs text and Enter split to avoid treating Enter as a newline
    */
-  async sendInput(sessionId: string, input: string, options?: { beforeDispatch?: () => boolean }): Promise<boolean> {
+  async sendInput(
+    sessionId: string,
+    input: string,
+    options?: {
+      beforeDispatch?: () => boolean;
+      valid?: () => boolean;
+      onDispatch?: () => void;
+    }
+  ): Promise<boolean> {
+    if (options?.valid && !options.valid()) return false;
     if (options?.beforeDispatch && input !== '\r') return false;
     const session = this.sessions.get(sessionId);
     if (!session) {
@@ -4478,14 +4492,18 @@ export class TmuxManager extends EventEmitter implements TerminalMultiplexer {
         // (see buildPasteTextCommands). A single character is typed, because a
         // selection dialog ignores a pasted `3` and Enter then confirms the
         // highlighted option (see submitsAsKeys).
+        if (options?.valid && !options.valid()) return false;
         if (submitsAsKeys(textPart)) {
           await run(
             `${this.tmux()} send-keys -t "${session.muxName}" -l -- ${shellescape(escapeTmuxTrailingSemicolon(textPart))}`
           );
         } else {
-          await pasteText(run, buildPasteTextCommands(this.tmux(), session.muxName, textPart));
+          await pasteText(run, buildPasteTextCommands(this.tmux(), session.muxName, textPart), options?.valid);
         }
+        // The text has reached the pane even if priority is lost before Enter.
+        options?.onDispatch?.();
         await new Promise((resolve) => setTimeout(resolve, 50));
+        if (options?.valid && !options.valid()) return false;
         await run(`${this.tmux()} send-keys -t "${session.muxName}" Enter`);
       } else if (textPart.includes('\n')) {
         // Multi-line text, no Enter: pasted, because typed as keys every `\n` would
@@ -4493,15 +4511,18 @@ export class TmuxManager extends EventEmitter implements TerminalMultiplexer {
         // enabled bracketed paste (POSIX sh, macOS /bin/bash 3.2) still gets every line
         // break as a CR, so there every line but the last runs; before line breaks were
         // kept, the joined text was typed and nothing ran.
-        await pasteText(run, buildPasteTextCommands(this.tmux(), session.muxName, textPart));
+        if (options?.valid && !options.valid()) return false;
+        await pasteText(run, buildPasteTextCommands(this.tmux(), session.muxName, textPart), options?.valid);
       } else if (textPart) {
         // Text only, no Enter
+        if (options?.valid && !options.valid()) return false;
         await run(
           `${this.tmux()} send-keys -t "${session.muxName}" -l -- ${shellescape(escapeTmuxTrailingSemicolon(textPart))}`
         );
       } else if (hasCarriageReturn) {
         // Enter only: no await between the guard and dispatch.
         if (options?.beforeDispatch && !options.beforeDispatch()) return false;
+        if (options?.valid && !options.valid()) return false;
         await run(`${this.tmux()} send-keys -t "${session.muxName}" Enter`);
       }
 

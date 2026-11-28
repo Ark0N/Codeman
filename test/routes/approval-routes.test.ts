@@ -110,6 +110,58 @@ describe('approval routes', () => {
     await harness.app.close();
   });
 
+  it('refuses a tagged non-holder before taking the approval, while untagged answers stay unchanged', async () => {
+    await postHook(harness, 'permission_prompt', { tool_name: 'Bash' });
+    const [item] = await listApprovals(harness);
+    harness.ctx.uiPriority.claim('admin', { tabId: 'tab-bbbb', label: '', viewport: 'mobile' });
+    const res = await harness.app.inject({
+      method: 'POST',
+      url: `/api/approvals/${item.id}/answer`,
+      headers: { 'x-codeman-tab': 'tab-aaaa' },
+      payload: { action: 'approve' },
+    });
+    expect(res.statusCode).toBe(409);
+    expect(res.json().errorCode).toBe('NOT_PRIORITY_HOLDER');
+    expect(session.writeBuffer).toEqual([]);
+    expect(approvalInbox.getById(String(item.id))).toBeDefined();
+    const legacy = await harness.app.inject({
+      method: 'POST',
+      url: `/api/approvals/${item.id}/answer`,
+      payload: { action: 'approve' },
+    });
+    expect(legacy.statusCode).toBe(200);
+    expect(session.writeBuffer).toEqual(['1']);
+    harness.ctx.uiPriority.dispose();
+  });
+
+  it.each(['cancelled', 'partial'] as const)(
+    'restores only an undispatched approval answer, not a %s dispatch',
+    async (outcome) => {
+      session.terminalBuffer = 'claude> waiting at the composer';
+      await postHook(harness, 'idle_prompt', { message: 'Claude is waiting for your input' });
+      const [item] = await listApprovals(harness);
+      harness.ctx.uiPriority.claim('admin', { tabId: 'tab-aaaa', label: '', viewport: 'desktop' });
+      const write = vi.spyOn(session, 'writeViaMux').mockResolvedValueOnce(outcome as never);
+      const request = {
+        method: 'POST' as const,
+        url: `/api/approvals/${item.id}/answer`,
+        headers: { 'x-codeman-tab': 'tab-aaaa' },
+        payload: { action: 'text', text: 'draft' },
+      };
+      const response = await harness.app.inject(request);
+      expect(response.statusCode).toBe(409);
+      expect(response.json().errorCode).toBe('NOT_PRIORITY_HOLDER');
+      if (outcome === 'cancelled') {
+        expect(approvalInbox.getById(String(item.id))).toBeDefined();
+      } else {
+        expect(response.json().error).toContain('partially applied');
+        expect(approvalInbox.getById(String(item.id))).toBeUndefined();
+        expect((await harness.app.inject(request)).statusCode).toBe(404);
+        expect(write).toHaveBeenCalledTimes(1);
+      }
+      harness.ctx.uiPriority.dispose();
+    }
+  );
   it('a permission_prompt hook creates a pending item with parsed options and context', async () => {
     await postHook(harness, 'permission_prompt', {
       tool_name: 'Bash',

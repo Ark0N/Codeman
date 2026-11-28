@@ -21,7 +21,7 @@
 import { FastifyInstance } from 'fastify';
 import { ApiErrorCode, createErrorResponse } from '../../types.js';
 import { ApprovalAnswerSchema } from '../schemas.js';
-import { parseBody, getAuthUser, canAccessOwned, findSessionOrFail } from '../route-helpers.js';
+import { parseBody, getAuthUser, canAccessOwned, findSessionOrFail, uiPriorityPassFor } from '../route-helpers.js';
 import { approvalInbox, type ApprovalItem } from '../approval-inbox.js';
 import { hooksAvailableForMode, sessionHookOptions } from '../session-wait-registry.js';
 import { getCli } from '../../config/cli-registry/registry.js';
@@ -101,6 +101,10 @@ export function registerApprovalRoutes(app: FastifyInstance, ctx: SessionPort): 
     // Throws 404 (not 403) for sessions the caller does not own, same
     // no-existence-leak rule as every other session route.
     const session = findSessionOrFail(ctx, item.sessionId, req);
+    const pass = uiPriorityPassFor(ctx, req);
+    const priorityError = () =>
+      createErrorResponse(ApiErrorCode.NOT_PRIORITY_HOLDER, 'Another window has UI priority; nothing was applied.');
+    if (!pass) return priorityError();
     // Alert-only items: the dialog belongs to a TUI whose keystroke contract Codeman
     // has not measured, so '1'/Esc would be a blind keystroke into a foreign composer.
     // Two sources today: a supervised-hook CLI (DeepSeek Harness), whose item clears on
@@ -135,7 +139,20 @@ export function registerApprovalRoutes(app: FastifyInstance, ctx: SessionPort): 
     if (!taken) {
       return createErrorResponse(ApiErrorCode.CONFLICT, 'Approval was resolved by another actor');
     }
-    const written = await session.writeViaMux(resolved.keys);
+    const written = await (pass.tagged
+      ? session.writeViaMux(resolved.keys, { valid: pass.valid })
+      : session.writeViaMux(resolved.keys));
+    if (written === 'partial') {
+      // The answer's text already landed. Keep the approval taken, never replay it.
+      return createErrorResponse(
+        ApiErrorCode.NOT_PRIORITY_HOLDER,
+        'Another window has UI priority; input was partially applied and Enter was withheld.'
+      );
+    }
+    if (written === 'cancelled') {
+      approvalInbox.restore(taken);
+      return priorityError();
+    }
     if (!written) {
       approvalInbox.restore(taken);
       return createErrorResponse(ApiErrorCode.OPERATION_FAILED, 'Session is not accepting input');

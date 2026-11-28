@@ -2382,11 +2382,7 @@ Object.assign(CodemanApp.prototype, {
       btn.innerHTML = btn.dataset.origHtml;
       delete btn.dataset.origHtml;
       btn.classList.remove('confirming');
-      fetch(`/api/sessions/${this.activeSessionId}/input`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ input: '\x03' })
-      });
+      this._sendInputEphemeral(this.activeSessionId, '\x03');
     } else {
       // First tap — enter confirm state
       btn.dataset.origHtml = btn.innerHTML;
@@ -2512,13 +2508,9 @@ Object.assign(CodemanApp.prototype, {
 
       // Step 3: Resize all in parallel (with minimum dimension enforcement)
       const dims = this.getTerminalDimensions();
-      if (dims) {
+      if (dims && this._uiHoldsPriority()) {
         await Promise.all(sessionIds.map(id =>
-          fetch(`/api/sessions/${id}/resize`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(dims)
-          })
+          this._apiPost(`/api/sessions/${id}/resize`, dims)
         ));
       }
 
@@ -5308,12 +5300,8 @@ Object.assign(CodemanApp.prototype, {
       const id = createData.data.session.id;
       await fetch(`/api/sessions/${id}/shell`, { method: 'POST' });
       const dims = this.getTerminalDimensions();
-      if (dims) {
-        await fetch(`/api/sessions/${id}/resize`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(dims)
-        });
+      if (dims && this._uiHoldsPriority()) {
+        await this._apiPost(`/api/sessions/${id}/resize`, dims);
       }
       this.closeCreateCaseModal();
       this.showToast(`Attached to ${remoteSessionName} (detach on close)`, 'success');

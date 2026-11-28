@@ -7,8 +7,10 @@ import type { Session } from '../../session.js';
 import type { SessionState } from '../../types.js';
 import type { TabLayout } from '../../tab-layout.js';
 import type { SessionPlacementHint } from '../../tab-layout-service.js';
+import type { UiPriorityRegistry } from '../ui-priority.js';
 
 export interface SessionPort {
+  readonly uiPriority: Pick<UiPriorityRegistry, 'gate' | 'attach' | 'state' | 'claim' | 'setEnabled'>;
   readonly sessions: ReadonlyMap<string, Session>;
   /**
    * The last-response reader (the body of `GET /api/sessions/:id/last-response`), filled in when the
