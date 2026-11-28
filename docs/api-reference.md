@@ -84,6 +84,7 @@ the HTTP status.
 | `USER_NOT_FOUND` | 404 | Multi-user: no user with that name |
 | `SESSION_BUSY` | 409 | Session is busy |
 | `CONFLICT` | 409 | Conflicts with current state (e.g. already running) |
+| `NOT_PRIORITY_HOLDER` | 409 | Another browser tab holds UI priority; the input may already have been partly applied (see [UI priority](#ui-priority)) |
 | `ALREADY_EXISTS` | 409 | Resource already exists |
 | `USER_EXISTS` | 409 | Multi-user: a user with that name already exists |
 | `LAST_ADMIN` | 409 | Multi-user: refusing to demote, disable or delete the last enabled admin |
@@ -92,6 +93,71 @@ the HTTP status.
 | `INTERNAL_ERROR` | 500 | Unexpected server error |
 
 Adding a new error code is non-breaking; removing or renaming one is a major change.
+
+## UI priority
+
+Device priority is opt-in: synced `uiPriorityEnabled` is **off by default**, enabled
+only by `true` in `settings.json` (**Settings → System → Device priority**). While
+off, all input and resize gates pass through their legacy paths, including tagged
+callers, and claims return `claimed: false` without changing state. When enabled,
+one in-memory lease controls browser terminal input and sizing across all sessions
+for the authenticated user (one global lease in single-user mode).
+
+| Method / path | Request body | Response `data` |
+| --- | --- | --- |
+| `GET /api/ui-priority` | None | `{ bootId, rev, holder, enabled }` |
+| `POST /api/ui-priority/claim` | `{ tabId, label, viewport, ifFree? }` | `{ claimed: boolean, state: { bootId, rev, holder, enabled } }` |
+
+Both use the normal success envelope and have `/api/v1` aliases. The claim body
+is strict: `tabId` matches `/^[A-Za-z0-9_-]{8,64}$/`, `label` is a string of at
+most 80 characters, `viewport` is `mobile`, `tablet`, or `desktop`, and `ifFree`
+is an optional boolean. Invalid bodies return `400 INVALID_INPUT`. With
+`ifFree: true`, a different existing holder returns `claimed: false`; otherwise
+the claim takes priority unconditionally while enabled. There is no release endpoint.
+
+`enabled` is a boolean. Switching it clears all holders and increments `rev` once;
+already accepted in-flight input can finish while disabled. `bootId` is a string
+identifying the registry instance; `rev` is a process-wide holder/setting-change
+counter. `holder` is `null` or
+`{ tabId, label, viewport, since, live }`, where `since` is Unix milliseconds and
+`live` means a tagged SSE or terminal WebSocket connection is open. For the same
+`bootId`, ignore snapshots with a lower `rev`; a new `bootId` resets ordering.
+After the last connection closes, the lease has a **45 s** grace period;
+accepted tagged HTTP activity extends it. Another tab can take priority sooner.
+
+HTTP carries `X-Codeman-Tab: <tabId>`; `/ws/sessions/:id/terminal` and
+`/api/events` carry `tab=<tabId>` in the query. The gated HTTP routes are
+`POST /api/sessions/:id/input`, `POST /api/sessions/:id/send-key`,
+`POST /api/sessions/:id/resize`, and `POST /api/approvals/:id/answer`.
+While enabled, a tagged non-holder (including when the lease is free) receives HTTP `409`.
+Usually nothing was applied:
+
+```json
+{ "success": false, "errorCode": "NOT_PRIORITY_HOLDER", "error": "Another window has UI priority; nothing was applied." }
+```
+
+Mux input (`/input`, an approval answer) can lose priority after its text was
+pasted but before Enter. That case answers the same `409 NOT_PRIORITY_HOLDER` with
+`"error": "Another window has UI priority; input was partially applied and Enter was withheld."`.
+The text stays on the composer and the sequence is consumed. The error code alone
+therefore does not make a replay safe: replay only after the `nothing was applied` message.
+
+Refused sequenced WebSocket input receives
+`{"t":"ia","seq":N,"err":"not_holder"}` without consuming the sequence, and the
+socket then closes `1013` without applying any later frame, so the client
+reconnects and resends in order; unsequenced input is dropped silently and the
+socket stays open. Refused resizes return the usual `zc` geometry frame without
+resizing. Refetch state after a refusal rather than blindly clearing input: the
+caller may already have regained priority. Output streams resume on reconnect.
+Holder resizes override desktop-size arbitration.
+
+Missing or malformed tab ids are **never gated**: API scripts, CLI automation,
+and service-worker actions retain their existing behaviour. Lifecycle/settings
+routes and native `codeman tui` attach are not gated. This is cooperative UI
+coordination, **not a security boundary**. Multi-user leases and holder-change events
+are scoped to the exact username; admins accessing another user's session can still
+contend with that user through independent leases. Setting transitions broadcast
+`{ bootId, rev, holder: null, enabled }` to every connected SSE client.
 
 ## Cron jobs
 
@@ -1945,6 +2011,15 @@ message is `event: <name>` + `data: <json>`. The event-name registry
 the stable contract — event names are not renamed without a major bump. An
 optional `?sessions=<id,...>` filter suppresses only the high-volume terminal
 stream; lifecycle/metadata events are delivered to all clients regardless.
+
+### `ui:priorityChanged` (UI priority)
+
+Carries the `{ bootId, rev, holder, enabled }` state described under [UI priority](#ui-priority).
+Sent after `init` on connection and on holder changes, only to the exact authenticated
+user, not to other users' admins. Setting transitions go to every client with
+`holder: null`. `?tab=<tabId>` counts the stream toward holder liveness.
+Browser SSE `clientId` is per page, so separate tabs do
+not supersede each other's streams.
 
 ### `sse:heartbeat` (liveness)
 

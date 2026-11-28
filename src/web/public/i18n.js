@@ -46,6 +46,21 @@
   // Exact English-source translations. Technical names, command examples, model
   // names, keyboard chords, and user-authored content intentionally stay unchanged.
   const ZH_CN = Object.freeze({
+    'Device priority': '设备优先权',
+    'When Codeman is open in several windows or on several devices, only one of them types into and resizes the terminals, so a phone no longer shrinks the sessions open on your computer. Opening Codeman somewhere else asks whether to take priority there; the other windows pause behind a "Take priority" button. Off: every window types and resizes, as before.':
+      '在多个窗口或多台设备上打开 Codeman 时，只有其中一个窗口可以向终端输入并调整终端大小，避免手机缩小电脑上已打开的会话。在别处打开 Codeman 时，会询问是否在该处获取优先权；其他窗口将暂停，并显示“获取优先权”按钮。关闭时：与以往一样，所有窗口都可以输入并调整终端大小。',
+    'Codeman is open in another window': 'Codeman 已在另一个窗口打开',
+    'Take priority here? The other window will be paused.': '要在此处获取优先权吗？另一个窗口将被暂停。',
+    'Take priority': '获取优先权',
+    'Not now': '暂不',
+    'Another window has priority': '另一个窗口拥有优先权',
+    'Typing and resizing in this window are paused.': '此窗口的输入和尺寸调整已暂停。',
+    'Take back priority': '夺回优先权',
+    'Taking priority…': '正在获取优先权…',
+    "Couldn't take priority. Try again.": '无法获取优先权，请重试。',
+    Tablet: '平板',
+    Computer: '电脑',
+    '(disconnected)': '（已断开）',
     'Default Codex model': 'Codex 默认模型',
     'Default Codex reasoning effort': 'Codex 默认思考强度',
     'Use Codex configuration': '使用 Codex 配置',

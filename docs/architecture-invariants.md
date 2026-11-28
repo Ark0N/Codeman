@@ -149,6 +149,58 @@ Spawn commands are pinned as literal strings in `test/cli-registry-spawn-golden.
 
 **Input**: `session.writeViaMux()` for programmatic/curl input — the text as one tmux bracketed paste (`paste-buffer -p`, so Codex cannot fold the Enter into a paste burst) + `send-keys Enter`. A single character is typed with `send-keys -l` instead (`submitsAsKeys()`): Claude Code's and Codex's selection dialogs ignore a pasted `3`, and the Enter then confirms the highlighted option. A multi-line prompt keeps its line breaks inside that one paste, with or without the Enter (fire-and-once). Interactive **browser** input goes through a durable **exactly-once** layer: each frame carries a stable `clientId` + monotonic per-session `seq`, persisted to localStorage until the server ACKs (`{t:'ia',seq}` over WS, or HTTP 2xx), so a dropped link/reconnect can't lose or double-deliver a prompt. **Session FIFO** (`_enqueueInput`, app.js, #830): every browser producer (typed main-pane input, toolbar submit, accessory keys and commands, paste, Compose, voice, image upload) captures its session id when the user acts and enqueues ops (`write`, `key`, `gap`) on that session's FIFO, which drains them in order: a `write` goes to `_enqueueReliableInput`, a `key` (a modified Enter such as Shift/Ctrl+Enter) is a direct `POST /api/sessions/:id/send-key` outside the exactly-once layer, and a `gap` delays the next op. ⚠️ A `gap` orders ENQUEUEING only: the next op is handed to the reliable layer after the delay, with no wait for the previous frame's ACK, so a delayed Enter keeps its session and its place but gains no delivery guarantee beyond the exactly-once layer. ⚠️ Ops for an id missing from `app.sessions` are dropped (a probe or deleted session never reaches the wire; tests must register their session). ⚠️ `_cleanupSessionData()` clears the session's FIFO and its pending gap timer, so a deleted session cannot type into a reused id. A duplicate is ACKed as `{t:'ia',seq,dup:true,last}` so a client whose persisted counter rolled back below the server's watermark can lift itself out instead of typing into a silently dead terminal (`docs/reliable-input-delivery.md`). **WS resilience** (#149): the upgrade URL carries `cid = clientId + ':' + perTabNonce`, and `ws-connection-registry.ts` supersedes only same-TAB reconnects (two tabs on one session coexist; input frames keep the bare `clientId` for seq dedup); reconnects back off exponentially (attempts preserved across `_connectWs`), and the header connection chip renders from a real `_wsState` lifecycle (`connecting`/`connected`/`fallback`/`reconnecting`/`disconnected`).
 
+### Per-tab UI priority
+
+Synced `uiPriorityEnabled` is **OFF by default**, enabled only by `=== true`.
+`src/web/ui-priority.ts` owns one in-memory lease per username (`admin` in
+single-user mode), global across sessions and separate from guarded-submit leases.
+State is `{ bootId, rev, holder, enabled }`: `bootId` is fixed at construction;
+`rev` is a process-wide monotonic counter incremented on holder changes (including
+release) and enabled transitions. Transitions clear all holders/timers but retain
+connection counts, then broadcast a neutral `holder: null` state to every SSE client.
+While disabled, gates return the untagged legacy pass and claims refuse without
+mutation; an enabled in-flight pass remains valid while disabled. On re-enable,
+its captured holder revision cannot revive deferred work after take-away-and-back.
+Label/liveness changes may emit without incrementing `rev`.
+
+HTTP carries `X-Codeman-Tab`; terminal WS/SSE carry `tab`. Missing or malformed ids
+bypass gating; while enabled, tagged input/resizes require the holder, even when the lease is
+free. Check before dedup and desktop-claim mutation; revalidate deferred writes,
+wake buffers, mux steps and resize nudges. Gated HTTP routes: session `/input`,
+`/send-key`, `/resize` and approval `/answer`. Refuse with `409 NOT_PRIORITY_HOLDER`;
+sequenced WS input gets `{"t":"ia","seq":N,"err":"not_holder"}` without consuming
+the seq. Untagged resizes keep desktop arbitration; holder resizes are authoritative.
+Any refused sequenced WS frame (at arrival, or held behind a guarded submit whose pass
+went stale before it ran) stalls the socket: every later frame and held callback is
+skipped unACKed and the socket closes `1013`, because applying a later seq would move
+the dedup watermark past the refused one and its redelivery would be dropped as a
+duplicate (`ws-routes.ts`, `priorityStalled`). Unsequenced refusals only drop the frame.
+
+GET `/api/ui-priority`, POST `/api/ui-priority/claim` and exact-user SSE
+`ui:priorityChanged` share [the API contract](api-reference.md#ui-priority).
+Send snapshots after SSE `init` and retain across backpressure. Every SSE removal
+path and WS teardown releases its idempotent attachment. Release after 45 s with
+no attachments or accepted tagged activity; no explicit unload release, so reloads
+keep priority.
+
+`public/ui-priority.js` freezes identity before terminal transports start, using
+sessionStorage and BroadcastChannel duplicate checks. Pop-out inheritance requires
+a live opener's same-browser response. Reliable-input storage/dedup is tab-scoped.
+Refusals refetch and apply boot/revision ordering, not blind queue clearing;
+authoritative loss discards unsent input and shows the terminal-area overlay.
+Regaining priority reasserts main/tile geometry.
+Disabled snapshots cancel claim/retry timers, hide the overlay and drain FIFO/reliable
+queues without changing seq identities or forcing geometry. Re-enable uses the same
+claim-if-free path; OFF must leave every input/resize path on its legacy behaviour.
+The per-session HTTP drainer owns transport handover until its outstanding POST
+settles; only then may a reconnected WS drain. This prevents an early duplicate ACK
+from dropping a failed/refunded POST and keeps later input from overtaking it.
+
+This is cooperative UX, not authorization: untagged API/CLI callers and native
+`codeman tui` attach are never gated; lifecycle/settings remain usable. Admins
+and another user can contend on a shared session through independent leases.
+Already-dispatched asynchronous tmux resizes are not ordered by this lease.
+
 ### Per-session env overrides: exact-key allowlist and CLAUDE_CONFIG_DIR
 
 **The env allowlist has two tiers, and exceptions go in the exact-key tier, never a widened prefix** (#255): `ALLOWED_ENV_PREFIXES` in `src/web/schemas.ts` carries the CLI-namespace prefixes, and `ALLOWED_ENV_KEYS` carries exact keys (currently only `CLAUDE_CONFIG_DIR`). `CLAUDE_CONFIG_DIR` relocates the Claude CLI's user config (credentials, settings, stats), which is how one machine runs sessions on separate Claude subscriptions: point a case's sessions at e.g. `~/.claude-clients/acme` via `envOverrides` and run `/login` there once against the client's account. The exact match matters: `CLAUDE_` as a prefix would open every future Claude CLI variable unreviewed, and near-misses (`CLAUDE_CONFIG_DIR_EXTRA`) stay rejected (`test/env-overrides-schema.test.ts`). No new security boundary is crossed: sessions already run as the server's OS account, and `applyEnvOverrides()` shellescapes values into socket-scoped `tmux setenv`. Two carry rules: **(1)** the key must survive `getEnvOverridesForPersist()` in `session.ts` (it is a path, not a secret; dropping it from state.json would silently move a rebuilt-after-reboot session back to the default account); **(2)** ⚠️ a relocated config dir writes transcripts outside `homedir()/.claude/projects`, which `subagent-watcher.ts`, `workflow-run-watcher.ts` and Read My Mind capture all hardcode: those surfaces go blind for such a session. Documented workaround: symlink the transcripts back into the shared tree (`ln -s ~/.claude/projects <configDir>/projects`), keeping credentials separate while the watchers keep working. The response viewer is no longer one of them (#701): `claudeConversationDirs()` in `session-routes.ts` gives `lastResponseFor` (the viewer, `codeman agent read`, the Discord bridge's last message) and the rename's `/resume` title the folder the session's claude really writes to, `<config dir>/projects` and `<config dir>/history.jsonl`, resolved by `claudeProjectsDir()` like the relaunch pin and the Edit history panel: the session's own override, then the server's `CLAUDE_CONFIG_DIR` (a pane inherits it through tmux), then `~/.claude`. ⚠️ Only a LOCAL session reads its override: in a Docker case or on a remote host the value names a folder over there. ⚠️ A relocated folder is a user-chosen path, so it is probed bounded first (#516), and anything but a directory reads as "no transcript": never fall back to `~/.claude`, where a file of the same name is another account's conversation. The default folder is not probed, so that path is unchanged. Tests: `test/routes/session-routes-claude-last-response.test.ts` (relocated folder block), `test/routes/session-name-routes.test.ts`.

@@ -32,6 +32,7 @@ import { resolve } from 'node:path';
 import vm from 'node:vm';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { FakeFit, FakeSocket, FakeTerminal } from './mocks/terminal-tile-fakes.js';
+import { priorityTab } from './mocks/ui-priority-fake.js';
 
 /** One `/terminal` fetch the test answers (or lets hang) by hand. */
 type Capture = { url: string; settled: boolean; aborted: boolean; answer(body: string): void };
@@ -116,6 +117,7 @@ const TileLoadQueue = windowStub.TileLoadQueue as new (opts?: object) => Queue;
 
 function makeApp() {
   const app = Object.create(CodemanApp.prototype) as Record<string, unknown>;
+  Object.assign(app, priorityTab);
   app._clientId = 'c-test';
   app._wsTabNonce = 'nonce-1';
   app._seqCounters = new Map();

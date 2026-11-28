@@ -5471,7 +5471,15 @@ export class Session extends EventEmitter {
    * session.writeViaMux('/init\r');   // Send /init command
    * ```
    */
-  async writeViaMux(data: string, options: SessionWriteOptions = {}): Promise<boolean> {
+  writeViaMux(
+    data: string,
+    options: SessionWriteOptions & { valid: (() => boolean) | undefined }
+  ): Promise<boolean | 'cancelled' | 'partial'>;
+  writeViaMux(data: string, options?: SessionWriteOptions): Promise<boolean>;
+  async writeViaMux(
+    data: string,
+    options: SessionWriteOptions & { valid?: () => boolean } = {}
+  ): Promise<boolean | 'cancelled' | 'partial'> {
     this._observeGuardedKeyboardInput(data);
     // A guarded submit's lease lasts for its Enter only: wait for it, in arrival order,
     // rather than refusing, so an approval answer or a programmatic prompt is not
@@ -5483,22 +5491,44 @@ export class Session extends EventEmitter {
     );
   }
 
-  private async _writeViaMuxNow(data: string, options: SessionWriteOptions): Promise<boolean> {
+  private async _writeViaMuxNow(
+    data: string,
+    options: SessionWriteOptions & { valid?: () => boolean }
+  ): Promise<boolean | 'cancelled' | 'partial'> {
+    if (options.valid && !options.valid()) return 'cancelled';
     this._guardedPendingWrites++;
     try {
-      const submittedPrompt = this._trackSubmit(data, options);
+      const submittedPrompt = options.valid ? undefined : this._trackSubmit(data, options);
       if (this._mux && this._muxSession) {
-        const sent = await this._mux.sendInput(this.id, data);
+        let cancelled = false;
+        let dispatched = false;
+        const dispatchOptions: { beforeDispatch?: () => boolean; valid?: () => boolean; onDispatch?: () => void } = {
+          onDispatch: () => {
+            dispatched = true;
+          },
+          valid: options.valid
+            ? () => {
+                const accepted = options.valid!();
+                if (!accepted) cancelled = true;
+                return accepted;
+              }
+            : undefined,
+        };
+        const sent = options.valid
+          ? await this._mux.sendInput(this.id, data, dispatchOptions)
+          : await this._mux.sendInput(this.id, data);
+        if (cancelled) return dispatched ? 'partial' : 'cancelled';
         if (sent) {
-          this._emitSubmittedPrompt(submittedPrompt);
-          this._verifySubmitted(data);
+          this._emitSubmittedPrompt(submittedPrompt ?? this._trackSubmit(data, options));
+          this._verifySubmitted(data, options.valid);
         }
         return sent;
       }
       // Fallback to PTY write
       if (this.ptyProcess) {
+        if (options.valid && !options.valid()) return 'cancelled';
         this.ptyProcess.write(data);
-        this._emitSubmittedPrompt(submittedPrompt);
+        this._emitSubmittedPrompt(submittedPrompt ?? this._trackSubmit(data, options));
         return true;
       }
       return false;
@@ -5523,7 +5553,9 @@ export class Session extends EventEmitter {
    * so the pair `sendInput` just sent can leave the text stranded. Only a mux session
    * can read its pane, only text can be stranded, and the glyph is the CLI's own.
    */
-  private _verifySubmitted(data: string): void {
+  private _submitPriorityValid?: () => boolean;
+
+  private _verifySubmitted(data: string, valid?: () => boolean): void {
     if (!data.includes('\r') || !this._mux?.capturePaneText || !this._muxSession) return;
     const text = data.replace(/[\r\n]/g, '').trimEnd();
     if (!text) return;
@@ -5535,12 +5567,14 @@ export class Session extends EventEmitter {
       sendEnter: () => {
         // A retry Enter is never held behind a guarded submit: once that submit's
         // Enter went out, a re-press would submit whatever is on the composer next.
-        if (this.guardedInputHeld) {
+        if (this.guardedInputHeld || (this._submitPriorityValid && !this._submitPriorityValid())) {
           this._guardedInputRevision++;
           this._submitVerifier?.cancel();
           return Promise.resolve(false);
         }
-        return this.writeViaMux('\r');
+        return this._submitPriorityValid
+          ? this.writeViaMux('\r', { valid: this._submitPriorityValid }).then((result) => result === true)
+          : this.writeViaMux('\r');
       },
       // ⚠ NO fallback glyph here, unlike the screen-reading probe elsewhere in this file.
       // Only claude, codex, pi, opencode, omp, gemini and antigravity declare a promptGlyph; the other modes would fall back
@@ -5556,6 +5590,7 @@ export class Session extends EventEmitter {
       glyph: () => getCli(this.mode)?.capabilities.workDetect?.promptGlyph ?? '',
       log: (m) => console.log(`[Session ${this.id.slice(0, 8)}] ${m}`),
     });
+    this._submitPriorityValid = valid;
     this._submitVerifier.arm(text);
   }
 
@@ -5674,14 +5709,25 @@ export class Session extends EventEmitter {
    * @param cols - Number of columns (width in characters)
    * @param rows - Number of rows (height in lines)
    */
-  resize(cols: number, rows: number, options: { viewportType?: ResizeViewportType; force?: boolean } = {}): void {
+  resize(
+    cols: number,
+    rows: number,
+    options: {
+      viewportType?: ResizeViewportType;
+      force?: boolean;
+      authoritative?: boolean;
+      valid?: () => boolean;
+    } = {}
+  ): void {
+    if (options.valid && !options.valid()) return;
+    if (options.authoritative) this._mobileSizeOverride = false;
     const isSmallViewport = options.viewportType === 'mobile' || options.viewportType === 'tablet';
     if (options.viewportType === 'desktop') {
       this._lastDesktopDims = { cols, rows };
       this._lastDesktopActivityAt = Date.now();
       this._mobileSizeOverride = false;
     }
-    if (isSmallViewport && this._desktopSizeClaims.size > 0) {
+    if (!options.authoritative && isSmallViewport && this._desktopSizeClaims.size > 0) {
       if (Date.now() - this._lastDesktopActivityAt < Session.DESKTOP_CLAIM_IDLE_MS) {
         // Declined. The caller is told nothing here on purpose — the decision
         // belongs to the session, not the socket — but the caller MUST report
@@ -5708,7 +5754,7 @@ export class Session extends EventEmitter {
       // agent itself, which would get two height changes for nothing (and
       // every height change costs Claude's inline renderer transcript lines).
       if (!dimsChanged && rows > 1 && this._useMux && this._muxSession) {
-        this.nudgeThenResize(cols, rows);
+        this.nudgeThenResize(cols, rows, options.valid);
         return;
       }
       this.applyResize(cols, rows);
@@ -5725,12 +5771,12 @@ export class Session extends EventEmitter {
     this.ptyProcess?.resize(cols, rows);
   }
 
-  private nudgeThenResize(cols: number, rows: number): void {
+  private nudgeThenResize(cols: number, rows: number, valid?: () => boolean): void {
     const revision = this._guardedGeometryRevision;
     this.ptyProcess?.resize(cols, rows - 1);
     const timer = setTimeout(() => {
       // A newer resize won: it set its own size, so this one has nothing left to do.
-      if (revision !== this._guardedGeometryRevision || !this.ptyProcess) return;
+      if (revision !== this._guardedGeometryRevision || !this.ptyProcess || (valid && !valid())) return;
       // The pane moves a second time, so guarded input read between the two
       // must see a new revision too.
       this._guardedGeometryRevision++;

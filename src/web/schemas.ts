@@ -28,6 +28,7 @@ import { MAX_MESSAGE_BYTES } from './agent-inbox.js';
 import { enabledCliIds, enabledClis } from '../config/cli-registry/registry.js';
 import type { SessionMode } from '../types.js';
 import { isAdvisorModel } from '../types/session.js';
+import { UI_TAB_ID_RE, UI_PRIORITY_LABEL_MAX } from './ui-priority.js';
 
 // ========== Path Validation ==========
 
@@ -748,6 +749,16 @@ export const ResizeSchema = z.object({
   viewportType: z.enum(['mobile', 'tablet', 'desktop']).optional(),
   force: z.boolean().optional(),
 });
+
+/** Cooperative per-tab UI priority claim; no release on page unload. */
+export const UiPriorityClaimSchema = z
+  .object({
+    tabId: z.string().regex(UI_TAB_ID_RE),
+    label: z.string().max(UI_PRIORITY_LABEL_MAX),
+    viewport: z.enum(['mobile', 'tablet', 'desktop']),
+    ifFree: z.boolean().optional(),
+  })
+  .strict();
 
 /**
  * Schema for POST /api/status-telemetry
@@ -1673,6 +1684,8 @@ export const SettingsUpdateSchema = z
      * patch release, so automation has to opt in. While OFF, all three routes answer 403.
      */
     agentCoordinationEnabled: z.boolean().optional(),
+    /** Device priority: synced, default OFF; only one browser window types and resizes when enabled. */
+    uiPriorityEnabled: z.boolean().optional(),
     /**
      * Read My Mind predictor model override. Empty/absent = the AI-checker
      * default (opus: prediction quality is the product and it runs only on an

@@ -128,6 +128,7 @@ run('minify ralph-panel.js', 'npx esbuild dist/web/public/ralph-panel.js --minif
 run('minify settings-ui.js', 'npx esbuild dist/web/public/settings-ui.js --minify --outfile=dist/web/public/settings-ui.js --allow-overwrite');
 run('minify panels-ui.js', 'npx esbuild dist/web/public/panels-ui.js --minify --outfile=dist/web/public/panels-ui.js --allow-overwrite');
 run('minify session-ui.js', 'npx esbuild dist/web/public/session-ui.js --minify --outfile=dist/web/public/session-ui.js --allow-overwrite');
+run('minify ui-priority.js', 'npx esbuild dist/web/public/ui-priority.js --minify --outfile=dist/web/public/ui-priority.js --allow-overwrite');
 run('minify styles.css', 'npx esbuild dist/web/public/styles.css --minify --outfile=dist/web/public/styles.css --allow-overwrite');
 run('minify mobile.css', 'npx esbuild dist/web/public/mobile.css --minify --outfile=dist/web/public/mobile.css --allow-overwrite');
 
@@ -160,6 +161,7 @@ console.log('\n[build] content-hash cache busting');
     'panels-ui.js',
     'session-ui.js',
     'api-client.js',
+    'ui-priority.js',
     'subagent-windows.js',
     'image-input.js',
     'spreadsheet-preview.js',

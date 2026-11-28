@@ -20,6 +20,38 @@ is for.
 HTTPS matters for more than security here: microphone access and push notifications both
 require a secure context.
 
+## Moving between phone and computer
+
+**Device priority is off by default.** Enable the synced switch in
+**Settings → System → Device priority** to stop phone and computer fighting over
+terminal size or typing into the same prompt at once. While off, every window can
+type and resize as before, with no priority prompt or overlay.
+
+When enabled, one browser tab has **UI priority** across all sessions. If another
+connected window holds it, a new window asks **“Take priority here?”** Choose
+**Take priority** to move control here, or **Not now** to leave it there.
+
+The other window keeps receiving output, but an overlay pauses terminal typing
+and resizing. Tap **Take back priority** there to switch back. Taking priority
+fits terminals to the winning window; unsent queued input in the losing window
+is discarded, not replayed when you return. Header actions outside the terminal
+area remain available.
+
+A reload retains the tab's identity. After its last connection closes, the server
+keeps the lease for **45 seconds** (accepted tagged HTTP activity extends it).
+A window seeing a disconnected holder waits out this grace period, so a reload
+keeps priority. It can still press **Take priority** at any time. A visible window
+claims a free lease automatically; a hidden one waits.
+
+Session pop-outs opened by Codeman share their opener's priority, as do tiles and
+split panes. Sharing requires the opener to answer a same-browser check: a copied
+pop-out URL on another device, or one whose opener is gone, becomes an independent
+window with its own prompt. Tabs opened by hand are independent too.
+
+In multi-user mode each login has its own lease. API/CLI callers without a tab id
+and native **`codeman tui`** attach are not gated, so can still type or resize.
+UI priority is a convenience, not a security boundary.
+
 ## The layout
 
 | Element              | Where                                                                 |

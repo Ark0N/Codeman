@@ -174,6 +174,45 @@ describe('session-routes', () => {
   // ========== POST /api/sessions/:id/send-key ==========
 
   describe('POST /api/sessions/:id/send-key', () => {
+    it('refuses a tagged non-holder before dispatching a key', async () => {
+      execFile.mockReset();
+      harness.ctx.uiPriority.claim('admin', { tabId: 'tab-bbbb', label: '', viewport: 'mobile' });
+      const res = await harness.app.inject({
+        method: 'POST',
+        url: '/api/sessions/test-session-1/send-key',
+        headers: { 'x-codeman-tab': 'tab-aaaa' },
+        payload: { key: 'S-Enter' },
+      });
+      expect(res.statusCode).toBe(409);
+      expect(res.json().errorCode).toBe('NOT_PRIORITY_HOLDER');
+      expect(execFile).not.toHaveBeenCalled();
+      harness.ctx.uiPriority.dispose();
+    });
+
+    it('revalidates a send-key held behind a guarded lease', async () => {
+      execFile.mockReset();
+      harness.ctx.uiPriority.claim('admin', { tabId: 'tab-aaaa', label: '', viewport: 'desktop' });
+      const queued = Promise.withResolvers<() => Promise<void>>();
+      vi.spyOn(harness.ctx._session, 'performAuxiliaryInput').mockImplementation(async (operation) => {
+        queued.resolve(operation);
+        const run = await resumed.promise;
+        await run();
+      });
+      const resumed = Promise.withResolvers<() => Promise<void>>();
+      const response = harness.app.inject({
+        method: 'POST',
+        url: '/api/sessions/test-session-1/send-key',
+        headers: { 'x-codeman-tab': 'tab-aaaa' },
+        payload: { key: 'S-Enter' },
+      });
+      const result = response.then((res) => res);
+      const operation = await queued.promise;
+      harness.ctx.uiPriority.claim('admin', { tabId: 'tab-bbbb', label: '', viewport: 'mobile' });
+      resumed.resolve(operation);
+      expect((await result).statusCode).toBe(409);
+      expect(execFile).not.toHaveBeenCalled();
+      harness.ctx.uiPriority.dispose();
+    });
     it('routes tmux send-keys through the dedicated Codeman socket (-L)', async () => {
       // Regression guard: bare `tmux` would hit the user's default server and never
       // find a session that lives only on the Codeman socket (#80 regression class).
@@ -1338,6 +1377,33 @@ describe('session-routes', () => {
   // ========== POST /api/sessions/:id/resize ==========
 
   describe('POST /api/sessions/:id/resize', () => {
+    it('refuses a tagged non-holder and makes holder geometry authoritative', async () => {
+      const priority = harness.ctx.uiPriority;
+      priority.claim('admin', { tabId: 'tab-bbbb', label: '', viewport: 'mobile' });
+      const denied = await harness.app.inject({
+        method: 'POST',
+        url: '/api/sessions/test-session-1/resize',
+        headers: { 'x-codeman-tab': 'tab-aaaa' },
+        payload: { cols: 50, rows: 20, viewportType: 'mobile' },
+      });
+      expect(denied.statusCode).toBe(409);
+      expect(denied.json().errorCode).toBe('NOT_PRIORITY_HOLDER');
+      expect(harness.ctx._session.resize).not.toHaveBeenCalled();
+      const accepted = await harness.app.inject({
+        method: 'POST',
+        url: '/api/sessions/test-session-1/resize',
+        headers: { 'x-codeman-tab': 'tab-bbbb' },
+        payload: { cols: 50, rows: 20, viewportType: 'mobile' },
+      });
+      expect(accepted.statusCode).toBe(200);
+      expect(harness.ctx._session.resize).toHaveBeenCalledWith(50, 20, {
+        viewportType: 'mobile',
+        force: undefined,
+        authoritative: true,
+        valid: expect.any(Function),
+      });
+      priority.dispose();
+    });
     it('resizes session terminal', async () => {
       const res = await harness.app.inject({
         method: 'POST',

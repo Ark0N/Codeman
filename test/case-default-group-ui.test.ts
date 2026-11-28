@@ -11,6 +11,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import vm from 'node:vm';
 import { describe, expect, it, vi } from 'vitest';
+import { priorityTab } from './mocks/ui-priority-fake.js';
 
 const PUBLIC = resolve(import.meta.dirname, '../src/web/public');
 
@@ -61,6 +62,7 @@ function harness(server: { groups: Array<{ id: string; name: string }>; groupId:
     vm.runInContext(readFileSync(resolve(PUBLIC, file), 'utf8'), context, { filename: file });
   }
   const app = new (CodemanApp as any)();
+  Object.assign(app, priorityTab);
   app.showToast = vi.fn();
   return { app, elements, requests, server };
 }

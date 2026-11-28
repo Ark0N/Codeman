@@ -22,9 +22,12 @@
  *     {"t":"c"}           — clear terminal
  *     {"t":"r"}           — needs refresh (reload buffer)
  *     {"t":"ia","seq":N}  — input ACK (echoes the seq of an applied/deduped input frame)
+ *     {"t":"ia","seq":N,"err":"not_holder"} — refused by UI priority; seq not consumed. The
+ *                          socket then closes 1013 so the client resends in order.
  *     {"t":"zc","c":N,"r":N} — resize confirm: the geometry the PTY now holds, which
  *                          is NOT always the one requested (see Session.resize
  *                          arbitration). Clients adopt it — issue #464.
+ *                          Also returned for a non-holder resize, without applying it.
  *   Client -> Server:
  *     {"t":"i","d":"...","seq":N,"cid":"..."} — input (keystroke or paste). seq+cid are
  *                          optional reliable-delivery tags: the server applies each
@@ -34,7 +37,9 @@
  *                          arrival order once it is released; when that hold queue
  *                          is full the socket is closed with 1013 and nothing later
  *                          from it is applied, so the client resends in order.
- *     {"t":"z","c":N,"r":N,"f":bool} — resize terminal (f=true forces SIGWINCH even if dims unchanged)
+ *     {"t":"z","c":N,"r":N,"v":"desktop|tablet|mobile","f":bool} — resize (f forces SIGWINCH)
+ * Upgrade query: optional tab=<per-tab id> enables global per-user UI priority gating.
+ * Untagged connections retain legacy behavior; non-holder seq-less input is silently dropped.
  */
 
 import { FastifyInstance } from 'fastify';
@@ -44,6 +49,7 @@ import { MAX_INPUT_LENGTH } from '../../config/terminal-limits.js';
 import { isAllowedRequestHost, isAllowedRequestOrigin, type HostPolicy } from '../network-auth-policy.js';
 import { WsConnectionRegistry } from '../ws-connection-registry.js';
 import { canAccessOwned, getAuthUser } from '../route-helpers.js';
+import { parseUiTabId, type UiPriorityPass } from '../ui-priority.js';
 
 /** Micro-batch interval for terminal output (ms). Short enough for low latency,
  *  long enough to group Ink's rapid cursor-up redraw sequences into single frames. */
@@ -79,7 +85,7 @@ const MAX_WS_PER_SESSION = 5;
 const sessionWsRegistry = new WsConnectionRegistry<WebSocket>(MAX_WS_PER_SESSION);
 
 export function registerWsRoutes(app: FastifyInstance, ctx: SessionPort, getHostPolicy: () => HostPolicy): void {
-  app.get<{ Params: { id: string }; Querystring: { cid?: string } }>(
+  app.get<{ Params: { id: string }; Querystring: { cid?: string; tab?: string } }>(
     '/ws/sessions/:id/terminal',
     { websocket: true },
     (socket: WebSocket, req) => {
@@ -141,12 +147,16 @@ export function registerWsRoutes(app: FastifyInstance, ctx: SessionPort, getHost
         }
       }
       console.info('[ws] terminal open', { sessionId: id, wsCount: sessionWsRegistry.liveCount(id) });
+      const uiUser = getAuthUser(req).username;
+      const uiTab = parseUiTabId(req.query.tab);
+      const releaseUi = uiTab ? ctx.uiPriority.attach(uiUser, uiTab) : () => {};
 
       // Eagerly free the slot on error/terminate — don't wait for the async
       // 'close' (idempotent with the 'close' handler below). This is what kills
       // the reconnect over-count: the slot is released the instant the socket dies.
       socket.on('error', () => {
         sessionWsRegistry.unregister(id, socket);
+        releaseUi();
       });
 
       // Per-connection micro-batch state
@@ -178,10 +188,30 @@ export function registerWsRoutes(app: FastifyInstance, ctx: SessionPort, getHost
       // (the hold queue was full). Nothing later from this socket is applied: it is
       // closed, and the browser reconnects and resends everything unACKed, in order.
       let inputStalled = false;
+      // Set once a sequenced frame was refused by UI priority, at arrival or when its held
+      // pass went stale (priority changed hands or the setting was toggled while it waited
+      // behind a guarded submit). A later frame applied after it would move the dedup
+      // watermark past the refused seq and its redelivery would be dropped as a duplicate,
+      // so every later frame and held callback is skipped unACKed and the socket closes:
+      // the browser reconnects and resends in order. Unsequenced input has no watermark.
+      let priorityStalled = false;
 
       // Apply one input frame and ACK it. Runs inline, or later and in arrival order
       // when a guarded submit held the input lease as the frame arrived.
-      const applyInputFrame = (msg: { d: string; seq?: unknown; cid?: unknown }) => {
+      const refuseInput = (msg: { seq?: unknown }) => {
+        if (!Number.isInteger(msg.seq)) return;
+        if (socket.readyState === 1) socket.send(`{"t":"ia","seq":${msg.seq as number},"err":"not_holder"}`);
+        priorityStalled = true;
+        inputStalled = true;
+        console.warn('[ws] input refused by UI priority; closing for ordered redelivery', { sessionId: id });
+        socket.close(1013, 'UI priority refused input');
+      };
+      const applyInputFrame = (msg: { d: string; seq?: unknown; cid?: unknown }, pass: UiPriorityPass) => {
+        if (priorityStalled) return;
+        if (!pass.valid()) {
+          refuseInput(msg);
+          return;
+        }
         // Reliable delivery: when the frame carries a clientId + seq, apply it
         // exactly once (skip a duplicate redelivery) but ACK it regardless so
         // the client can drop it from its durable queue. Frames without seq
@@ -247,6 +277,11 @@ export function registerWsRoutes(app: FastifyInstance, ctx: SessionPort, getHost
               }
               return;
             }
+            const pass = ctx.uiPriority.gate(uiUser, uiTab);
+            if (!pass) {
+              refuseInput(msg);
+              return;
+            }
             // A guarded submit (agent-staging.ts) holds the input lease across its
             // awaited Enter, so frames keep arriving while it is held. Refusing one
             // lost it: this path does not wait for ACKs, so the next seq landed after
@@ -258,10 +293,10 @@ export function registerWsRoutes(app: FastifyInstance, ctx: SessionPort, getHost
             // (a throw here would drop the frame unACKed).
             const held =
               typeof session.holdForGuardedLease === 'function'
-                ? session.holdForGuardedLease(() => applyInputFrame(msg), msg.d.length, msg.d)
+                ? session.holdForGuardedLease(() => applyInputFrame(msg, pass), msg.d.length, msg.d)
                 : 'free';
             if (held === 'free') {
-              applyInputFrame(msg);
+              applyInputFrame(msg, pass);
             } else if (held === 'full') {
               // Not held, not applied, not ACKed, and no later frame from this socket
               // is applied either, so nothing can overtake it.
@@ -278,6 +313,12 @@ export function registerWsRoutes(app: FastifyInstance, ctx: SessionPort, getHost
             msg.r >= 1 &&
             msg.r <= 200
           ) {
+            const pass = ctx.uiPriority.gate(uiUser, uiTab);
+            if (!pass) {
+              const applied = session.ptyGeometry;
+              if (applied && socket.readyState === 1) socket.send(`{"t":"zc","c":${applied.cols},"r":${applied.rows}}`);
+              return;
+            }
             const viewportType = msg.v === 'mobile' || msg.v === 'tablet' || msg.v === 'desktop' ? msg.v : undefined;
             if (viewportType === 'desktop') {
               session.claimDesktopSizing(sizingToken);
@@ -289,7 +330,10 @@ export function registerWsRoutes(app: FastifyInstance, ctx: SessionPort, getHost
               holdsDesktopClaim = false;
             }
             const force = msg.f === true;
-            session.resize(msg.c, msg.r, { viewportType, force });
+            const resizeOptions = pass.tagged
+              ? { viewportType, force, authoritative: true, valid: pass.valid }
+              : { viewportType, force };
+            session.resize(msg.c, msg.r, resizeOptions);
             // Report the geometry that actually took. Resize used to be
             // write-only, so a client whose request was declined by the
             // arbitration above — or floored, or overridden by another device
@@ -372,6 +416,7 @@ export function registerWsRoutes(app: FastifyInstance, ctx: SessionPort, getHost
           // Free the slot eagerly — terminate()'s 'close' may lag, and a client
           // reconnecting after a stale-connection drop must not be over-counted.
           sessionWsRegistry.unregister(id, socket);
+          releaseUi();
           socket.terminate();
         }, WS_PONG_TIMEOUT_MS);
       }, WS_PING_INTERVAL_MS);
@@ -386,6 +431,7 @@ export function registerWsRoutes(app: FastifyInstance, ctx: SessionPort, getHost
         session.off('needsRefresh', onNeedsRefresh);
         session.off('exit', onSessionExit);
         session.releaseDesktopSizing(sizingToken);
+        releaseUi();
 
         // Release this socket's slot. Idempotent and identity-matched: if this
         // socket was already superseded (a same-cid reconnect took its slot) or

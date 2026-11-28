@@ -2008,6 +2008,7 @@ Object.assign(CodemanApp.prototype, {
       }
       this._resizeTimeout = setTimeout(() => {
         this._resizeTimeout = null;
+        if (!this._uiMaySendResize()) return;
         // Flush any stale flicker buffer before clearing viewport
         if (this.flickerFilterBuffer) {
           if (this.flickerFilterTimeout) {
@@ -2094,11 +2095,16 @@ Object.assign(CodemanApp.prototype, {
               const resizedSessionId = this.activeSessionId;
               fetch(`/api/sessions/${this.activeSessionId}/resize`, {
                 method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
+                headers: this._uiTabHeaders({ 'Content-Type': 'application/json' }),
                 body: JSON.stringify({ cols, rows, viewportType }),
               })
                 .then(async (res) => {
-                  const applied = (await res.json())?.data ?? {};
+                  const result = await res.json();
+                  if (res.status === 409 && result?.errorCode === 'NOT_PRIORITY_HOLDER') {
+                    void this._onUiPriorityDenied();
+                    return;
+                  }
+                  const applied = result?.data ?? {};
                   this._onPtyGeometryReport(resizedSessionId, applied.cols, applied.rows);
                 })
                 .catch(() => {
@@ -7157,6 +7163,7 @@ Object.assign(CodemanApp.prototype, {
     // Backstop: while the tile grid owns the terminal, a tile sizes this PTY and
     // the parked main terminal measures nothing worth sending.
     if (this._tilesOwnTerminal?.()) return false;
+    if (!this._uiMaySendResize()) return false;
     // Fit, floor, and apply in one step so the numbers below are the numbers
     // xterm is actually holding (or, while another device holds the width,
     // the numbers this container would hold if the PTY followed).
@@ -7195,13 +7202,18 @@ Object.assign(CodemanApp.prototype, {
     if (options.force) body.force = true;
     const res = await fetch(`/api/sessions/${sessionId}/resize`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: this._uiTabHeaders({ 'Content-Type': 'application/json' }),
       body: JSON.stringify(body),
     });
     // Same report the WS path gets as a {"t":"zc"} frame. An older server
     // answers `{}`, which reconciles to a no-op rather than throwing.
     try {
-      const applied = (await res.json())?.data ?? {};
+      const result = await res.json();
+      if (res.status === 409 && result?.errorCode === 'NOT_PRIORITY_HOLDER') {
+        void this._onUiPriorityDenied();
+        return false;
+      }
+      const applied = result?.data ?? {};
       this._onPtyGeometryReport(sessionId, applied.cols, applied.rows);
     } catch {
       /* a body that is not JSON tells us nothing about the PTY; keep our own geometry */

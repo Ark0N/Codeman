@@ -22,6 +22,7 @@ import type { AuthUser } from '../types.js';
 import { CleanupManager, StaleExpirationMap } from '../utils/index.js';
 import { SseEvent } from './sse-events.js';
 import { sessionOrderPayloadFor } from './session-order-sse.js';
+import { uiPriorityUserKey } from './ui-priority.js';
 import {
   TERMINAL_BATCH_INTERVAL,
   TASK_UPDATE_BATCH_INTERVAL,
@@ -84,6 +85,8 @@ export class SseStreamManager {
   private pendingSessionOrderFrames: Map<FastifyReply, string> = new Map();
   /** Latest owner-filtered tab-layout invalidation per affected owner awaiting a client's drain. */
   private pendingTabLayoutFrames: Map<FastifyReply, Map<string | symbol, string>> = new Map();
+  private pendingUiPriorityFrames: Map<FastifyReply, string> = new Map();
+  private clientDisposers: Map<FastifyReply, () => void> = new Map();
 
   // ─── Tunnel State ───────────────────────────────────────
   /** Cached tunnel active state — updated on TunnelStarted/TunnelStopped to avoid getUrl() on every broadcast */
@@ -136,10 +139,12 @@ export class SseStreamManager {
     sessionFilter: Set<string> | null,
     isRemote: boolean,
     clientId?: string,
-    identity?: AuthUser
+    identity?: AuthUser,
+    dispose?: () => void
   ): void {
     this.sseClients.set(reply, sessionFilter);
     if (identity) this.sseClientIdentity.set(reply, identity);
+    if (dispose) this.clientDisposers.set(reply, dispose);
     if (isRemote) {
       this.remoteSseClients.add(reply);
     }
@@ -160,6 +165,10 @@ export class SseStreamManager {
     this.pendingSessionOrderFrames.delete(reply);
     this.pendingTabLayoutFrames.delete(reply);
     this.sseClientIdentity.delete(reply);
+    this.pendingUiPriorityFrames.delete(reply);
+    const dispose = this.clientDisposers.get(reply);
+    this.clientDisposers.delete(reply);
+    dispose?.();
     // Clear any clientId mappings pointing at this reply
     for (const [id, r] of this.sseClientsById) {
       if (r === reply) this.sseClientsById.delete(id);
@@ -198,10 +207,14 @@ export class SseStreamManager {
 
   /** Send a single SSE event to a specific client. */
   sendSSE(reply: FastifyReply, event: string, data: unknown): void {
-    try {
-      reply.raw.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
-    } catch {
-      this.removeClient(reply);
+    const message = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
+    this.sendSSEPreformatted(reply, message, event);
+  }
+
+  /** Lease snapshots are private to the exact auth user, including admins. */
+  sendToUser(username: string, event: string, data: unknown): void {
+    for (const [reply] of this.sseClients) {
+      if (uiPriorityUserKey(this.sseClientIdentity.get(reply)) === username) this.sendSSE(reply, event, data);
     }
   }
 
@@ -230,6 +243,12 @@ export class SseStreamManager {
         this.markBackpressured(reply);
         return;
       }
+      const pendingPriority = this.pendingUiPriorityFrames.get(reply);
+      if (pendingPriority) {
+        this.pendingUiPriorityFrames.delete(reply);
+        this.sendSSEPreformatted(reply, pendingPriority);
+        if (!this.sseClients.has(reply) || this.backpressuredClients.has(reply)) return;
+      }
       const pendingLayouts = this.pendingTabLayoutFrames.get(reply);
       if (pendingLayouts) {
         for (const [owner, pendingLayout] of pendingLayouts) {
@@ -254,10 +273,13 @@ export class SseStreamManager {
 
   // Optimized: send pre-formatted SSE message to a client
   // Returns false if client is backpressured or dead
-  private sendSSEPreformatted(reply: FastifyReply, message: string): void {
-    // Skip backpressured clients to prevent unbounded memory growth.
-    // Terminal data dropped here is recovered via session:needsRefresh on drain.
-    if (this.backpressuredClients.has(reply)) return;
+  private sendSSEPreformatted(reply: FastifyReply, message: string, event?: string): void {
+    // Priority snapshots are control state, not recoverable terminal output.
+    // Share this bounded latest-frame queue between private sends and broadcasts.
+    if (this.backpressuredClients.has(reply)) {
+      if (event === SseEvent.UiPriorityChanged) this.pendingUiPriorityFrames.set(reply, message);
+      return;
+    }
 
     try {
       const ok = reply.raw.write(message);
@@ -317,7 +339,7 @@ export class SseStreamManager {
         pending.set(owner, message);
         continue;
       }
-      this.sendSSEPreformatted(client, message);
+      this.sendSSEPreformatted(client, message, event);
     }
   }
 
@@ -602,6 +624,7 @@ export class SseStreamManager {
       } catch {
         // Client may already be disconnected
       }
+      this.removeClient(client);
     }
     this.sseClients.clear();
     this.remoteSseClients.clear();

@@ -266,6 +266,12 @@ Cloudflare tunnel controls including the tunnel URL. **Sync cases across devices
 tools with their versions and install hints (admin only in multi-user mode). In multi-user
 mode, the **Users** administration entry is injected here.
 
+**Device priority** (synced, off by default) lets only one window type into and resize
+terminals across all sessions, so a phone does not shrink sessions open on your computer.
+Switch it on in **Settings → System → Device priority**. Other windows ask whether to
+take priority and pause behind a **Take priority** button. Off: every window types and
+resizes as before, with no prompt or overlay.
+
 The **Config backups** group controls timestamped copies of your configuration files: an
 on/off switch (on by default), the backup folder (default `~/.codeman/backups/config`), how
 many backups to keep (2 to 500, default 20) and how many days to keep them (0 to 3650, default

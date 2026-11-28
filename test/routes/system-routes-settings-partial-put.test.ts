@@ -56,6 +56,7 @@ const { EXISTING_SETTINGS, subagentWatcher, imageWatcher, workflowRunWatcher } =
       promptCacheKeepWarm: false,
       promptCacheKeepWarmMaxHours: 2,
       agentInboxPersistEnabled: true,
+      uiPriorityEnabled: true,
     },
     subagentWatcher: makeWatcher(false),
     imageWatcher: makeWatcher(true),
@@ -99,10 +100,12 @@ describe('PUT /api/settings — partial body must not reset service toggles', ()
       w.__resetRunning(); // running state, not just call records — see makeWatcher
     }
     agentInboxPersistence.setEnabled.mockClear();
+    vi.spyOn(harness.ctx.uiPriority, 'setEnabled');
   });
 
   afterEach(async () => {
     await harness.app.close();
+    harness.ctx.uiPriority.dispose();
   });
 
   it('leaves all three watchers alone when the body omits their keys', async () => {
@@ -199,5 +202,16 @@ describe('PUT /api/settings — partial body must not reset service toggles', ()
     });
     expect(res.statusCode).toBe(200);
     expect(agentInboxPersistence.setEnabled).toHaveBeenCalledWith(false);
+  });
+
+  it('preserves device priority on a partial PUT and reconciles an explicit OFF', async () => {
+    const put = (payload: Record<string, unknown>) =>
+      harness.app.inject({ method: 'PUT', url: '/api/settings', payload });
+    expect((await put({ showPlanUsageLimits: true })).statusCode).toBe(200);
+    expect(harness.ctx.uiPriority.setEnabled).toHaveBeenLastCalledWith(true);
+    expect(harness.ctx.uiPriority.state('admin').enabled).toBe(true);
+    expect((await put({ uiPriorityEnabled: false })).statusCode).toBe(200);
+    expect(harness.ctx.uiPriority.setEnabled).toHaveBeenLastCalledWith(false);
+    expect(harness.ctx.uiPriority.state('admin').enabled).toBe(false);
   });
 });

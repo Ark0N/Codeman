@@ -22,6 +22,8 @@ import { installRouteErrorHandler } from '../../src/web/route-error-handler.js';
 import { isPlainPromptInput } from '../../src/web/route-helpers.js';
 import { registerSessionRoutes } from '../../src/web/routes/session-routes.js';
 import { createMockRouteContext, type MockRouteContext } from '../mocks/index.js';
+import { RemoteWakeRegistry } from '../../src/remote-wake.js';
+import { TmuxManager } from '../../src/tmux-manager.js';
 
 async function createEnvelopeHarness(): Promise<{ app: FastifyInstance; ctx: MockRouteContext }> {
   const app = Fastify({ logger: false });
@@ -257,5 +259,169 @@ describe('isPlainPromptInput', () => {
     for (const input of ['\r', 'x', 'x\n', 'x\r\n', 'x\r\r', '\x1b[Ax\r', 'a\tb\r', 'x\x7f\r', 'x\u009b\r', '\rx']) {
       expect(isPlainPromptInput(input), JSON.stringify(input)).toBe(false);
     }
+  });
+});
+
+describe('POST input UI priority', () => {
+  let harness: { app: FastifyInstance; ctx: MockRouteContext };
+  const first = { tabId: 'tab-aaaa', label: 'Computer', viewport: 'desktop' as const };
+  const second = { tabId: 'tab-bbbb', label: 'Phone', viewport: 'mobile' as const };
+  beforeEach(async () => {
+    harness = await createEnvelopeHarness();
+  });
+  afterEach(async () => {
+    harness.ctx.uiPriority.dispose();
+    vi.restoreAllMocks();
+    await harness.app.close();
+  });
+
+  it('refuses a tagged non-holder without consuming seq and leaves untagged callers unchanged', async () => {
+    harness.ctx.uiPriority.claim('admin', second);
+    const session = harness.ctx._session;
+    const dedup = vi.spyOn(session, 'shouldApplyInput');
+    const denied = await harness.app.inject({
+      method: 'POST',
+      url: '/api/sessions/test-session-1/input',
+      headers: { 'x-codeman-tab': first.tabId },
+      payload: { input: 'blocked', seq: 1, clientId: 'client' },
+    });
+    expect(denied.statusCode).toBe(409);
+    expect(denied.json().errorCode).toBe('NOT_PRIORITY_HOLDER');
+    expect(dedup).not.toHaveBeenCalled();
+    expect(session.writeBuffer).toEqual([]);
+    const accepted = await harness.app.inject({
+      method: 'POST',
+      url: '/api/sessions/test-session-1/input',
+      headers: { 'x-codeman-tab': second.tabId },
+      payload: { input: 'holder', seq: 1, clientId: 'client' },
+    });
+    expect(accepted.statusCode).toBe(200);
+    await harness.app.inject({
+      method: 'POST',
+      url: '/api/sessions/test-session-1/input',
+      payload: { input: 'legacy' },
+    });
+    expect(session.writeBuffer).toEqual(['holder', 'legacy']);
+  });
+
+  it.each(['target', 'awake', 'deliver'] as const)(
+    'revalidates after the remote-wake %s await and rolls back only its own seq',
+    async (stage) => {
+      harness.ctx.uiPriority.claim('admin', first);
+      const entered = Promise.withResolvers<void>();
+      const resumed = Promise.withResolvers<boolean>();
+      vi.spyOn(RemoteWakeRegistry.prototype, 'hasWakeTarget').mockImplementation(async () => {
+        if (stage === 'target') {
+          entered.resolve();
+          return resumed.promise;
+        }
+        return true;
+      });
+      vi.spyOn(RemoteWakeRegistry.prototype, 'ensureAwake').mockImplementation(async () => {
+        entered.resolve();
+        return resumed.promise;
+      });
+      vi.spyOn(RemoteWakeRegistry.prototype, 'handleInput').mockImplementation(async () => {
+        entered.resolve();
+        await resumed.promise;
+        return 'deliver';
+      });
+      const response = harness.app
+        .inject({
+          method: 'POST',
+          url: '/api/sessions/test-session-1/input',
+          headers: { 'x-codeman-tab': first.tabId },
+          payload: {
+            input: 'stale',
+            useMux: false,
+            seq: 5,
+            clientId: 'client',
+            ...(stage === 'awake' ? { wait: true } : {}),
+          },
+        })
+        .then((res) => res);
+      await entered.promise;
+      harness.ctx.uiPriority.claim('admin', second);
+      resumed.resolve(true);
+      const result = await response;
+      expect(result.statusCode).toBe(409);
+      expect(result.json().errorCode).toBe('NOT_PRIORITY_HOLDER');
+      expect(harness.ctx._session.writeBuffer).toEqual([]);
+      expect(harness.ctx._session.shouldApplyInput('client', 5)).toBe(true);
+    }
+  );
+
+  it('never raw-write falls back on a distinct cancelled mux outcome', async () => {
+    harness.ctx.uiPriority.claim('admin', first);
+    const entered = Promise.withResolvers<void>();
+    const resumed = Promise.withResolvers<boolean>();
+    const session = harness.ctx._session;
+    vi.spyOn(session, 'writeViaMux').mockImplementation(async () => {
+      entered.resolve();
+      await resumed.promise;
+      return 'cancelled' as never;
+    });
+    const rawWrite = vi.spyOn(session, 'write');
+    const response = harness.app
+      .inject({
+        method: 'POST',
+        url: '/api/sessions/test-session-1/input',
+        headers: { 'x-codeman-tab': first.tabId },
+        payload: { input: 'stale\r', useMux: true, seq: 8, clientId: 'client' },
+      })
+      .then((res) => res);
+    await entered.promise;
+    harness.ctx.uiPriority.claim('admin', second);
+    resumed.resolve(true);
+    expect((await response).statusCode).toBe(409);
+    expect(rawWrite).not.toHaveBeenCalled();
+    expect(session.shouldApplyInput('client', 8)).toBe(true);
+  });
+
+  it('keeps a partially pasted seq consumed so take-back redelivery cannot paste twice', async () => {
+    harness.ctx.uiPriority.claim('admin', first);
+    const pasted = Promise.withResolvers<void>();
+    const commands: string[] = [];
+    class RecordingMux extends TmuxManager {
+      protected override inputRunner() {
+        return async (command: string) => {
+          commands.push(command);
+          if (command.includes('paste-buffer')) pasted.resolve();
+          return '';
+        };
+      }
+    }
+    const mux = new RecordingMux();
+    // In-memory pane registration exercises real mux dispatch without spawning tmux.
+    const muxInternals = mux as unknown as { sessions: Map<string, unknown> };
+    const session = new Session({ workingDir: '/tmp', mode: 'shell' });
+    muxInternals.sessions.set(session.id, { muxName: 'codeman-12345678' });
+    Object.assign(session, { _mux: mux, _muxSession: { muxName: 'codeman-12345678' } });
+    harness.ctx.sessions.set(session.id, session as never);
+    const rawWrite = vi.spyOn(session, 'write');
+    const request = {
+      method: 'POST' as const,
+      url: `/api/sessions/${session.id}/input`,
+      headers: { 'x-codeman-tab': first.tabId },
+      payload: { input: 'draft\r', useMux: true, seq: 9, clientId: 'client' },
+    };
+    const response = harness.app.inject(request).then((res) => res);
+    await pasted.promise;
+    harness.ctx.uiPriority.claim('admin', second);
+    const refused = await response;
+    expect(refused.statusCode).toBe(409);
+    expect(refused.json()).toMatchObject({
+      errorCode: 'NOT_PRIORITY_HOLDER',
+      error: expect.stringContaining('partially applied'),
+    });
+    expect(session.shouldApplyInput('client', 9)).toBe(false);
+    expect(rawWrite).not.toHaveBeenCalled();
+    expect(commands.filter((command) => command.includes('paste-buffer'))).toHaveLength(1);
+    expect(commands.some((command) => /send-keys.* Enter$/.test(command))).toBe(false);
+
+    harness.ctx.uiPriority.claim('admin', first);
+    expect((await harness.app.inject(request)).statusCode).toBe(200);
+    expect(commands.filter((command) => command.includes('paste-buffer'))).toHaveLength(1);
+    expect(rawWrite).not.toHaveBeenCalled();
   });
 });

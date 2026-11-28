@@ -41,6 +41,7 @@ Branch on `errorCode`, which is stable. The HTTP status is reliable too:
 | `NOT_FOUND`        | 404  | No such resource.                                 |
 | `SESSION_BUSY`     | 409  | The session is busy.                              |
 | `CONFLICT`         | 409  | Conflicts with current state.                     |
+| `NOT_PRIORITY_HOLDER` | 409 | Another browser tab holds UI priority; input may be partly applied. |
 | `ALREADY_EXISTS`   | 409  | Resource already exists.                          |
 | `OPERATION_FAILED` | 422  | Well formed, could not be completed.              |
 | `RATE_LIMITED`     | 429  | Too many requests.                                |
@@ -91,6 +92,44 @@ Roughly 235 handlers across 26 route modules. By domain:
 | Teams, me, search, hooks, clipboard, telemetry, voice, ws | 1-2 each | |
 
 Each route module documents its own endpoints in its file header.
+
+## UI priority
+
+`GET /api/ui-priority` returns `{ success: true, data: { bootId, rev, holder, enabled } }`.
+`POST /api/ui-priority/claim` accepts the strict body `{ tabId, label, viewport,
+ifFree? }` and returns `{ success: true, data: { claimed, state } }`; `state`
+has the GET payload's shape. Both have `/api/v1` aliases. `tabId` matches
+`/^[A-Za-z0-9_-]{8,64}$/`, `label` is at most 80 characters, and `viewport` is
+`mobile`, `tablet`, or `desktop`. `ifFree: true` declines if another holder exists;
+omit it to take priority. Invalid bodies return `400 INVALID_INPUT`.
+
+The synced `uiPriorityEnabled` setting is **off by default** (enable under
+**Settings → System → Device priority**). `enabled` is a boolean; while false,
+claims answer `claimed: false` without mutation and every input/resize gate passes
+through the legacy path, including tagged callers. Toggling clears holders, bumps
+`rev`, and broadcasts a neutral state (`holder: null`) to every connected SSE client.
+Already accepted in-flight input can finish while disabled.
+
+`holder` is `null` or `{ tabId, label, viewport, since, live }` (`since` is Unix
+milliseconds; `live` means a tagged SSE/WS connection is open). `bootId` identifies
+the registry instance; ignore lower `rev` snapshots within the same boot. SSE
+**`ui:priorityChanged`** carries this state after `init` and on changes.
+
+HTTP uses **`X-Codeman-Tab`**; terminal WS and SSE use **`tab`** in the query.
+While enabled, tagged non-holders cannot use `POST /api/sessions/:id/input`, `/send-key`,
+`/resize`, or `POST /api/approvals/:id/answer`: these return
+`409 NOT_PRIORITY_HOLDER`. Usually nothing was applied; mux input that lost priority
+after its paste answers the same code with "input was partially applied and Enter
+was withheld", so replay only on "nothing was applied". WS input gets `{"t":"ia","seq":N,"err":"not_holder"}`
+without consuming the sequence, then the socket closes `1013` so the browser resends in
+order (unsequenced input is dropped); refused resizes return current `zc` geometry.
+Refetch state after a refusal.
+
+Callers without a valid tab id are **never gated**. Native `codeman tui` attach is
+also unaffected. This is not a security boundary. One lease spans all sessions per
+user, with a 45 s disconnect grace. See the
+[Mobile Guide](Mobile-Guide#moving-between-phone-and-computer) for takeover and
+pop-outs and the [full contract](https://github.com/Ark0N/Codeman/blob/master/docs/api-reference.md#ui-priority).
 
 ## Cron jobs
 

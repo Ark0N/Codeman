@@ -34,7 +34,11 @@ function harness() {
     context
   );
   vm.runInContext(readFileSync(resolve(dir, 'terminal-ui.js'), 'utf8'), context);
+  vm.runInContext(readFileSync(resolve(dir, 'ui-priority.js'), 'utf8'), context);
   const app = Object.create(context.App.prototype);
+  app._uiIdentityFrozen = true;
+  app._uiTabId = 't-fifo-test';
+  app._uiPriority = { known: true, holder: true };
   app.activeSessionId = 'old';
   app.sessions = new Map([
     ['old', { mode: 'claude' }],

@@ -26,6 +26,7 @@ import { performance } from 'node:perf_hooks';
 import { resolve } from 'node:path';
 import vm from 'node:vm';
 import { describe, expect, it, vi } from 'vitest';
+import { priorityTab } from './mocks/ui-priority-fake.js';
 
 type FakeTimer = { id: number; fn: () => void; delay: number; cleared: boolean };
 
@@ -114,6 +115,7 @@ function makeApp(
   overrides: Record<string, unknown> = {}
 ): { app: LifecycleApp; els: Record<string, ReturnType<typeof fakeElement>> } {
   const app = Object.create((CodemanApp as { prototype: object }).prototype) as LifecycleApp & Record<string, unknown>;
+  Object.assign(app, priorityTab);
   const els: Record<string, ReturnType<typeof fakeElement>> = {
     connectionIndicator: fakeElement(),
     connectionDot: fakeElement(),
@@ -283,11 +285,13 @@ describe('WS upgrade cid — per-TAB identity (clientId:tabNonce)', () => {
     expect(cidA).not.toBe(cidB);
   });
 
-  it('omits the cid query entirely when no clientId is available', () => {
+  it('keeps the priority tab identity with an empty cid when no clientId is available', () => {
     const { CodemanApp } = loadHarness();
     const { app } = makeApp(CodemanApp, { _clientId: '' });
 
     app._connectWs('s1');
-    expect(FakeWebSocket.instances[0].url).not.toContain('cid=');
+    const url = new URL(FakeWebSocket.instances[0].url);
+    expect(url.searchParams.get('cid')).toBe('');
+    expect(url.searchParams.get('tab')).toBe('t-test-tab');
   });
 });

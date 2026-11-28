@@ -13,6 +13,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import vm from 'node:vm';
 import { vi } from 'vitest';
+import { priorityTab } from './ui-priority-fake.js';
 
 /** What has the keyboard: the last FakeEl focused (document.activeElement). */
 let focusedEl: unknown = null;
@@ -347,6 +348,7 @@ const STUBS = [
  */
 export function makeGridApp(ids: string[] = ['s-a', 's-b', 's-c']): GridApp {
   const app = Object.create(CodemanApp.prototype) as GridApp;
+  Object.assign(app, priorityTab);
   app.sessions = new Map(
     [...ids, 's-other'].map((id) => [id, { id, name: id, mode: 'claude', pid: 1, workingDir: '/w' }])
   );

@@ -60,6 +60,24 @@ Admins see everything.
 Ownership threads through every list endpoint, the session lookup helper, the WebSocket
 layer, and file previews. A user cannot address another user's session even by id.
 
+## UI priority is per user
+
+Device priority is **off by default**. An admin can enable the synced switch in
+**Settings → System → Device priority** for everyone. While off, every window types
+and resizes as before, without a priority prompt or overlay.
+
+When enabled, each authenticated username has one browser UI-priority lease across
+all sessions, not one per device or session. Your phone can take priority from your
+computer without pausing another user's tabs. Holder changes go only to that exact
+user, including for admins: there is no cross-user takeover override. Setting
+transitions broadcast a neutral `ui:priorityChanged` state to every connected client.
+
+Admins can still access other users' sessions under normal ownership rules. An
+admin and that user can therefore contend on a shared terminal through independent
+leases. Callers without a valid tab id and native `codeman tui` attach are never
+gated. UI priority is **not a security boundary**. See the
+[Mobile Guide](Mobile-Guide#moving-between-phone-and-computer) for takeover.
+
 ## Server-wide settings are admin only
 
 There is one set of server settings (`~/.codeman/settings.json`) for everyone: the feature

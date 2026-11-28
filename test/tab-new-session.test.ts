@@ -41,6 +41,7 @@ import { join } from 'node:path';
 import { JSDOM } from 'jsdom';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SettingsUpdateSchema } from '../src/web/schemas.js';
+import { priorityTab } from './mocks/ui-priority-fake.js';
 
 const PUBLIC = join(process.cwd(), 'src/web/public');
 const read = (name: string) => readFileSync(join(PUBLIC, name), 'utf8');
@@ -163,6 +164,7 @@ beforeAll(async () => {
 
 function makeApp({ orientation = 'horizontal' } = {}) {
   const app = Object.create(CodemanApp.prototype) as Record<string, any>;
+  Object.assign(app, priorityTab);
   document.documentElement.setAttribute('data-tab-orientation', orientation);
   document.documentElement.dataset.tabRailSort = 'manual';
   document.body.innerHTML =
@@ -328,7 +330,7 @@ describe('the tab "+" picker', () => {
       expect(probe).toHaveBeenCalledTimes(1);
       expect(probe.mock.calls[0][0]).toBe(CASES.find((c) => c.name === 'box'));
       expect(probe.mock.calls[0][1]).toBeNull();
-      expect(win.fetch).toHaveBeenCalledTimes(1);
+      await vi.waitFor(() => expect(win.fetch).toHaveBeenCalledTimes(1));
       const [url, init] = win.fetch.mock.calls[0];
       expect(url).toBe('/api/docker-cases/adopt-preflight');
       expect(init.method).toBe('POST');

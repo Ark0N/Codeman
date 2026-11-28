@@ -233,6 +233,8 @@
     }
 
     async connect() {
+      await global.app._uiIdentityReady;
+      if (this._destroyed) return;
       this._wheelNativeStarted = false;
       const savedFontSize = this.fontSize ?? parseInt(localStorage.getItem('codeman-font-size'), 10);
       this.terminal = new Terminal({
@@ -383,13 +385,7 @@
         // Swallow keypress/keyup too (xterm would send \r for a Shift-only keypress); only keydown sends.
         if (ev.key === 'Enter' && (ev.shiftKey || ev.ctrlKey)) {
           if (ev.type === 'keydown') {
-            fetch(`/api/sessions/${this.sessionId}/send-key`, {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ key: ev.ctrlKey ? 'C-Enter' : 'S-Enter' }),
-            }).catch(() => {
-              /* Best-effort, matching this pane's tolerance elsewhere. */
-            });
+            global.app?._enqueueInput(this.sessionId, [{ key: ev.ctrlKey ? 'C-Enter' : 'S-Enter' }]);
           }
           return false;
         }
@@ -443,11 +439,13 @@
       // The tab's own connection identity plus a `:tile` suffix. The server
       // supersedes a socket that reuses a cid on the same session (4010), so a
       // pane must never share the primary pane's exact cid: were both ever on
-      // one session they would evict each other in a loop. Input frames still
-      // carry the BARE clientId, which is what the server dedups on.
+      // one session they would evict each other in a loop. Input dedup is
+      // separately namespaced by the priority tab id.
       const app = global.app;
+      await app._uiIdentityReady;
+      if (this._destroyed) return;
       const cid = app?._clientId ? `${app._clientId}:${app._wsTabNonce}:tile` : '';
-      const cidQuery = cid ? `?cid=${encodeURIComponent(cid)}` : '';
+      const cidQuery = `?cid=${encodeURIComponent(cid)}&tab=${encodeURIComponent(app._uiTabId)}`;
       this._socketUrl = `${proto}//${location.host}${window.CodemanBase.base}/ws/sessions/${this.sessionId}/terminal${cidQuery}`;
       this._openSocket();
     }
@@ -460,6 +458,13 @@
     // must not stop a pane that is already running on its successor.
     _openSocket() {
       if (this._destroyed || !this._socketUrl) return;
+      const app = global.app;
+      if (!app?._uiIdentityFrozen) {
+        app?._uiIdentityReady.then(() => this._openSocket());
+        return;
+      }
+      // Rebuild the carrier after bfcache collision recovery, not just connect().
+      this._socketUrl = this._socketUrl.replace(/([?&])tab=[^&]*/, '$1tab=' + encodeURIComponent(app._uiTabId));
       this._detachSocket();
       const ws = new WebSocket(this._socketUrl);
       this.ws = ws;
@@ -1547,6 +1552,7 @@
     // `force` resends an unchanged size and asks the server to apply it anyway
     // (Redraw, restoreTerminalSize). Returns whether a resize went out.
     fit({ force = false } = {}) {
+      if (!global.app?._uiMaySendResize()) return false;
       this.localFit();
       return this._sendResize({ force });
     }
@@ -1560,6 +1566,7 @@
       // to its own window AFTER this pane was opened, so its own window now
       // owns the PTY's size and this pane must stand aside.
       if (this.detachedSessions?.has(this.sessionId)) return false;
+      if (!global.app?._uiMaySendResize()) return false;
       // A hidden pane (a web tab over it, a zoomed neighbour) measures NaN, and
       // fit() then leaves the xterm alone: there is no size worth reporting.
       const dims = this.fitAddon.proposeDimensions();

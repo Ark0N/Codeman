@@ -118,6 +118,8 @@ import {
 import { PushSubscriptionStore } from '../push-store.js';
 import webpush from 'web-push';
 import { SseStreamManager } from './sse-stream-manager.js';
+import { UiPriorityRegistry, parseUiTabId, uiPriorityUserKey } from './ui-priority.js';
+import { registerUiPriorityRoutes } from './routes/ui-priority-routes.js';
 import { deriveTabLayoutSseHint } from './tab-layout-sse.js';
 import { deriveWebviewSseHint } from './webview-sse.js';
 import {
@@ -521,6 +523,7 @@ export class WebServer extends EventEmitter {
    */
   private remoteWake: RemoteWakeRegistry | null = null;
   private sse: SseStreamManager;
+  private uiPriority: UiPriorityRegistry;
   private store = getStore();
   private tabLayouts!: TabLayoutService;
   private port: number;
@@ -682,6 +685,11 @@ export class WebServer extends EventEmitter {
       },
       this.cleanup
     );
+    this.uiPriority = new UiPriorityRegistry({
+      enabled: false,
+      onEnabledChange: (state) => this.sse.broadcast(SseEvent.UiPriorityChanged, state),
+      onChange: (user, state) => this.sse.sendToUser(user, SseEvent.UiPriorityChanged, state),
+    });
     this.tabLayouts = new TabLayoutService({
       store: this.store,
       sessions: this.sessions,
@@ -974,6 +982,7 @@ export class WebServer extends EventEmitter {
     return {
       // SessionPort
       sessions: this.sessions as ReadonlyMap<string, Session>,
+      uiPriority: this.uiPriority,
       keepWarm: this.keepWarmService,
       addSession: this.registerSessionWithLayout.bind(this),
       tabLayouts: this.tabLayouts,
@@ -1233,7 +1242,7 @@ export class WebServer extends EventEmitter {
       //   events for those sessions (other events broadcast to all clients).
       // /api/events?clientId=<uuid> — enables live filter updates via
       //   POST /api/events/subscribe without reconnecting.
-      const query = req.query as { sessions?: string; clientId?: string };
+      const query = req.query as { sessions?: string; clientId?: string; tab?: string };
       let sessionFilter: Set<string> | null = null;
       if (query.sessions) {
         const ids = query.sessions
@@ -1274,12 +1283,16 @@ export class WebServer extends EventEmitter {
       // Track tunnel clients — cloudflared proxies locally so req.ip is always
       // 127.0.0.1; detect tunnel traffic via Cf-Connecting-Ip header instead.
       const isRemote = !!req.headers['cf-connecting-ip'];
-      this.sse.addClient(reply, sessionFilter, isRemote, clientId, req.authUser);
+      const user = uiPriorityUserKey(req.authUser);
+      const tab = parseUiTabId(query.tab);
+      const releaseUi = tab ? this.uiPriority.attach(user, tab) : undefined;
+      this.sse.addClient(reply, sessionFilter, isRemote, clientId, req.authUser, releaseUi);
 
       // Send initial state
       // Use light state for SSE init to avoid sending 2MB+ terminal buffers
       // Buffers are fetched on-demand when switching tabs
       this.sse.sendSSE(reply, SseEvent.Init, this.getLightState(req.authUser));
+      this.sse.sendSSE(reply, SseEvent.UiPriorityChanged, this.uiPriority.state(user));
       // Flush Cloudflare tunnel buffer with padding — ensures the init event
       // (and any immediately following events) are delivered without proxy delay.
       this.sse.sendPadding(reply);
@@ -1389,6 +1402,7 @@ export class WebServer extends EventEmitter {
 
     // Register all route modules
     const ctx = this.createRouteContext();
+    registerUiPriorityRoutes(this.app, ctx);
     registerPushRoutes(this.app, ctx);
     registerTeamRoutes(this.app, ctx);
     registerMuxRoutes(this.app, ctx);
@@ -3489,6 +3503,7 @@ export class WebServer extends EventEmitter {
     }
 
     await this.setupRoutes();
+    this.uiPriority.setEnabled((await this.readSettings(true)).uiPriorityEnabled === true);
 
     const lifecycleLog = getLifecycleLog();
     lifecycleLog.log({ event: 'server_started', sessionId: '*' });
@@ -4730,6 +4745,7 @@ export class WebServer extends EventEmitter {
     this.cleanup.dispose();
 
     // Gracefully close all SSE connections and clear batching state
+    this.uiPriority.dispose();
     this.sse.stop();
 
     // Release every pending long-poll waiter. Their timers are deliberately not
