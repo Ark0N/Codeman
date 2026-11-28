@@ -21,14 +21,18 @@ each `(clientId, seq)` at most once, so a resend can't type the prompt twice.
 
 ### Client (`app.js`)
 
-- A stable **`clientId`** (`localStorage['codeman:clientId']`) identifies this
-  browser to the server's dedup across reconnects and reloads.
+- The dedup identity is per **tab**: `_inputClientId` =
+  `localStorage['codeman:clientId']` (sliced to 63 characters) + `.` + the tab id
+  from `sessionStorage['codeman:uiTabId']` (`ui-priority.js`). A reload keeps the
+  tab id, so the identity survives reconnects and reloads; two tabs of one browser
+  no longer share a seq stream. A duplicated tab gets a fresh tab id from the
+  BroadcastChannel `who` probe.
 - Each input frame gets a **monotonic per-session `seq`**. Frame records
   (`{seq,data,useMux,ts,tries,sentAt}`) live in `_pendingDeliveries`
   (`Map<sessionId, record[]>`), persisted (debounced, + flushed on `pagehide`/
-  `visibilitychange`) to `localStorage['codeman:pendingInput']`. The seq counters
-  persist too, so seqs stay monotonic across reloads (never reset — a reset would
-  let the server treat fresh input as an already-applied duplicate).
+  `visibilitychange`) to `localStorage['codeman:pendingInput:<tabId>']`. The seq
+  counters persist too, so seqs stay monotonic across reloads (never reset — a reset
+  would let the server treat fresh input as an already-applied duplicate).
 - **Delivery** (`_drainSession`):
   - **WS path** — when the socket is `OPEN` for the session, send each not-yet-sent
     record (`sentAt === 0`) in seq order over the single ordered stream. Records

@@ -828,6 +828,19 @@ describe('input isolation and geometry takeover', () => {
     expect(app._pendingDeliveries.size).toBe(0);
   });
 
+  it('lets resizes out before the first snapshot and while disabled, but not for a known non-holder', () => {
+    const { app } = harness();
+    expect(app._uiPriority.known).toBe(false);
+    expect(app._uiMaySendResize()).toBe(true);
+    expect(app._uiHoldsPriority()).toBe(false);
+    app._applyUiPriority(snapshot(holder(OTHER_ID), 2));
+    expect(app._uiMaySendResize()).toBe(false);
+    app._applyUiPriority({ ...snapshot(null, 3), enabled: false });
+    expect(app._uiMaySendResize()).toBe(true);
+    app._applyUiPriority(snapshot(holder(), 4));
+    expect(app._uiMaySendResize()).toBe(true);
+  });
+
   it('force-reasserts main and every tile geometry and drains previously unknown input once', () => {
     const { app } = harness();
     const tiles = [

@@ -1552,7 +1552,7 @@
     // `force` resends an unchanged size and asks the server to apply it anyway
     // (Redraw, restoreTerminalSize). Returns whether a resize went out.
     fit({ force = false } = {}) {
-      if (!global.app?._uiHoldsPriority()) return false;
+      if (!global.app?._uiMaySendResize()) return false;
       this.localFit();
       return this._sendResize({ force });
     }
@@ -1566,7 +1566,7 @@
       // to its own window AFTER this pane was opened, so its own window now
       // owns the PTY's size and this pane must stand aside.
       if (this.detachedSessions?.has(this.sessionId)) return false;
-      if (!global.app?._uiHoldsPriority()) return false;
+      if (!global.app?._uiMaySendResize()) return false;
       // A hidden pane (a web tab over it, a zoomed neighbour) measures NaN, and
       // fit() then leaves the xterm alone: there is no size worth reporting.
       const dims = this.fitAddon.proposeDimensions();

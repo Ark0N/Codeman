@@ -2508,7 +2508,7 @@ Object.assign(CodemanApp.prototype, {
 
       // Step 3: Resize all in parallel (with minimum dimension enforcement)
       const dims = this.getTerminalDimensions();
-      if (dims && this._uiHoldsPriority()) {
+      if (dims && this._uiMaySendResize()) {
         await Promise.all(sessionIds.map(id =>
           this._apiPost(`/api/sessions/${id}/resize`, dims)
         ));
@@ -5300,7 +5300,7 @@ Object.assign(CodemanApp.prototype, {
       const id = createData.data.session.id;
       await fetch(`/api/sessions/${id}/shell`, { method: 'POST' });
       const dims = this.getTerminalDimensions();
-      if (dims && this._uiHoldsPriority()) {
+      if (dims && this._uiMaySendResize()) {
         await this._apiPost(`/api/sessions/${id}/resize`, dims);
       }
       this.closeCreateCaseModal();

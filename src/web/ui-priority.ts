@@ -1,29 +1,25 @@
+/**
+ * @fileoverview Per-user UI priority lease (opt-in Device priority, synced `uiPriorityEnabled`).
+ *
+ * One in-memory lease per username (`admin` in single-user mode), global across sessions and
+ * separate from guarded-submit input leases. While enabled, only the holder tab's tagged input
+ * and resizes pass `gate()`; untagged callers (API, CLI, MCP, `codeman tui`) always pass. While
+ * disabled every gate returns the untagged pass and claims refuse without mutation. A holder
+ * whose last connection closes is released after `UI_PRIORITY_GRACE_MS`. Cooperative UX between
+ * a user's own tabs, never a security boundary. Contract: docs/api-reference.md#ui-priority;
+ * mechanisms: docs/architecture-invariants.md (Per-tab UI priority).
+ *
+ * Key exports:
+ * - UiPriorityRegistry, the lease (`state`, `claim`, `attach`, `touch`, `gate`, `setEnabled`)
+ * - UiPriorityPass, what `gate()` returns: `tagged` and a `valid()` revalidation for deferred work
+ * - parseUiTabId, uiPriorityUserKey, UiPriorityLostError
+ */
 import { randomUUID } from 'node:crypto';
+import type { UiPriorityClaim, UiPriorityHolder, UiPriorityState } from '../types/index.js';
 
 export const UI_PRIORITY_GRACE_MS = 45_000;
 export const UI_TAB_ID_RE = /^[A-Za-z0-9_-]{8,64}$/;
 export const UI_PRIORITY_LABEL_MAX = 80;
-export type UiViewport = 'mobile' | 'tablet' | 'desktop';
-
-export interface UiPriorityHolder {
-  tabId: string;
-  label: string;
-  viewport: UiViewport;
-  since: number;
-  live: boolean;
-}
-export interface UiPriorityState {
-  bootId: string;
-  rev: number;
-  holder: UiPriorityHolder | null;
-  enabled: boolean;
-}
-export interface UiPriorityClaim {
-  tabId: string;
-  label: string;
-  viewport: UiViewport;
-  ifFree?: boolean;
-}
 export interface UiPriorityPass {
   readonly tagged: boolean;
   valid(): boolean;

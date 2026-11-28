@@ -2008,7 +2008,7 @@ Object.assign(CodemanApp.prototype, {
       }
       this._resizeTimeout = setTimeout(() => {
         this._resizeTimeout = null;
-        if (!this._uiHoldsPriority()) return;
+        if (!this._uiMaySendResize()) return;
         // Flush any stale flicker buffer before clearing viewport
         if (this.flickerFilterBuffer) {
           if (this.flickerFilterTimeout) {
@@ -7163,7 +7163,7 @@ Object.assign(CodemanApp.prototype, {
     // Backstop: while the tile grid owns the terminal, a tile sizes this PTY and
     // the parked main terminal measures nothing worth sending.
     if (this._tilesOwnTerminal?.()) return false;
-    if (!this._uiHoldsPriority()) return false;
+    if (!this._uiMaySendResize()) return false;
     // Fit, floor, and apply in one step so the numbers below are the numbers
     // xterm is actually holding (or, while another device holds the width,
     // the numbers this container would hold if the PTY followed).

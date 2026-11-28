@@ -217,6 +217,16 @@
       );
     },
 
+    // Resizes are allowed before the first snapshot ("not known yet" is treated like
+    // "disabled"): the server refuses a non-holder anyway, and holding them dropped the
+    // first resize of every page load. Input keeps the stricter _uiHoldsPriority().
+    _uiMaySendResize() {
+      return !!(
+        this._uiIdentityFrozen &&
+        (!this._uiPriority?.known || this._uiPriority.enabled === false || this._uiPriority.holder)
+      );
+    },
+
     _uiTabHeaders(base = {}) {
       if (!this._uiIdentityFrozen || !this._uiTabId) throw new Error('UI identity is not ready');
       return { ...base, 'X-Codeman-Tab': this._uiTabId };

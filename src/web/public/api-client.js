@@ -22,10 +22,13 @@ Object.assign(CodemanApp.prototype, {
    */
   async _api(path, opts = {}) {
     await this._uiIdentityReady;
-    // Direct API producers (approvals and Read My Mind) share the same gate.
+    // Direct API producers (approvals and Read My Mind) share the same gate. A resize
+    // goes out before the first snapshot too; input waits for it.
     if (
-      /^\/api\/(?:sessions\/[^/]+\/(?:input|send-key|resize)|approvals\/[^/]+\/answer)$/.test(path) &&
-      !this._uiHoldsPriority()
+      /^\/api\/sessions\/[^/]+\/resize$/.test(path)
+        ? !this._uiMaySendResize()
+        : /^\/api\/(?:sessions\/[^/]+\/(?:input|send-key)|approvals\/[^/]+\/answer)$/.test(path) &&
+          !this._uiHoldsPriority()
     )
       return null;
     const { method = 'GET', body, signal } = opts;

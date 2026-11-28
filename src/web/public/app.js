@@ -4171,7 +4171,7 @@ class CodemanApp {
         : 'desktop';
     if (type === 'desktop') return;
     this._mobileResizeRetryTimer = setInterval(() => {
-      if (!this._uiHoldsPriority()) return;
+      if (!this._uiMaySendResize()) return;
       if (document.visibilityState !== 'visible') return;
       if (!this._wsReady || this._wsSessionId !== sessionId) return;
       // Same guard as throttledResize: while the virtual keyboard is up, a

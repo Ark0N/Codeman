@@ -3,6 +3,7 @@ export const priorityTab = {
   _uiTabId: 't-test-tab',
   _inputClientId: 'c-test.t-test-tab',
   _uiHoldsPriority: () => true,
+  _uiMaySendResize: () => true,
   _uiTabHeaders: (h = {}) => ({ ...h }),
   _uiIdentityReady: Promise.resolve(),
   _uiIdentityFrozen: true,
