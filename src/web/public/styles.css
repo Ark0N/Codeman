@@ -14126,9 +14126,20 @@ html:is([data-skin="paper-gray"], [data-skin="solarized-light"], [data-skin="cat
   overflow-wrap: break-word;
 }
 
-/* A linked path keeps `word-break: break-all` (the a.rv-path rule below), which lets its
-   column shrink the same way. A floor keeps about ten characters of the path per line. */
-.rv-table-wrap td:has(a.rv-path:not(.rv-path-link)) {
+/* Inline code and links hold long tokens such as URLs, identifiers and hashes. Chromium
+   finds no break point inside one, since it never breaks after `/`. Under `break-word`
+   the longest token set its column's width and the whole table scrolled sideways, so
+   these tokens break anywhere. A linked path already does, through the `break-all` of
+   the a.rv-path rule above. CSS cannot tell an autolink from a link with a prose label,
+   so a label breaks anywhere too. The one exception is a path link's label
+   (.rv-path-link), which keeps breaking between words. */
+.rv-table-wrap td :is(code, a:not(.rv-path-link)) {
+  overflow-wrap: anywhere;
+}
+
+/* Breaking anywhere lets a column shrink to one letter per line, so a cell holding such
+   a token gets a floor of about ten characters. */
+.rv-table-wrap td:has(code, a:not(.rv-path-link)) {
   min-width: 6em;
 }
 
