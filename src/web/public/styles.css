@@ -14119,11 +14119,17 @@ html:is([data-skin="paper-gray"], [data-skin="solarized-light"], [data-skin="cat
   text-align: start;
   vertical-align: top;
   white-space: normal;
-  /* A cell breaks a word only when the word alone is wider than the column. The `anywhere`
-     that cells inherit from .rv-text also lets the table count every letter as a break
-     point when it sizes its columns, so a column beside wide headers shrank to one letter
-     per line. */
+  /* A cell wraps between words, so its column is never narrower than its longest word.
+     With the `anywhere` that cells inherit from .rv-text, the table counted every letter
+     as a break point when it sized its columns, and a column beside wide headers shrank
+     to one letter per line. */
   overflow-wrap: break-word;
+}
+
+/* A linked path keeps `word-break: break-all` (the a.rv-path rule below), which lets its
+   column shrink the same way. A floor keeps about ten characters of the path per line. */
+.rv-table-wrap td:has(a.rv-path:not(.rv-path-link)) {
+  min-width: 6em;
 }
 
 .rv-text th:last-child, .rv-text td:last-child,
