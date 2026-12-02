@@ -4169,7 +4169,8 @@ Object.assign(CodemanApp.prototype, {
     // a refused mint (remote case, broad folder, hidden directory) falls through
     // to that source view on its own.
     if (!attachmentId && rendersAsPage(filePath) && this._filePreviewPref('htmlRendered')) {
-      const pageUrl = await this._mintHtmlViewUrl(filePath, sessionId);
+      const mintedUrl = await this._mintHtmlViewUrl(filePath, sessionId);
+      const pageUrl = mintedUrl && mintedUrl + (options.fragment || '');
       if (pageUrl) {
         footerEl.textContent = 'HTML';
         this.filePreviewPage = { filePath, sessionId };

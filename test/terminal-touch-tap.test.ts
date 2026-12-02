@@ -998,6 +998,25 @@ describe('terminal link tap', () => {
     return { app, windowRef, sent, setActiveElement: harness.setActiveElement };
   }
 
+  it('gives an OSC 8 link precedence over a visible path on touch', () => {
+    const { app } = linkHarness(['docs/index.html', '', '❯ ']);
+    const activate = vi.fn();
+    const native = {
+      provideLinks: (_line: number, cb: (links: unknown[]) => void) =>
+        cb([
+          {
+            text: 'file:///work/actual.html#stage4',
+            range: { start: { x: 1, y: 1 }, end: { x: 15, y: 1 } },
+            activate,
+          },
+        ]),
+    };
+    app.terminal._core = { _linkProviderService: { linkProviders: [native, app._terminalLinkProvider] } };
+    app._clientPointToCell = () => ({ row: 1, col: 1 });
+    expect(app._activateTerminalLinkAtPoint(4, 8)).toBe(true);
+    expect(activate).toHaveBeenCalledWith(null, 'file:///work/actual.html#stage4');
+  });
+
   it('a link tap closes the keyboard of the pinned CJK field, which touchstart left focused', () => {
     const line = 'Login at https://claude.ai/oauth/authorize?code=true&client_id=abc to finish';
     const { app, setActiveElement } = linkHarness([line, '', '❯ ']);

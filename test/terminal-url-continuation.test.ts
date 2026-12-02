@@ -520,6 +520,37 @@ describe('terminalLinkLine (the text the provider scans)', () => {
 });
 
 describe('native OSC 8 terminal URLs', () => {
+  it('opens local file URLs in the originating session and preserves HTML fragments', () => {
+    const context = vm.createContext({
+      console,
+      URL: globalThis.URL,
+      CodemanApp: class CodemanApp {},
+      document: { addEventListener: vi.fn() },
+      window: { addEventListener: vi.fn(), removeEventListener: vi.fn(), confirm: vi.fn(() => true) },
+    });
+    vm.runInContext(`${CONSTANTS}\n${TERMINAL_UI}\nglobalThis.__proto = CodemanApp.prototype;`, context);
+    const proto = (context as unknown as { __proto: Record<string, any> }).__proto;
+    const app = {
+      _resolveLinkedFilePath: vi.fn((path: string) => path),
+      _openTerminalFilePath: vi.fn(),
+    };
+    const handler = proto._terminalOsc8LinkHandler.call(app, () => 'split-session');
+    expect(handler.allowNonHttpProtocols).toBe(true);
+    handler.activate(null, 'file:///home/u/%E7%BE%8E%E6%9C%AF/index.html#stage4');
+    expect(app._resolveLinkedFilePath).toHaveBeenCalledWith('/home/u/美术/index.html', 'split-session');
+    expect(app._openTerminalFilePath).toHaveBeenCalledWith('/home/u/美术/index.html', 'split-session', {
+      fragment: '#stage4',
+    });
+    for (const unsafe of [
+      'file://other-host/etc/passwd',
+      'file:///tmp/a%00.html',
+      'file:///tmp/a.html?x=1',
+      'javascript:alert(1)',
+    ]) {
+      handler.activate(null, unsafe);
+    }
+    expect(app._openTerminalFilePath).toHaveBeenCalledTimes(1);
+  });
   it('opens complete HTTP links through the terminal opener and rejects unsafe schemes', () => {
     const open = vi.fn();
     const confirm = vi.fn(() => true);
@@ -544,7 +575,7 @@ describe('native OSC 8 terminal URLs', () => {
     handler.activate(null, 'http://localhost:3000/private');
     expect(confirm).toHaveBeenLastCalledWith('Open this link?\n\nhttp://localhost:3000/private');
     expect(open).toHaveBeenCalledTimes(1);
-    for (const unsafe of ['javascript:alert(1)', 'data:text/html,hello', 'file:///etc/passwd']) {
+    for (const unsafe of ['javascript:alert(1)', 'data:text/html,hello', 'file://other-host/etc/passwd']) {
       handler.activate(null, unsafe);
     }
     expect(open).toHaveBeenCalledTimes(1);
@@ -589,6 +620,7 @@ describe('terminal link provider with wrapped table URLs', () => {
       openLogViewerWindow: vi.fn(),
       _openTerminalUrl: proto._openTerminalUrl,
       _resolveLinkedFilePath: proto._resolveLinkedFilePath,
+      _openTerminalFilePath: proto._openTerminalFilePath,
       _isExternalPreviewPath: () => false,
       registerFilePathLinkProvider: proto.registerFilePathLinkProvider,
     };

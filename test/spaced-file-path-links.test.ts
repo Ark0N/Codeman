@@ -426,6 +426,7 @@ describe('terminal link provider with spaced paths', () => {
       openLogViewerWindow: (p: string) => opened.push(`log:${p}`),
       _isExternalPreviewPath: () => false,
       _resolveLinkedFilePath: proto._resolveLinkedFilePath,
+      _openTerminalFilePath: proto._openTerminalFilePath,
       registerFilePathLinkProvider: proto.registerFilePathLinkProvider,
     };
     app.registerFilePathLinkProvider.call(app);
