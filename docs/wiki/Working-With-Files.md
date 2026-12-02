@@ -261,7 +261,7 @@ all. A text file in another encoding is refused with a message saying it is not 
 it is UTF-16, which Excel's "Unicode Text" and Notepad's "Unicode" produce); save it as UTF-8
 (in Excel, "CSV UTF-8") and attach it again. HTML is accepted because AI tools write
 specifications and reports as HTML as often as Markdown; an attached page is stored for the
-agent to read and is never rendered by Codeman (opening it downloads it). Files with script
+agent to read (the File Viewer shows its source; Codeman never renders it as a page). Files with script
 extensions (sh, py, js) are not accepted, since a prompt upload is something for the agent to
 read, not something to run. A document keeps a trimmed copy of its original
 name, letters, digits, dot, dash and underscore with anything else turned into a dash, so
