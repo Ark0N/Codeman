@@ -336,6 +336,10 @@ describe('html-view routes', () => {
     writeFileSync(join(workspace, '.cache', 'r.html'), '<p>r</p>');
     writeFileSync(join(workspace, '.cache', 'token.json'), '{}');
     expect((await open(join(workspace, '.cache', 'r.html'))).statusCode).toBe(403);
+    // A page attached through a prompt upload lands here, and is never rendered.
+    mkdirSync(join(workspace, '.codeman-uploads'));
+    writeFileSync(join(workspace, '.codeman-uploads', 'paste-1-ab-spec.html'), '<p>spec</p>');
+    expect((await open(join(workspace, '.codeman-uploads', 'paste-1-ab-spec.html'))).statusCode).toBe(403);
     mkdirSync(join(root, '.hidden'));
     writeFileSync(join(root, '.hidden', 'r.html'), '<p>r</p>');
     expect((await open(join(root, '.hidden', 'r.html'))).statusCode).toBe(403);

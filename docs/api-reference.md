@@ -892,7 +892,7 @@ Beyond images, the route also accepts documents a user hands an agent to read,
 admitted by the name's extension (the Content-Type a phone attaches to a `.md`
 or `.csv` is unreliable): the office formats `.pdf`, `.docx`, `.pptx`, `.xlsx`,
 `.zip` and the text family `.txt`, `.md`, `.csv`, `.tsv`, `.json`, `.log`,
-`.yaml`, `.yml`, `.xml`. A document is buffered under the same 50 MB image cap,
+`.yaml`, `.yml`, `.xml`, `.html`, `.htm`. A document is buffered under the same 50 MB image cap,
 its bytes are checked against the extension (a magic-number signature, or UTF-8
 with no NUL byte for text) and answered 415 on a mismatch (for text, an `error`
 saying the file is not UTF-8 text, or UTF-16 text when it opens with a UTF-16

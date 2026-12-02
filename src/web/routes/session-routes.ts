@@ -437,14 +437,32 @@ export function stripInkRedrawBloat(buffer: string): string {
 /**
  * The text half of the document allowlist: these are judged on their encoding
  * (valid UTF-8, no NUL byte) rather than on a signature, since plain text has none.
+ *
+ * HTML belongs here beside Markdown: AI tools write specifications, reports and
+ * plans as either, and handing one to a session as context is the same job as a
+ * .md. It is stored to be read, never rendered on Codeman's origin: file-raw
+ * serves .html/.htm as octet-stream with nosniff (a download), and html-view
+ * refuses a page in a hidden directory such as `.codeman-uploads`.
  */
-const TEXT_UPLOAD_EXTS = new Set(['.txt', '.md', '.csv', '.tsv', '.json', '.log', '.yaml', '.yml', '.xml']);
+const TEXT_UPLOAD_EXTS = new Set([
+  '.txt',
+  '.md',
+  '.csv',
+  '.tsv',
+  '.json',
+  '.log',
+  '.yaml',
+  '.yml',
+  '.xml',
+  '.html',
+  '.htm',
+]);
 
 /**
  * Documents a user hands an agent to read: the office formats plus the text
  * family. Curated on purpose, never SUPPORTED_ATTACHMENT_EXTENSIONS or
- * EDITABLE_EXTENSIONS, which carry sh/py/js/html; a prompt upload is a thing
- * to read, not a thing to run or serve. Each is judged on its bytes by
+ * EDITABLE_EXTENSIONS, which carry sh/py/js; a prompt upload is a thing
+ * to read, not a thing to run. Each is judged on its bytes by
  * imageMagicMatchesExt (signature, or UTF-8 without NUL for text). The browser
  * keeps its own copies (test/upload-document-list-parity.test.ts pins them).
  */
@@ -6378,7 +6396,7 @@ export function registerSessionRoutes(
         return createErrorResponse(ApiErrorCode.INVALID_INPUT, 'Could not convert HEIC image to JPEG');
       }
     } else if (!imageMagicMatchesExt(imageBytes, ext)) {
-      // A foreign extension with no image MIME (a script, an HTML page, a video
+      // A foreign extension with no image MIME (a script, a binary, a video
       // without its flag) was never going to be an image: say so, rather than
       // the ".png" the default extension would name. Decided only HERE, after
       // the sniff, so anything the image path ever accepted by its bytes (a

@@ -807,6 +807,9 @@ describe('session-routes', () => {
         ['todo.md', 'text/markdown', Buffer.from('# héllo\n- [ ] one\n'), /-todo\.md$/],
         ['data.csv', 'application/octet-stream', Buffer.from('a,b\n1,2\n'), /-data\.csv$/],
         ['archive.zip', 'application/zip', zip, /-archive\.zip$/],
+        // An AI-written spec or report exported as HTML is context, like a .md.
+        ['spec.html', 'text/html', Buffer.from('<!doctype html><h1>Spéc</h1>\n'), /-spec\.html$/],
+        ['report.HTM', 'application/octet-stream', Buffer.from('<p>report</p>\n'), /-report\.htm$/],
       ] as const) {
         const res = await upload(name, mime, bytes);
         expect(res.statusCode, name).toBe(200);
@@ -830,12 +833,12 @@ describe('session-routes', () => {
       await rm(workDir, { recursive: true });
     });
 
-    it('refuses a script or an HTML page by name, with a message that says so', async () => {
+    it('refuses a script by name, with a message that says so', async () => {
       const workDir = await mkdtemp(join(tmpdir(), 'codeman-doc-'));
       harness.ctx._session.workingDir = workDir;
       for (const [name, mime] of [
         ['run.sh', 'text/x-shellscript'],
-        ['page.html', 'text/html'],
+        ['app.js', 'text/javascript'],
         ['app.py', 'text/x-python'],
       ] as const) {
         const res = await upload(name, mime, Buffer.from('#!/bin/sh\necho hi\n'));

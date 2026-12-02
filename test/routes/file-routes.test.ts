@@ -963,6 +963,27 @@ describe('file-routes', () => {
       expect(res.headers['x-content-type-options']).toBe('nosniff');
     });
 
+    it('serves an uploaded HTML page as inert octet-stream with nosniff, never as text/html', async () => {
+      // Prompt uploads admit .html/.htm as documents, so a page a user attached sits
+      // in the workspace. Reading it back must never run it on this origin: html has
+      // no entry in file-raw's MIME table, so it falls through to octet-stream, which
+      // a browser downloads, and nosniff stops it guessing text/html from the bytes.
+      for (const name of ['spec.html', 'report.htm']) {
+        const content = Buffer.from('<script>fetch("/api/sessions")</script>');
+        mockedCreateReadStream.mockReturnValue(Readable.from([content]) as never);
+        mockedStat.mockResolvedValue({ size: content.length } as never);
+
+        const res = await harness.app.inject({
+          method: 'GET',
+          url: `/api/sessions/${harness.ctx._sessionId}/file-raw?path=.codeman-uploads/paste-1-ab-${name}`,
+        });
+
+        expect(res.statusCode, name).toBe(200);
+        expect(res.headers['content-type'], name).toBe('application/octet-stream');
+        expect(res.headers['x-content-type-options'], name).toBe('nosniff');
+      }
+    });
+
     it('rejects path traversal in raw file serving', async () => {
       mockedRealpathSync.mockImplementation(
         (p: string) => (p === harness.ctx._session.workingDir ? p : '/etc/shadow') as never
