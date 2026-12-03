@@ -121,7 +121,9 @@ Recent Claude Code builds can compact a large idle session on their own shortly 
 
 A header chip showing live subscription usage: Claude (the 5-hour and weekly windows), Codex
 (its limits) and, while Copilot CLI is installed and signed in, Copilot's monthly premium-request
-quota. On by default on desktop and off on phones.
+quota, plus Antigravity's 5-hour and weekly limits (one row for its Gemini models, one for its
+Claude and GPT models) while an Antigravity hub is running. On by default on desktop and off on
+phones.
 
 It works through a status line exporter that Codeman hands to `claude` as an ephemeral
 setting when it spawns the session, never written to disk, which posts Claude's own rate
@@ -130,7 +132,9 @@ limit data back to Codeman. Your own status line (project-local, project, then
 outside Codeman sees nothing of it. Workspaces an older Codeman wrote the exporter into are
 cleaned up the first time a session starts there. Codex limits come from a read-only poll of
 its own app-server, and the Copilot quota from a read-only request to `api.github.com` every
-10 minutes with Copilot's own token (on by default; Plan Usage Limits off stops it). Known limit: sessions inside a Docker case do not feed the chip yet.
+10 minutes with Copilot's own token (on by default; Plan Usage Limits off stops it). The
+Antigravity limits are read every 5 minutes from a running Antigravity language server on this
+machine, over loopback only (see [Agent CLIs](Agent-CLIs#antigravity)). Known limit: sessions inside a Docker case do not feed the chip yet.
 
 The chip and the exporter are the same setting. Turning the chip on without the exporter
 would leave it showing a dash forever, so resolve it in one place: **App Settings**. A
