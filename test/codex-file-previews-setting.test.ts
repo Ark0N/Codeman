@@ -159,6 +159,17 @@ describe('with the Codex files setting off (nothing stored), none of the three b
     expect(overlay.classList.contains('is-docked')).toBe(true);
   });
 
+  it('flips the Dock button of an open preview when the setting changes, not only at the next open', () => {
+    const { app, document } = loadApp();
+    const dockBtn = document.getElementById('filePreviewDockBtn')!;
+    app._codexFilePreviewsEnabled = () => true;
+    app.applyHeaderVisibilitySettings();
+    expect(dockBtn.hidden).toBe(false);
+    app._codexFilePreviewsEnabled = () => false;
+    app.applyHeaderVisibilitySettings();
+    expect(dockBtn.hidden).toBe(true);
+  });
+
   it('keeps Response files off phones even with the setting on', () => {
     const mobileCss = read('mobile.css');
     const phoneBlock = mobileCss.slice(mobileCss.indexOf('@media (max-width: 599px)'));

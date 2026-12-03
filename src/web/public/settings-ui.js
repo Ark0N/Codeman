@@ -4864,8 +4864,12 @@ Object.assign(CodemanApp.prototype, {
     }
 
     // Codex files (Response files button, sidebar file tabs, Dock) — opt-in, hidden by default.
-    // Switching it off takes a docked preview back to floating.
+    // Switching it off takes a docked preview back to floating. The Dock button follows the
+    // setting here too, not only when a preview opens: with a preview open, switching the setting
+    // off would otherwise leave a Dock button that does nothing, and on would show none.
     this._syncResponseFilesButton?.();
+    const filePreviewDockBtn = document.getElementById('filePreviewDockBtn');
+    if (filePreviewDockBtn) filePreviewDockBtn.hidden = !this._codexFilePreviewsEnabled?.();
     if (!this._codexFilePreviewsEnabled?.()) this._setFilePreviewDocked?.(false);
 
     // Cron button (footer toolbar) — opt-in, hidden by default. Same marker pattern.
