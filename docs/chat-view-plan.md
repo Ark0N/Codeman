@@ -135,11 +135,14 @@ The chat view also listens for these events:
 `transcript:complete` does not help here. It fires only for a `result` row, and an
 interactive Claude transcript has none.
 
-A Docker case whose hooks do reach the server gets no mid-turn updates. Its hook reports the
-transcript's path inside the container, which the host cannot open. The watcher
-keeps that path, so the full read starts no second one. Such a session refetches on
-`session:working` and `session:idle` alone, and so updates only at the start and end
-of each turn.
+A Docker case reports the transcript's path inside the container
+(`/home/agent/.claude/projects/...`), which does not exist on the host. The case mounts the
+host's `~/.claude/projects` at that folder, so `hostTranscriptPath()`
+(`claude-conversation-report.ts`) maps the reported path to the host's copy before the
+watcher starts, and such a session gets the same mid-turn `transcript:update` events as a
+local one. A reported path outside that folder, or one with a `..` segment, is kept as
+reported. The host cannot open it, so that session refetches on `session:working` and
+`session:idle` alone and updates only at the start and end of each turn.
 
 ## How the user sends a prompt
 

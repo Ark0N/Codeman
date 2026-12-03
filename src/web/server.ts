@@ -1550,8 +1550,9 @@ export class WebServer extends EventEmitter {
   /**
    * Read My Mind intent capture: fold one transcript user prompt into the
    * case's intent profile (docs/readmymind-plan.md). Opt-in via
-   * `readMyMindEnabled` (default OFF) and claude-only; the mode gate is
-   * belt-and-braces since only hook-fed sessions have a transcript watcher.
+   * `readMyMindEnabled` (default OFF) and claude-only. The mode gate is needed:
+   * a transcript watcher is started by hook reports, statusline reports and a
+   * full transcript read (the chat view), not only for hook-fed Claude sessions.
    */
   private async captureIntentPrompt(sessionId: string, text: string): Promise<void> {
     const session = this.sessions.get(sessionId);
