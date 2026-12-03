@@ -24,9 +24,9 @@ Each Claude session gets two views of the same pane:
 
 A toggle switches between them, and a keyboard shortcut does the same. The choice
 is remembered per session on this device. The toggle floats at the top right of the
-terminal. A second per-device setting shows or hides it. It shows by default, and a
-user who never uses the chat view can turn it off. The shortcut still switches views
-while the toggle is hidden. A per-device setting picks the view for every session
+terminal. A second per-device setting shows or hides it. It is hidden by default
+(owner decision for 1.52.1), so nobody sees the toggle without choosing it, and a user
+who wants it turns it on. The shortcut still switches views while the toggle is hidden. A per-device setting picks the view for every session
 this browser has no choice for yet, so a user who prefers chat never has to switch by
 hand. The setting defaults to Terminal. Chat replaces the main view and still sends
 some dialogs to the terminal in phase 1, so nobody gets it without choosing it.

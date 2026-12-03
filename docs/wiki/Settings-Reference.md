@@ -132,9 +132,9 @@ and the second pane of a split. Each session remembers its own choice in this br
 Another browser or device opens the same session in its own default until you choose there too.
 This setting decides only where a session with no choice of its own starts.
 
-**Show the Chat / Terminal switch** (per device, on by default, never on phones) shows that switch
-at the top right of a Claude session. Turn it off to keep the switch from covering the
-terminal's corner. Each session keeps the view it had, and `Alt+Shift+C` still switches views.
+**Show the Chat / Terminal switch** (per device, off by default, never on phones) shows that switch
+at the top right of a Claude session. Turn it on to switch views with a click. Without it, each
+session keeps the view it had, and `Alt+Shift+C` still switches views.
 
 Most header chips default to off. The stock desktop header is system stats, File Viewer, Tiles, and the gear.
 **Header Stats Style** picks how the system stats and plan usage are drawn: *Compact*

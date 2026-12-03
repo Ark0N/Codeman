@@ -620,7 +620,7 @@ Object.assign(CodemanApp.prototype, {
     document.getElementById('appSettingsShowEditHistory').checked = settings.showEditHistory ?? defaults.showEditHistory ?? false;
     document.getElementById('appSettingsChatViewDefault').checked = settings.chatViewDefault === true;
     // Absent means ON: the switch shows until this device turns it off.
-    document.getElementById('appSettingsShowChatViewSwitch').checked = settings.showChatViewSwitch !== false;
+    document.getElementById('appSettingsShowChatViewSwitch').checked = settings.showChatViewSwitch === true;
     // Gesture control lives in the Input section (alongside Local Echo / CJK Input)
     // but is only available when the instance runs with CODEMAN_GESTURE=1 (server sets
     // window.__codemanGestureAvailable). Hide just this item otherwise so the toggle

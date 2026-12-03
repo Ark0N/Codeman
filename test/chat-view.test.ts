@@ -279,7 +279,8 @@ describe('chat view module', () => {
     const { win, app } = loadModule({ messages: [[{ role: 'user', text: 'Hi', turn: 1 }]] });
     app.onChatViewActiveSession('s1');
     expect(app.chatViewModeFor('s1')).toBe('terminal');
-    expect(app._chatView.toggle.hidden).toBe(false);
+    // The switch is off by default (no showChatViewSwitch on this device); its own tests are below.
+    expect(app._chatView.toggle.hidden).toBe(true);
     expect(app._chatView.root.hidden).toBe(true);
 
     app.setChatViewMode('s1', 'chat');
@@ -324,11 +325,11 @@ describe('chat view module', () => {
     expect(init).toContain('this._chatViewPruneModes?.(new Set(data.sessions.map((s) => s.id)));');
   });
 
-  it('shows the Chat / Terminal switch when the device has no showChatViewSwitch setting', () => {
+  it('hides the Chat / Terminal switch when the device has no showChatViewSwitch setting (off by default)', () => {
     const { app } = loadModule();
     app.loadAppSettingsFromStorage = () => ({});
     app.onChatViewActiveSession('s1');
-    expect(app._chatView.toggle.hidden).toBe(false);
+    expect(app._chatView.toggle.hidden).toBe(true);
     app.loadAppSettingsFromStorage = () => ({ showChatViewSwitch: true });
     app._chatViewSync();
     expect(app._chatView.toggle.hidden).toBe(false);
@@ -774,12 +775,12 @@ describe('chat view wiring', () => {
     expect(schemas).not.toContain('chatViewDefault');
   });
 
-  it('keeps showChatViewSwitch per device, out of the server PUT, and on when absent', () => {
+  it('keeps showChatViewSwitch per device, out of the server PUT, and off when absent', () => {
     const settings = read('settings-ui.js');
     expect(settings).toMatch(/'showEditHistory', 'chatViewDefault', 'showChatViewSwitch',/);
     expect(settings).toContain('showChatViewSwitch: _scvs,');
     expect(settings).toContain(
-      "document.getElementById('appSettingsShowChatViewSwitch').checked = settings.showChatViewSwitch !== false;"
+      "document.getElementById('appSettingsShowChatViewSwitch').checked = settings.showChatViewSwitch === true;"
     );
     const schemas = readFileSync(resolve(import.meta.dirname, '../src/web/schemas.ts'), 'utf8');
     expect(schemas).not.toContain('showChatViewSwitch');

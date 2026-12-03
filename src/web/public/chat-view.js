@@ -12,9 +12,10 @@
  * - Which view a session shows: the per-device choice remembered for that session
  *   (`codeman:chatViewModes` in localStorage), else the per-device setting `chatViewDefault`
  *   (default off, so a session opens in Terminal until the user picks Chat).
- * - The Chat / Terminal switch: shown on an eligible session unless the per-device setting
- *   `showChatViewSwitch` is false (an absent key means shown). Hiding it changes nothing else:
- *   the session keeps its view, and Alt+Shift+C still switches.
+ * - The Chat / Terminal switch: shown on an eligible session only when the per-device setting
+ *   `showChatViewSwitch` is true (default off: an absent key means hidden, so nobody sees the
+ *   switch without choosing it). Hidden, it changes nothing else: the session keeps its view,
+ *   and Alt+Shift+C still switches.
  * - Live updates: the conversation is re-read (debounced) on the session's `transcript:update`,
  *   `session:working` and `session:idle`. Nothing is read while the chat view is hidden.
  * - Typing: the chat view has no message box yet, so the user types in the terminal. A focus
@@ -107,9 +108,9 @@ Object.assign(CodemanApp.prototype, {
     if (Object.keys(kept).length !== Object.keys(modes).length) this._chatViewStoreModes(kept);
   },
 
-  /** Whether this device shows the Chat / Terminal switch. An absent setting means it does. */
+  /** Whether this device shows the Chat / Terminal switch. Off by default: an absent setting means it does not. */
   _chatViewSwitchShown() {
-    return this.loadAppSettingsFromStorage?.().showChatViewSwitch !== false;
+    return this.loadAppSettingsFromStorage?.().showChatViewSwitch === true;
   },
 
   /** The Alt+Shift+C action: flip the active session between Chat and Terminal. */
