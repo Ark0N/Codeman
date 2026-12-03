@@ -510,6 +510,7 @@ describe('terminal touch tap mouse guard', () => {
       };
     };
     app._supportsCodexResponseFiles = () => true;
+    app._codexFilePreviewsEnabled = () => true;
     app._openCodexTerminalResponseFile = vi.fn().mockResolvedValue(undefined);
     app._sendSyntheticSgrTap = vi.fn();
 

@@ -6779,9 +6779,9 @@ Object.assign(CodemanApp.prototype, {
 
   // Desktop counterpart of the touchend tap branch: hand-encode an SGR report
   // for a plain left-click when the server strips mouse DECSETs (see
-  // _shouldReportMouseToCli). In a session whose CLI publishes a Codex rollout
-  // transcript, a plain click on an underlined label (or, with the Codex files
-  // setting on, on a sidebar file tab) is first resolved against the
+  // _shouldReportMouseToCli). With the Codex files setting on, in a session whose
+  // CLI publishes a Codex rollout transcript, a plain click on an underlined label
+  // or on a sidebar file tab is first resolved against the
   // conversation (_openCodexTerminalResponseFile): a single previewable file
   // opens in the preview, anything else is forwarded as the SGR report below
   // once the lookup settles. Every skip below is a click that already has
@@ -6818,7 +6818,12 @@ Object.assign(CodemanApp.prototype, {
     this._codexTerminalLinkClicks ??= new WeakMap();
     const click = Symbol();
     this._codexTerminalLinkClicks.set(terminal, click);
-    const link = this._supportsCodexResponseFiles?.(sessionId) && this._codexTerminalLinkLabel(terminal, clientX, clientY);
+    // Behind the Codex files setting (owner decision for 1.52.1): off, every click goes on to
+    // Codex as before, an underlined label in the pane included.
+    const link =
+      this._codexFilePreviewsEnabled?.() &&
+      this._supportsCodexResponseFiles?.(sessionId) &&
+      this._codexTerminalLinkLabel(terminal, clientX, clientY);
     if (!link) {
       forward();
       return;
