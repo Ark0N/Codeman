@@ -63,10 +63,18 @@ non-updatable. See [Running As A Service](Running-As-A-Service).
 
 Chips for every optional header control, with a live preview of the resulting header:
 
-Run, Font Size, System Stats, Redraw Terminal, Response Viewer, Away Digest, Session
+Run, Font Size, System Stats, Redraw Terminal, Response Viewer, Codex files, Away Digest, Session
 Manager, Attachments, Edit history, File Viewer, Multi-monitor, Split, Tiles, Plan Usage, Lifecycle Log, Monitor,
 Project Insights, File Browser, Subagents, Approvals Inbox, Read My Mind, Ultracode Agents,
 Ultracode Windows, Cron.
+
+**Codex files** (off by default, per device) switches on three extras for Codex sessions, together:
+a **Response files** header button that lists the previewable files linked in the latest reply
+(desktop only: phones keep File Viewer as their one header button, even with this on), a click on a
+file name in Codex's own sidebar opening that file in the preview when it matches a single linked
+file (off, the click goes to Codex), and a **Dock** button on file previews that, on a window 1180px
+or wider with a single terminal, docks the preview beside the terminal. With it off none of the three
+exists. Clicking a file name Codex underlined in the pane opens the preview either way.
 
 **Host readings** (opt-in, both off by default and per device): **GPU Stats** adds three items after CPU and MEM: GPU load, graphics memory and the GPU clock,
 and **CPU MHz** adds the live CPU clock. Both sets of items live inside **System Stats**, so they show only

@@ -11953,6 +11953,63 @@ html:is([data-skin="paper-gray"], [data-skin="solarized-light"], [data-skin="cat
   display: flex;
 }
 
+#filePreviewDockBtn {
+  display: none;
+}
+
+/* Hidden while the Codex files setting is off (panels-ui.js openFilePreview). */
+#filePreviewDockBtn[hidden] {
+  display: none !important;
+}
+
+@media (min-width: 1180px) {
+  html {
+    --file-preview-dock-width: clamp(400px, 35vw, 620px);
+  }
+
+  body:has(.main:not(.tiles-active, .webview-active) > .terminal-wrap) #filePreviewDockBtn {
+    display: inline-flex;
+  }
+
+  .main:not(.tiles-active, .webview-active) > .file-preview-overlay.is-docked {
+    position: relative;
+    /* The floating overlay's 5100 would, with nothing above it making a stacking
+       context, put a docked pane over every modal (1000+) and the response viewer
+       (5000). Docked, it is page content beside the terminal. */
+    z-index: auto;
+    inset: auto;
+    flex: 0 0 var(--file-preview-dock-width);
+    min-width: 0;
+    min-height: 0;
+    align-items: stretch;
+    background: transparent;
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+  }
+
+  .main:not(.tiles-active, .webview-active) > .file-preview-overlay.is-docked .file-preview-window {
+    width: 100% !important;
+    height: 100% !important;
+    min-width: 0;
+    min-height: 0;
+    max-height: none;
+    border-radius: 0;
+    resize: none;
+  }
+
+  .main:not(.tiles-active, .webview-active) > .file-preview-overlay.is-docked :is(#filePreviewExpandBtn, #filePreviewResize) {
+    display: none;
+  }
+
+  #filePreviewDockBtn[aria-pressed='true'] {
+    color: var(--accent);
+  }
+
+  body:has(.main:not(.tiles-active, .webview-active) > .file-preview-overlay.is-docked.visible) .attachment-card-stack {
+    right: calc(var(--file-preview-dock-width) + 18px);
+  }
+}
+
 /* Folder grid (panels-ui.js openFolderGrid): one step BELOW the file preview, so a
    tile opens its preview on top and closing that preview lands back on the grid. */
 .folder-grid-overlay {
@@ -13626,6 +13683,24 @@ html:is([data-skin="paper-gray"], [data-skin="solarized-light"], [data-skin="cat
 .response-viewer.visible {
   display: flex;
   transform: translateY(0);
+}
+
+#responseFilesBtn[hidden],
+.btn-icon-header.btn-response-files--hidden,
+.response-viewer[data-files-only='true'] :is(#responseViewerMore, #responseViewerCopyMarkdown) {
+  display: none !important;
+}
+
+/* Response files rows: buttons (no href for a middle-click to open), drawn as links. */
+.response-files-list .response-files-item {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--accent);
+  font: inherit;
+  text-align: left;
+  text-decoration: underline;
+  cursor: pointer;
 }
 
 .response-viewer-header {

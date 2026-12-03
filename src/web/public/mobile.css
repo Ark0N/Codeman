@@ -593,6 +593,9 @@ html.mobile-init .file-browser-panel {
   .btn-icon-header.btn-session-manager,
   /* Edit history: a desktop panel; phones never show the button (opt-in, default OFF anyway). */
   .btn-icon-header.btn-edit-history,
+  /* Response files: the phone header keeps one opt-in button (File Viewer), so
+     this stays off phones even with the Codex files setting on. */
+  .btn-icon-header.btn-response-files,
   /* Approvals bell: phones answer from the overview's NEEDS YOU rows instead
      (inline approve/deny in mobile-overview.js); the bell would only crowd the
      header it was designed to stay out of. */
