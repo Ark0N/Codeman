@@ -449,9 +449,14 @@
     dx = Math.max(minDx, Math.min(maxDx, dx));
     drag.root.style.transform = 'translateX(' + dx + 'px)';
     var centre = r0.left + r0.width / 2 + dx;
+    // A tab after the dragged one is passed once the centres meet, not only once they cross:
+    // the clamp stops a tab dragged all the way right with its centre ON the last tab's
+    // centre, and a strict comparison there left it one place short of the end.
     var to = 0;
     for (var i = 0; i < rects.length; i++) {
-      if (i !== drag.from && centre > rects[i].left + rects[i].width / 2) to++;
+      if (i === drag.from) continue;
+      var c = rects[i].left + rects[i].width / 2;
+      if (i > drag.from ? centre >= c : centre > c) to++;
     }
     drag.to = to;
     drag.roots.forEach(function (r, i) {

@@ -472,6 +472,14 @@ async function stripWalk(browser: Browser) {
     same(await order(), [14, 12, 13, 11]) && (await page.textContent(sel(12, '.name'))) === 'twelve',
     await order()
   );
+  // As far right as it goes: the clamp stops the tab with its centre on the last tab's centre,
+  // which must still count as passing it.
+  await page.mouse.move(await centre(14), 22);
+  await page.mouse.down();
+  await page.mouse.move((await centre(11)) + 400, 22, { steps: 12 });
+  await page.mouse.up();
+  check('dragged past the end, a tab lands in the last place', same(await take(), [{ cmd: 'move', id: 14, to: 3 }]));
+  check('and shows there', same(await order(), [12, 13, 11, 14]), await order());
 
   // 8. Many tabs and long names.
   const many = Array.from({ length: 30 }, (_, i) => tab(100 + i, 'server-' + i, { active: i === 0 }));
