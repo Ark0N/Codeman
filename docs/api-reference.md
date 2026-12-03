@@ -892,18 +892,20 @@ Beyond images, the route also accepts documents a user hands an agent to read,
 admitted by the name's extension (the Content-Type a phone attaches to a `.md`
 or `.csv` is unreliable): the office formats `.pdf`, `.docx`, `.pptx`, `.xlsx`,
 `.zip` and the text family `.txt`, `.md`, `.csv`, `.tsv`, `.json`, `.log`,
-`.yaml`, `.yml`, `.xml`. A document is buffered under the same 50 MB image cap,
+`.yaml`, `.yml`, `.xml`, `.html`, `.htm`. A document is buffered under the same 50 MB image cap,
 its bytes are checked against the extension (a magic-number signature, or UTF-8
 with no NUL byte for text) and answered 415 on a mismatch (for text, an `error`
 saying the file is not UTF-8 text, or UTF-16 text when it opens with a UTF-16
 byte order mark, and to save it as UTF-8), and it is saved under
 a sanitized stem of its name, so `Q3 report.pdf` is findable as
 `paste-<ms>-<hex>-Q3-report.pdf`. A named type that is neither an image nor a
-document (a script, an HTML page, a `.sh`) is refused 400 `Unsupported file
+document (a script: `.sh`, `.py`, `.js`) is refused 400 `Unsupported file
 type`. That refusal is a scope choice, not a security property: `file-raw`
 already serves non-media text inert (`text/plain`, `nosniff`), so this just
-keeps the server from storing what it would serve or an agent could run, and
-html and svg are the ones deliberately kept out.
+keeps the server from storing what an agent could run. `.html` and `.htm` are
+admitted and stay inert: `file-raw` serves them as `application/octet-stream`
+with `nosniff`, and `html-view` refuses a page under a dot-directory such as
+`.codeman-uploads`. That leaves svg as the markup type still kept out.
 
 ## Listing a directory (`GET /api/v1/sessions/:id/files?lazy=1`)
 

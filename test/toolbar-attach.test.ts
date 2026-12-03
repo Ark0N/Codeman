@@ -19,7 +19,7 @@ function loadToolbar(sessionId: string | null = 'session-1', localEcho = true, k
   const dom = new JSDOM(
     '<!DOCTYPE html><html><body><span class="btn-attach-mobile-wrap">' +
       '<button type="button" id="attachBtnMobile"></button>' +
-      '<input type="file" id="attachFileInput" accept="image/*,video/*,.pdf,.docx,.pptx,.xlsx,.zip,.txt,.md,.csv,.tsv,.json,.log,.yaml,.yml,.xml" multiple>' +
+      '<input type="file" id="attachFileInput" accept="image/*,video/*,.pdf,.docx,.pptx,.xlsx,.zip,.txt,.md,.csv,.tsv,.json,.log,.yaml,.yml,.xml,.html,.htm" multiple>' +
       '</span><div id="terminalContainer"></div></body></html>'
   );
   const { window } = dom;
@@ -361,8 +361,8 @@ describe('phone toolbar Attach button', () => {
     };
     const photo = new window.File(['p'], 'photo.jpg', { type: 'image/jpeg' });
     const script = new window.File(['#!/bin/sh'], 'run.sh', { type: 'text/x-shellscript' });
-    const page = new window.File(['<p>'], 'page.html', { type: 'text/html' });
-    drop([photo, script, page]);
+    const program = new window.File(['print(1)'], 'app.py', { type: 'text/x-python' });
+    drop([photo, script, program]);
     expect(app._uploadAndInsertImages).toHaveBeenCalledWith([photo]);
     expect(app.showToast).toHaveBeenCalledWith('2 files skipped: unsupported type', 'info');
     app.showToast.mockClear();
@@ -397,7 +397,8 @@ describe('phone toolbar Attach button', () => {
     expect(kind('todo.md', 'text/plain')).toBe('document');
     expect(kind('data.csv', 'application/octet-stream')).toBe('document');
     expect(kind('run.sh', 'text/x-shellscript')).toBeNull();
-    expect(kind('page.html', 'text/html')).toBeNull();
+    expect(kind('spec.html', 'text/html')).toBe('document');
+    expect(kind('report.HTM', '')).toBe('document');
     expect(kind('noext', '')).toBeNull();
   });
 
