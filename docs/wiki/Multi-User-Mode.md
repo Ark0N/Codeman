@@ -143,8 +143,9 @@ On every request the proxy adds two headers:
 | `X-Codeman-Proxy-Secret` | the shared secret |
 | `X-Codeman-User` | the Codeman username (another name can be set with `CODEMAN_TRUSTED_PROXY_USER_HEADER`: an `X-…` header such as `X-Forwarded-User`, or `Remote-User`; standard and reserved headers are refused, because the header is removed from every request) |
 
-Codeman believes them only from a loopback connection with the matching secret, so keep
-Codeman bound to `127.0.0.1` and the proxy on the same host. It removes both headers from
+Codeman believes them only from a loopback connection (`127.0.0.1`, `::1` or
+`::ffff:127.0.0.1`) with the matching secret, so keep Codeman bound to `127.0.0.1` and the
+proxy on the same host. It removes both headers from
 every request before anything else sees them. The exact rules are in
 [`docs/security-architecture.md` §10a](https://github.com/Ark0N/Codeman/blob/master/docs/security-architecture.md).
 

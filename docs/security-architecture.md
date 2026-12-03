@@ -660,7 +660,9 @@ peer (§3).
   loopback paths cannot drift apart.
 - **The headers never travel further.** The first auth hook, right after the Host guard
   and in every auth mode, reads both headers and deletes them from the request, before
-  any exemption (QR, web‑tab and HTML‑view capabilities) or route runs. So the web‑tab
+  any exemption (QR, web‑tab and HTML‑view capabilities) or route runs. They go from all
+  three views Node keeps of a request: `headers`, the raw `rawHeaders` list and
+  `headersDistinct`. So the web‑tab
   relay cannot forward the secret to a dashboard (as a second layer the relay also drops both default names and
   the configured username header; its WebSocket leg sends only `origin` and `cookie`).
 - **No auto‑provisioning.** The username must name an existing, enabled account, so an

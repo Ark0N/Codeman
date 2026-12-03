@@ -181,7 +181,7 @@ const PROXY_LAST_LOGIN_INTERVAL_MS = 15 * 60 * 1000;
 function registerTrustedProxyHeaderStrip(app: FastifyInstance): void {
   const userHeader = resolveTrustedProxyUserHeader();
   app.addHook('onRequest', (req, _reply, done) => {
-    presentedProxyHeaders.set(req, takeTrustedProxyHeaders(req.headers, userHeader));
+    presentedProxyHeaders.set(req, takeTrustedProxyHeaders(req.headers, userHeader, req.raw));
     done();
   });
 }
