@@ -255,6 +255,101 @@ export function parseCopilotQuotaResponse(value: unknown): StatusTelemetry | nul
 }
 
 /**
+ * Antigravity's plan usage: its models are metered in GROUPS that each carry their own 5-hour and
+ * weekly window, so the chip shows one row per group. Only the two groups seen on a consumer plan are
+ * kept, under fixed keys (the chip never renders a server-supplied name): `gemini` for Google's
+ * models and `thirdParty` for the "Claude and GPT models" group.
+ */
+export interface AntigravityPlanUsage {
+  gemini?: StatusTelemetry;
+  thirdParty?: StatusTelemetry;
+}
+
+type AntigravityGroupKey = keyof AntigravityPlanUsage;
+
+/**
+ * Which group a bucket meters: by its id prefix (`gemini-5h`, `3p-weekly`), else by its group's name
+ * ("Gemini Models", "Claude and GPT models"). Anything else is left out rather than guessed at.
+ */
+function antigravityGroupKey(bucketId: unknown, groupName: unknown): AntigravityGroupKey | null {
+  const id = typeof bucketId === 'string' ? bucketId.toLowerCase() : '';
+  if (id.startsWith('gemini-')) return 'gemini';
+  if (id.startsWith('3p-')) return 'thirdParty';
+  const name = typeof groupName === 'string' ? groupName.toLowerCase() : '';
+  if (/\bgemini\b/.test(name)) return 'gemini';
+  if (/\b(claude|gpt)\b/.test(name)) return 'thirdParty';
+  return null;
+}
+
+/**
+ * Normalize the Antigravity language server's `RetrieveUserQuotaSummary` answer (Connect JSON, the
+ * same snapshot the Antigravity app's own usage view reads). The body is `{ response: { groups } }`;
+ * each group lists `buckets` of `{ bucketId, window: '5h' | 'weekly', remainingFraction 0-1,
+ * resetTime RFC 3339, disabled }`. Null when no known group has a usable window.
+ *
+ * ⚠️ The server speaks proto3 JSON, which OMITS a zero: a bucket used up completely arrives with
+ * no `remainingFraction` at all. Such a bucket still names when it refills, so a missing fraction
+ * WITH a `resetTime` reads as 100% used; one with neither carries nothing to show and is skipped.
+ */
+export function parseAntigravityQuotaSummary(value: unknown): AntigravityPlanUsage | null {
+  if (!value || typeof value !== 'object') return null;
+  const outer = value as { response?: unknown };
+  const body = (outer.response && typeof outer.response === 'object' ? outer.response : value) as {
+    groups?: unknown;
+    buckets?: unknown;
+  };
+
+  type RawBucket = {
+    bucketId?: unknown;
+    window?: unknown;
+    remainingFraction?: unknown;
+    resetTime?: unknown;
+    disabled?: unknown;
+  };
+  const entries: Array<{ bucket: RawBucket; groupName: unknown }> = [];
+  const collect = (buckets: unknown, groupName: unknown) => {
+    if (!Array.isArray(buckets)) return;
+    for (const bucket of buckets) {
+      if (bucket && typeof bucket === 'object') entries.push({ bucket: bucket as RawBucket, groupName });
+    }
+  };
+  if (Array.isArray(body.groups)) {
+    for (const group of body.groups) {
+      if (!group || typeof group !== 'object') continue;
+      const g = group as { displayName?: unknown; buckets?: unknown };
+      collect(g.buckets, g.displayName);
+    }
+  }
+  collect(body.buckets, undefined);
+
+  const usage: AntigravityPlanUsage = {};
+  for (const { bucket, groupName } of entries) {
+    if (bucket.disabled === true) continue;
+    const key = antigravityGroupKey(bucket.bucketId, groupName);
+    if (!key) continue;
+    const slot: 'fiveHour' | 'sevenDay' | null =
+      bucket.window === '5h' ? 'fiveHour' : bucket.window === 'weekly' || bucket.window === '7d' ? 'sevenDay' : null;
+    if (!slot) continue;
+
+    const parsedReset = typeof bucket.resetTime === 'string' ? Date.parse(bucket.resetTime) : NaN;
+    const resetAt = Number.isFinite(parsedReset) && parsedReset > 0 ? parsedReset : 0;
+    let remaining: number;
+    if (typeof bucket.remainingFraction === 'number' && Number.isFinite(bucket.remainingFraction)) {
+      remaining = bucket.remainingFraction;
+    } else if (bucket.remainingFraction === undefined && resetAt > 0) {
+      remaining = 0;
+    } else {
+      continue;
+    }
+
+    const telemetry = (usage[key] ??= {});
+    telemetry[slot] = { usedPercentage: clampPct((1 - remaining) * 100), resetAt };
+  }
+
+  return usage.gemini || usage.thirdParty ? usage : null;
+}
+
+/**
  * Current-session status for the in-terminal statusline footer. This is the
  * "status of the current session" the user sees in Claude's footer — distinct
  * from the account-wide plan limits, which live ONLY in the Codeman header chip.

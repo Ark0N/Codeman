@@ -3809,7 +3809,7 @@ class CodemanApp {
     }
   }
 
-  // Claude, Codex and Copilot plan usage limits — account-global, so the latest sample
+  // Claude, Codex, Copilot and Antigravity plan usage limits — account-global, so the latest sample
   // drives the shared header chip.
   _onSessionStatusTelemetry(data) {
     this.updatePlanUsageChip(data);
@@ -3871,7 +3871,10 @@ class CodemanApp {
     // provider to tell apart: a machine with Claude alone shows bare windows.
     const hasWindows = (usage) =>
       pct(usage?.fiveHour) !== null || pct(usage?.sevenDay) !== null || pct(usage?.monthly) !== null;
-    const labelled = [data, data.codex, data.copilot].filter(hasWindows).length > 1;
+    // Antigravity meters its models in two groups, each with its own 5h and weekly windows, so it
+    // contributes up to two rows. The keys are fixed by the server; group names are never shown.
+    const ag = data.antigravity && typeof data.antigravity === 'object' ? data.antigravity : null;
+    const labelled = [data, data.codex, data.copilot, ag?.gemini, ag?.thirdParty].filter(hasWindows).length > 1;
     const row = (provider, usage, idle) => {
       // hasWindows() gates the row, so a placeholder can only ever appear
       // ALONGSIDE a real reading — a provider reporting nothing still renders
@@ -3885,13 +3888,19 @@ class CodemanApp {
       ].filter(Boolean);
       if (!windows.length) return '';
       // data-short is what the narrowest header densities show instead of the name (header-divider.js).
-      const short = { Claude: 'CL', Codex: 'CX', Copilot: 'CP' }[provider] ?? provider.slice(0, 2).toUpperCase();
+      const short =
+        { Claude: 'CL', Codex: 'CX', Copilot: 'CP', 'AG Gemini': 'AG', 'AG Claude/GPT': 'AC' }[provider] ??
+        provider.slice(0, 2).toUpperCase();
       const label = labelled ? `<span data-short="${short}" class="pu-provider">${provider}</span>` : '';
       return `<span class="pu-row">${label}<span class="pu-windows">${windows.join('<span class="pu-sep">·</span>')}</span></span>`;
     };
-    const rows = [row('Claude', data, true), row('Codex', data.codex, false), row('Copilot', data.copilot, false)].filter(
-      Boolean
-    );
+    const rows = [
+      row('Claude', data, true),
+      row('Codex', data.codex, false),
+      row('Copilot', data.copilot, false),
+      row('AG Gemini', ag?.gemini, false),
+      row('AG Claude/GPT', ag?.thirdParty, false),
+    ].filter(Boolean);
     chip.innerHTML = rows.length ? rows.join('') : '—';
     const resetStr = (w) => (w && w.resetAt ? new Date(w.resetAt).toLocaleString() : '—');
     const details = (provider, usage, idle) => {
@@ -3912,7 +3921,13 @@ class CodemanApp {
       return lines.length ? `${provider} plan usage\n${lines.join('\n')}` : '';
     };
     chip.title =
-      [details('Claude', data, true), details('Codex', data.codex, false), details('Copilot', data.copilot, false)]
+      [
+        details('Claude', data, true),
+        details('Codex', data.codex, false),
+        details('Copilot', data.copilot, false),
+        details('Antigravity (Gemini models)', ag?.gemini, false),
+        details('Antigravity (Claude and GPT models)', ag?.thirdParty, false),
+      ]
         .filter(Boolean)
         .join('\n\n') ||
       'Plan usage limits';
