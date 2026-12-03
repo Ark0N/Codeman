@@ -2474,25 +2474,7 @@ Object.assign(CodemanApp.prototype, {
               return activateFilePath(path, false, sessionId);
             })();
           }
-          // A folder path opens the folder grid (which falls back to the
-          // preview if the server finds a file there after all).
-          if (folder) {
-            self.openFolderGrid(target, sessionId);
-            return;
-          }
-          // An HTML file renders as a page in the preview, never as source
-          // in the log viewer (markdown is in FILE_PREVIEW_EXTENSIONS).
-          // The log viewer's tail-file stays confined to workingDir, so a path in a worktree outside it previews.
-          if (
-            previewsInFileViewer(target) ||
-            rendersAsPage(target) ||
-            self._isExternalPreviewPath(target, sessionId) ||
-            self._isOutsideWorktreePath(target, sessionId)
-          ) {
-            self.openFilePreview(target, sessionId);
-            return;
-          }
-          self.openLogViewerWindow(target, sessionId);
+          return self._openTerminalFilePath(target, sessionId, { folder });
         };
 
         const addLink = (filePath, matchIndex, folder = false) => {
@@ -2630,17 +2612,54 @@ Object.assign(CodemanApp.prototype, {
     return provider;
   },
 
+  /** Open a resolved terminal path through the same guarded preview routes. */
+  _openTerminalFilePath(target, sessionId, { folder = false, fragment = '' } = {}) {
+    if (folder) return this.openFolderGrid(target, sessionId);
+    if (
+      previewsInFileViewer(target) ||
+      rendersAsPage(target) ||
+      this._isExternalPreviewPath(target, sessionId) ||
+      this._isOutsideWorktreePath(target, sessionId)
+    ) {
+      if (fragment) return this.openFilePreview(target, sessionId, null, { fragment });
+      return this.openFilePreview(target, sessionId);
+    }
+    return this.openLogViewerWindow(target, sessionId);
+  },
+
   /**
    * xterm's handler for OSC 8 hyperlinks (a program's own `ESC ]8;;url` links),
    * which take precedence over the text link provider. Routed through the same
    * opener after confirming the real target (the label may hide it), and only
-   * for web URLs: any other scheme a program sends is ignored.
+   * for web URLs and local file URLs; other schemes are ignored.
    */
-  _terminalOsc8LinkHandler() {
+  _terminalOsc8LinkHandler(getSessionId = () => this.activeSessionId, setHovered = (v) => { this._linkHovered = v; }) {
     return {
+      allowNonHttpProtocols: true,
+      hover: () => setHovered(true),
+      leave: () => setHovered(false),
       activate: (_event, text) => {
-        if (!/^https?:\/\/[^\s\x00-\x1f]+$/i.test(text)) return;
-        if (window.confirm(`Open this link?\n\n${text}`)) this._openTerminalUrl(text);
+        if (/^https?:\/\/[^\s\x00-\x1f]+$/i.test(text)) {
+          if (window.confirm(`Open this link?\n\n${text}`)) this._openTerminalUrl(text);
+          return;
+        }
+        // OSC 8 destinations can be hidden behind a label. Only local file URLs
+        // are accepted; the preview routes still enforce the session's guards.
+        if (!/^file:\/\//i.test(text) || /[\x00-\x1f\x7f]/.test(text)) return;
+        let url;
+        let path;
+        try {
+          url = new URL(text);
+          if (url.protocol !== 'file:' || (url.hostname && url.hostname !== 'localhost') || url.search) return;
+          path = decodeURIComponent(url.pathname);
+        } catch { return; }
+        if (!path.startsWith('/') || /[\x00-\x1f\x7f]/.test(path)) return;
+        if (/^\/[a-z]:\//i.test(path)) path = path.slice(1);
+        const sessionId = getSessionId();
+        if (!sessionId || !window.confirm(`Open this file?\n\n${text}`)) return;
+        const target = this._resolveLinkedFilePath(path, sessionId);
+        const fragment = rendersAsPage(path) ? url.hash : '';
+        this._openTerminalFilePath(target, sessionId, { fragment });
       },
     };
   },
@@ -2680,23 +2699,27 @@ Object.assign(CodemanApp.prototype, {
     const y = (buffer.viewportY || 0) + pos.row;
     let links = null;
     try {
-      provider.provideLinks(y, (result) => {
-        links = result || [];
-      });
+      // xterm has no public API for querying its OSC 8 provider. Consult it
+      // first when available, matching desktop precedence for hidden targets.
+      const providers = this.terminal?._core?._linkProviderService?.linkProviders;
+      const native = Array.isArray(providers) ? providers[0] : null;
+      const candidates = native && native !== provider ? [native, provider] : [provider];
+      const cols = Math.max(1, this.terminal.cols || 1);
+      const current = y * cols + pos.col;
+      for (const candidate of candidates) {
+        links = null;
+        candidate.provideLinks(y, (result) => { links = result || []; });
+        const hit = links?.find((link) => {
+          const start = link?.range?.start;
+          const end = link?.range?.end;
+          return start && end && start.y * cols + start.x <= current && current <= end.y * cols + end.x;
+        });
+        if (hit) return hit;
+      }
     } catch {
       return null;
     }
-    if (!links || links.length === 0) return null;
-    const cols = Math.max(1, this.terminal.cols || 1);
-    const current = y * cols + pos.col;
-    return (
-      links.find((link) => {
-        const start = link?.range?.start;
-        const end = link?.range?.end;
-        if (!start || !end) return false;
-        return start.y * cols + start.x <= current && current <= end.y * cols + end.x;
-      }) || null
-    );
+    return null;
   },
 
   /**
