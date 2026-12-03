@@ -1,13 +1,13 @@
 {
-  "version": "1.52.0",
+  "version": "1.52.1",
   "highlights": [
-    "Closing a tab can no longer signal every process of your account",
-    "The Files panel loads one folder at a time (#848)",
-    "iPhone keyboard suggestions, dictation and hold-delete work in the terminal (#839, fixes #830)",
-    "Mac app: server tabs (#816)",
-    "An open tab after a restart no longer locks everyone out (#838)",
-    "Missing lines above the live screen can be fetched again (#815, fixes #814)",
-    "An agent that exited is seen again on tmux 3.8 (#840)",
-    "`codeman tui` takes its window size back (#853)"
+    "Claude sessions start when Codeman runs as root (#863)",
+    "Multi-user mode can sign people in through a reverse proxy (#854, experimental)",
+    "A chat view for Claude sessions (#859, first part, opt-in)",
+    "Codex sessions can open the files they link in Codeman's preview (#850, opt-in)",
+    "Prompt uploads take `.html` and `.htm` (#869, from #868)",
+    "Markdown table columns no longer shrink to one letter per line (#866)",
+    "The installer gets past sudo in a headless run (#863)",
+    "Mac app: a server tab can be dragged into the last place"
   ]
 }
