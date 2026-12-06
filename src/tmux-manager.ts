@@ -4750,15 +4750,28 @@ export class TmuxManager extends EventEmitter implements TerminalMultiplexer {
    * (no tmux) so callers fall back to their stream heuristics rather than
    * reading an empty screen as "not working".
    */
-  capturePaneText(muxName: string, paneTarget?: string, opts?: { styles?: boolean }): string | null {
+  capturePaneText(
+    muxName: string,
+    paneTarget?: string,
+    opts?: { styles?: boolean; historyLimitLines?: number }
+  ): string | null {
     if (IS_TEST_MODE) return null;
     const target = resolveTmuxPaneTarget(muxName, paneTarget);
     if (!target) return null;
     try {
-      return execSync(`${this.tmux()} capture-pane -p${opts?.styles ? ' -e' : ''} -t ${shellescape(target)}`, {
-        encoding: 'utf-8',
-        timeout: EXEC_TIMEOUT_MS,
-      });
+      const history = opts?.historyLimitLines;
+      const historyFlags =
+        typeof history === 'number' && Number.isFinite(history) && history > 0
+          ? ` -J -S -${Math.min(Math.trunc(history), 10000)}`
+          : '';
+      return execSync(
+        `${this.tmux()} capture-pane -p${opts?.styles ? ' -e' : ''}${historyFlags} -t ${shellescape(target)}`,
+        {
+          encoding: 'utf-8',
+          timeout: EXEC_TIMEOUT_MS,
+          maxBuffer: 8 * 1024 * 1024,
+        }
+      );
     } catch {
       // A dead/renamed pane is an ordinary outcome here, not an error worth logging
       // on a timer; the caller treats null as "no evidence either way".
