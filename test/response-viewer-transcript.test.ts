@@ -8,6 +8,62 @@ import { isExternalCliMode } from '../src/session.js';
 import type { SessionMode } from '../src/types.js';
 
 describe('response viewer transcript parser', () => {
+  it('segments AGY prompts, thoughts, tools and long responses without its composer', () => {
+    const rule = '─'.repeat(56);
+    const pane = `  Antigravity CLI 1.5.25
+> 请检查项目
+  并汇报结果。
+○ Thought for 2m (Checking files...)
+● Explored 2 files (a.ts, b.ts)
+▸ Thought for 10s, 200 tokens
+
+  已完成检查。
+
+  核心交付摘要
+
+  • 通过全部测试
+${rule}
+> unsent draft
+${rule}
+? for shortcuts             auto · Gemini 4 Neon · xhigh`;
+    const blocks = parseExternalCliTranscript(pane, 'antigravity');
+    expect(blocks.find((b) => b.kind === 'prompt')?.text).toContain('请检查项目');
+    expect(blocks.some((b) => b.kind === 'tool' && b.text.includes('Explored'))).toBe(true);
+    expect(getLastTranscriptResponse(blocks)).toContain('通过全部测试');
+    expect(getLastTranscriptResponse(blocks)).not.toContain('shortcuts');
+    expect(blocks.some((b) => b.text.includes('unsent draft'))).toBe(false);
+  });
+
+  it('does not return the AGY startup screen or a typed but unsent prompt', () => {
+    const rule = '─'.repeat(40);
+    const blocks = parseExternalCliTranscript(
+      `Antigravity CLI 1.5.25\n${rule}\n> draft\n${rule}\n? for shortcuts`,
+      'antigravity'
+    );
+    expect(blocks).toEqual([]);
+  });
+
+  it('keeps a visible answer when the prompt has scrolled off screen', () => {
+    const rule = '─'.repeat(40);
+    expect(
+      getLastTranscriptResponse(
+        parseExternalCliTranscript(`  The answer.\n${rule}\n>\n${rule}\n? for shortcuts`, 'antigravity')
+      )
+    ).toBe('The answer.');
+  });
+
+  it('keeps wrapped tool output out of the response and separates an answer from a prompt', () => {
+    const rule = '─'.repeat(40);
+    const blocks = parseExternalCliTranscript(
+      `> First question\n\n  First answer.\n> Second question\n● Ran command\n  continued tool detail\n\n  Second answer.\n${rule}\n>\n${rule}\n? for shortcuts`,
+      'antigravity'
+    );
+    expect(blocks.filter((block) => block.kind === 'response').map((block) => block.text)).toEqual([
+      'First answer.',
+      'Second answer.',
+    ]);
+    expect(blocks.find((block) => block.kind === 'tool')?.text).toContain('continued tool detail');
+  });
   it('extracts structured COD transcript blocks and keeps labeled status/tool entries', () => {
     const transcript = `
 ╭──────────────────────────────────────────────────────╮
