@@ -160,6 +160,46 @@ describe('header plan usage chip', () => {
     expect(claudeRow).not.toContain('>mo<');
   });
 
+  it('shows one Antigravity row per model group, with the group in the tooltip', () => {
+    const { CodemanApp, chip } = loadCodemanAppClass();
+    const app = Object.create((CodemanApp as { prototype: object }).prototype) as UsageApp;
+
+    app.updatePlanUsageChip({
+      fiveHour: { usedPercentage: 10, resetAt: 1000 },
+      sevenDay: { usedPercentage: 20, resetAt: 2000 },
+      antigravity: {
+        gemini: {
+          fiveHour: { usedPercentage: 36.4, resetAt: 3000 },
+          sevenDay: { usedPercentage: 87.7, resetAt: 4000 },
+        },
+        thirdParty: { fiveHour: { usedPercentage: 0, resetAt: 0 }, sevenDay: { usedPercentage: 55.2, resetAt: 5000 } },
+      },
+    });
+
+    expect(chip.innerHTML).toContain('data-short="AG" class="pu-provider">AG Gemini</span>');
+    expect(chip.innerHTML).toContain('data-short="AC" class="pu-provider">AG Claude/GPT</span>');
+    expect(chip.innerHTML.indexOf('Claude</span>')).toBeLessThan(chip.innerHTML.indexOf('AG Gemini'));
+    expect(chip.innerHTML.indexOf('AG Gemini')).toBeLessThan(chip.innerHTML.indexOf('AG Claude/GPT'));
+    expect(chip.innerHTML).toContain('36%');
+    expect(chip.innerHTML).toContain('88%');
+    expect(chip.innerHTML).toContain('55%');
+    expect(chip.title).toContain('Antigravity (Gemini models) plan usage');
+    expect(chip.title).toContain('Antigravity (Claude and GPT models) plan usage');
+  });
+
+  it('labels a lone Antigravity group only when another row stands beside it', () => {
+    const { CodemanApp, chip } = loadCodemanAppClass();
+    const app = Object.create((CodemanApp as { prototype: object }).prototype) as UsageApp;
+
+    app.updatePlanUsageChip({ antigravity: { gemini: { sevenDay: { usedPercentage: 42, resetAt: 3000 } } } });
+    expect(chip.innerHTML).toContain('42%');
+    expect(chip.innerHTML).not.toContain('pu-provider');
+    expect(chip.innerHTML).not.toContain('pu-win-idle');
+
+    app.updatePlanUsageChip({ antigravity: null });
+    expect(chip.innerHTML).toBe('—');
+  });
+
   it('shows a lone Copilot row without a provider label or a Claude placeholder', () => {
     const { CodemanApp, chip } = loadCodemanAppClass();
     const app = Object.create((CodemanApp as { prototype: object }).prototype) as UsageApp;
