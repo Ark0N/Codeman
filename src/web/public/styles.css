@@ -13558,6 +13558,17 @@ html:is([data-skin="paper-gray"], [data-skin="solarized-light"], [data-skin="cat
   text-transform: uppercase;
   letter-spacing: 0.04em;
 }
+/* Classic stacks provider rows vertically so a fixed label column aligns the 5h
+   values; widen it when an Antigravity row is present so the longer labels do
+   not overflow onto 5h (compact/tiles override to width: auto below). */
+.header-plan-usage:has([data-short='AG']) .pu-provider {
+  width: 64px;
+  flex: 0 0 64px;
+}
+.header-plan-usage:has([data-short='AC']) .pu-provider {
+  width: 88px;
+  flex: 0 0 88px;
+}
 .header-plan-usage .pu-windows {
   display: inline-flex;
   align-items: baseline;

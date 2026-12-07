@@ -27,7 +27,7 @@ export const ANTIGRAVITY_QUOTA_RPC_PATH = '/exa.language_server_pb.LanguageServe
 const REQUEST_TIMEOUT_MS = 5_000;
 /** Hubs leave their file behind when they exit, so a long-lived install collects dozens; bound the scan. */
 const MAX_APP_DATA_DIRS = 16;
-const MAX_HUB_FILES_PER_DIR = 64;
+const MAX_HUB_FILES_PER_DIR = 1024;
 const MAX_HUB_FILE_BYTES = 4096;
 /** Newest first; a dead or refusing hub falls through to the next, up to this many. */
 const MAX_HUBS_TRIED = 3;
@@ -40,13 +40,13 @@ export interface AntigravityHub {
   csrfToken: string;
 }
 
-/** Signal 0 checks for a process without touching it; EPERM means it exists under another user. */
+/** Signal 0 checks for a process owned by this user; EPERM means another account reused the pid. */
 function defaultIsAlive(pid: number): boolean {
   try {
     process.kill(pid, 0);
     return true;
-  } catch (err) {
-    return (err as NodeJS.ErrnoException).code === 'EPERM';
+  } catch {
+    return false;
   }
 }
 
@@ -82,13 +82,13 @@ export async function findAntigravityHubs(opts: FindAntigravityHubsOptions = {})
   try {
     appDataDirs = (await readdir(root, { withFileTypes: true }))
       .filter((entry) => entry.isDirectory())
-      .map((entry) => entry.name)
-      .slice(0, MAX_APP_DATA_DIRS);
+      .map((entry) => entry.name);
   } catch {
     return [];
   }
 
-  const found: Array<AntigravityHub & { mtimeMs: number }> = [];
+  const candidates: Array<{ file: string; mtimeMs: number }> = [];
+  let scannedDaemonDirs = 0;
   for (const appDataDir of appDataDirs) {
     const daemonDir = join(root, appDataDir, 'daemon');
     let names: string[];
@@ -97,21 +97,34 @@ export async function findAntigravityHubs(opts: FindAntigravityHubsOptions = {})
     } catch {
       continue;
     }
+    scannedDaemonDirs++;
     for (const name of names) {
       const file = join(daemonDir, name);
       try {
         const info = await stat(file);
         if (!info.isFile() || info.size > MAX_HUB_FILE_BYTES) continue;
-        const hub = parseHubFile(await readFile(file, 'utf8'));
-        if (hub && isAlive(hub.pid)) found.push({ ...hub, mtimeMs: info.mtimeMs });
+        candidates.push({ file, mtimeMs: info.mtimeMs });
       } catch {
-        /* vanished between readdir and read, or unreadable: skip it */
+        /* vanished between readdir and stat, or unreadable: skip it */
       }
     }
+    if (scannedDaemonDirs >= MAX_APP_DATA_DIRS) break;
   }
-  return found
-    .sort((a, b) => b.mtimeMs - a.mtimeMs)
-    .map(({ pid, httpPort, csrfToken }) => ({ pid, httpPort, csrfToken }));
+
+  candidates.sort((a, b) => b.mtimeMs - a.mtimeMs);
+  const found: AntigravityHub[] = [];
+  for (const { file } of candidates) {
+    try {
+      const hub = parseHubFile(await readFile(file, 'utf8'));
+      if (hub && isAlive(hub.pid)) {
+        found.push(hub);
+        if (found.length >= MAX_HUBS_TRIED) break;
+      }
+    } catch {
+      /* vanished between stat and read, or unreadable: skip it */
+    }
+  }
+  return found;
 }
 
 export interface ReadAntigravityPlanUsageOptions {

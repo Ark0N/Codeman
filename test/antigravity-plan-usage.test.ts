@@ -176,6 +176,34 @@ describe('findAntigravityHubs', () => {
     ]);
   });
 
+  it('finds a newer live hub even after more than 64 stale hub files have piled up', async () => {
+    root = mkdtempSync(join(tmpdir(), 'codeman-agy-hubs-'));
+    for (let i = 0; i < 120; i++) {
+      writeHub('antigravity', 2000 + i, { pid: 10_000 + i, httpPort: 5000 + i, csrfToken: `stale-${i}` }, 1_000 + i);
+    }
+    writeHub('antigravity', 9999, { pid: 42, httpPort: 6000, csrfToken: 'tok-live' }, 5_000);
+
+    const hubs = await findAntigravityHubs({ geminiDir: root, isAlive: (pid) => pid === 42 });
+    expect(hubs).toEqual([{ pid: 42, httpPort: 6000, csrfToken: 'tok-live' }]);
+  });
+
+  it('ignores non-daemon sibling directories when bounding app data dirs and stops after three live hubs', async () => {
+    root = mkdtempSync(join(tmpdir(), 'codeman-agy-hubs-'));
+    for (let i = 0; i < 25; i++) {
+      mkdirSync(join(root, `gemini-other-${String(i).padStart(2, '0')}`), { recursive: true });
+    }
+    for (let i = 0; i < 5; i++) {
+      writeHub('zzz-antigravity', 3000 + i, { pid: 20 + i, httpPort: 6100 + i, csrfToken: `tok-${i}` }, 1_000 + i);
+    }
+
+    const hubs = await findAntigravityHubs({ geminiDir: root, isAlive: () => true });
+    expect(hubs).toEqual([
+      { pid: 24, httpPort: 6104, csrfToken: 'tok-4' },
+      { pid: 23, httpPort: 6103, csrfToken: 'tok-3' },
+      { pid: 22, httpPort: 6102, csrfToken: 'tok-2' },
+    ]);
+  });
+
   it('answers an empty list when there is no Antigravity data root', async () => {
     expect(
       await findAntigravityHubs({ geminiDir: join(tmpdir(), 'codeman-no-such-gemini-dir'), isAlive: () => true })
