@@ -90,6 +90,185 @@ describe('ClaudeResponseParser', () => {
   });
 });
 
+/** Rows with the `uuid` and `parentUuid` links Claude Code writes, for the branch tests. */
+const row = (line: string, uuid: string, parentUuid: string | null) =>
+  JSON.stringify({ ...JSON.parse(line), uuid, parentUuid });
+const turnDuration = (uuid: string, parentUuid: string) =>
+  JSON.stringify({ type: 'system', subtype: 'turn_duration', uuid, parentUuid });
+
+describe('ClaudeResponseParser on a rewound conversation', () => {
+  /**
+   * The shape of a real `/rewind` (Claude Code 2.1.337): the rewound prompt and everything after
+   * it stay in the file, and the next prompt follows the row the rewound prompt followed.
+   */
+  const REWOUND = [
+    row(user('first prompt'), 'u1', null),
+    row(assistant('first answer'), 'a1', 'u1'),
+    turnDuration('d1', 'a1'),
+    row(user('typed by mistake'), 'u2', 'd1'),
+    row(toolUse(), 't2', 'u2'),
+    row(toolResult(), 'r2', 't2'),
+    row(user('[Request interrupted by user]'), 'i2', 'r2'),
+    row(user('second prompt'), 'u3', 'd1'),
+    row(assistant('second answer', '2026-11-27T10:05:00Z'), 'a3', 'u3'),
+  ];
+
+  it('answers only the branch the newest prompt continues', () => {
+    const result = parseClaudeResponseTranscript(REWOUND.join('\n'));
+    expect(result.messages.map((m) => m.text)).toEqual([
+      'first prompt',
+      'first answer',
+      'second prompt',
+      'second answer',
+    ]);
+    expect(result.messages.map((m) => m.turn)).toEqual([1, 1, 2, 2]);
+    expect(result.text).toBe('second answer');
+  });
+
+  it('keeps the left branch until the next prompt arrives, and its earlier answers unchanged', () => {
+    const parser = new ClaudeResponseParser();
+    for (const line of REWOUND.slice(0, 7)) parser.feedLine(line);
+    const before = parser.result();
+    expect(before.messages.map((m) => m.text)).toContain('typed by mistake');
+    parser.feedLine(REWOUND[7]);
+    expect(parser.result().messages.map((m) => m.text)).toEqual(['first prompt', 'first answer', 'second prompt']);
+    expect(parser.result().text).toBe('first answer');
+    expect(before.messages.map((m) => m.text)).toContain('typed by mistake');
+  });
+
+  it('answers the same fed line by line, through a clone, or at once', () => {
+    // The reader parses an unfinished last line on a clone, then the same line again on the
+    // parser once its newline arrives. Split right where the prompt that rewinds arrives.
+    const whole = parseClaudeResponseTranscript(REWOUND.join('\n'));
+    const parser = new ClaudeResponseParser();
+    for (const line of REWOUND.slice(0, 7)) parser.feedLine(line);
+    const copy = parser.clone();
+    for (const line of REWOUND.slice(7)) copy.feedLine(line);
+    expect(copy.result()).toEqual(whole);
+    expect(parser.result().messages.map((m) => m.text)).toContain('typed by mistake');
+    for (const line of REWOUND.slice(7)) parser.feedLine(line);
+    expect(parser.result()).toEqual(whole);
+  });
+
+  it('keeps a prompt that Esc put back and the user sent again, once', () => {
+    const lines = [
+      row(user('first prompt'), 'u1', null),
+      row(assistant('first answer'), 'a1', 'u1'),
+      row(user('again'), 'u2', 'a1'),
+      row(user('again'), 'u3', 'a1'),
+      row(assistant('answer to again'), 'a3', 'u3'),
+    ];
+    expect(parseClaudeResponseTranscript(lines.join('\n')).messages.map((m) => m.text)).toEqual([
+      'first prompt',
+      'first answer',
+      'again',
+      'answer to again',
+    ]);
+  });
+
+  it('follows a rewind to the first prompt, whose rows name no parent', () => {
+    const lines = [
+      row(user('first'), 'u1', null),
+      row(assistant('first answer'), 'a1', 'u1'),
+      row(user('second'), 'u2', 'a1'),
+      row(assistant('second answer'), 'a2', 'u2'),
+      row(user('first, redone'), 'u3', null),
+      row(assistant('redone answer'), 'a3', 'u3'),
+    ];
+    const result = parseClaudeResponseTranscript(lines.join('\n'));
+    expect(result.messages.map((m) => m.text)).toEqual(['first, redone', 'redone answer']);
+    expect(result.messages.map((m) => m.turn)).toEqual([1, 1]);
+  });
+
+  it('keeps only the edited first prompt when Esc put the first one back', () => {
+    const lines = [
+      row(user('fix teh bug'), 'u1', null),
+      row(user('fix the bug in foo.ts'), 'u2', null),
+      row(assistant('done'), 'a2', 'u2'),
+    ];
+    expect(parseClaudeResponseTranscript(lines.join('\n')).messages.map((m) => m.text)).toEqual([
+      'fix the bug in foo.ts',
+      'done',
+    ]);
+  });
+
+  it('follows a rewind whose new prompt is an image alone', () => {
+    const image = JSON.stringify({
+      type: 'user',
+      message: { content: [{ type: 'image', source: { type: 'base64', media_type: 'image/png', data: '' } }] },
+    });
+    const lines = [
+      row(user('first prompt'), 'u1', null),
+      row(assistant('first answer'), 'a1', 'u1'),
+      row(user('left behind'), 'u2', 'a1'),
+      row(assistant('left answer'), 'a2', 'u2'),
+      row(image, 'u3', 'a1'),
+      row(assistant('about the image'), 'a3', 'u3'),
+    ];
+    expect(parseClaudeResponseTranscript(lines.join('\n')).messages.map((m) => m.text)).toEqual([
+      'first prompt',
+      'first answer',
+      'about the image',
+    ]);
+  });
+
+  it('still notices a rewind after a prompt row was replayed', () => {
+    const lines = [
+      row(user('first prompt'), 'u1', null),
+      row(queued('queued while working'), 'q1', 'u1'),
+      row(assistant('first answer'), 'a1', 'q1'),
+      row(user('first prompt'), 'u1', null),
+      row(user('instead of the queued one'), 'u2', 'u1'),
+    ];
+    expect(parseClaudeResponseTranscript(lines.join('\n')).messages.map((m) => m.text)).toEqual([
+      'first prompt',
+      'instead of the queued one',
+    ]);
+  });
+
+  it('never drops anything for a prompt that follows the row just before it', () => {
+    const lines = [
+      row(user('first prompt'), 'u1', null),
+      row(assistant('first answer'), 'a1', 'u1'),
+      row(user('second prompt'), 'u2', 'a1'),
+      row(assistant('second answer'), 'a2', 'u2'),
+      row(user('third prompt'), 'u3', 'a2'),
+    ];
+    expect(parseClaudeResponseTranscript(lines.join('\n')).messages).toHaveLength(5);
+  });
+
+  it('never drops anything for a prompt row replayed with its own uuid', () => {
+    const lines = [
+      row(user('first prompt'), 'u1', 'root'),
+      row(assistant('first answer'), 'a1', 'u1'),
+      row(user('second prompt'), 'u2', 'a1'),
+      row(assistant('second answer'), 'a2', 'u2'),
+      row(user('first prompt'), 'u1', 'root'),
+    ];
+    expect(parseClaudeResponseTranscript(lines.join('\n')).messages.map((m) => m.text)).toEqual([
+      'first prompt',
+      'first answer',
+      'second prompt',
+      'second answer',
+      'first prompt',
+    ]);
+  });
+
+  it('follows a rewind to a prompt that was queued while Claude worked', () => {
+    const lines = [
+      row(user('first prompt'), 'u1', null),
+      row(toolUse(), 't1', 'u1'),
+      row(queued('queued while working'), 'q1', 't1'),
+      row(assistant('first answer'), 'a1', 'q1'),
+      row(user('instead of the queued one'), 'u2', 't1'),
+    ];
+    expect(parseClaudeResponseTranscript(lines.join('\n')).messages.map((m) => m.text)).toEqual([
+      'first prompt',
+      'instead of the queued one',
+    ]);
+  });
+});
+
 describe('ClaudeTranscriptReader', () => {
   let dir: string;
   let file: string;
