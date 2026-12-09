@@ -181,3 +181,35 @@ describe('resumeHistorySession: row retirement is gated on actual continuation',
     expect(deleteCalls(fetchMock)).toEqual([]);
   });
 });
+
+describe('resuming a detached Docker row', () => {
+  it('reattaches by the Codeman ID and selects the original tab', async () => {
+    const app = { ...makeApp(), _ensureCreatedSessionVisible: vi.fn(async () => {}), showToast: vi.fn() };
+    const session = { id: 'original-codeman-id', mode: 'codex' };
+    const fetchMock = vi.fn(async () => ({ json: async () => ({ success: true, data: { session } }) }));
+    currentFetch = fetchMock;
+
+    await app.resumeHistorySession('codex-thread-id', '/repo', 'w1-repo', 'codex', 'codex-thread-id', session.id);
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock).toHaveBeenCalledWith(
+      '/api/sessions/original-codeman-id/reattach',
+      expect.objectContaining({ method: 'POST' })
+    );
+    expect(app._ensureCreatedSessionVisible).toHaveBeenCalledWith(session.id, session);
+    expect(app.selectSession).toHaveBeenCalledWith(session.id);
+  });
+
+  it('shows a reattach failure without sending a host create request', async () => {
+    const app = { ...makeApp(), showToast: vi.fn() };
+    const error = 'The original tmux pane has exited.';
+    const fetchMock = vi.fn(async () => ({ json: async () => ({ success: false, error }) }));
+    currentFetch = fetchMock;
+
+    await app.resumeHistorySession('original-codeman-id', '/repo', 'w1-repo', 'codex');
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(app.showToast).toHaveBeenCalledWith(error, 'error');
+    expect(app.selectSession).not.toHaveBeenCalled();
+  });
+});

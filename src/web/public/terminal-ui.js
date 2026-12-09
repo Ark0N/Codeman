@@ -3299,7 +3299,9 @@ Object.assign(CodemanApp.prototype, {
           if (isLive && this.sessions.has(s.sessionId)) {
             this.selectSession(s.sessionId);
           } else {
-            this.resumeHistorySession(s.claudeSessionId || s.sessionId, s.workingDir || '', s.name, s.mode, s.resumeId);
+            this.resumeHistorySession(
+              s.claudeSessionId || s.sessionId, s.workingDir || '', s.name, s.mode, s.resumeId, s.sessionId
+            );
           }
         })
     );
@@ -3542,7 +3544,9 @@ Object.assign(CodemanApp.prototype, {
         } else {
           // Resume by the Claude conversation UUID when present (resumed sessions
           // carry theirs separately from their Codeman id).
-          this.resumeHistorySession(s.claudeSessionId || s.sessionId, s.workingDir || '', s.name, s.mode, s.resumeId);
+          this.resumeHistorySession(
+            s.claudeSessionId || s.sessionId, s.workingDir || '', s.name, s.mode, s.resumeId, s.sessionId
+          );
         }
         this.closeSessionManager?.();
         closeMenu();
@@ -4010,11 +4014,31 @@ Object.assign(CodemanApp.prototype, {
     return `w${startNumber}-${dirName}`;
   },
 
-  async resumeHistorySession(sessionId, workingDir, existingName, mode, resumeId) {
+  async resumeHistorySession(sessionId, workingDir, existingName, mode, resumeId, originalSessionId = sessionId) {
     // Close the run mode menu if open
     document.getElementById('runModeMenu')?.classList.remove('active');
     // Close folder history modal if open
     this._closeFolderHistoryModal();
+    try {
+      const response = await fetch(`/api/sessions/${encodeURIComponent(originalSessionId)}/reattach`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ workingDir: workingDir || undefined }),
+      });
+      const result = await response.json();
+      if (!result.success) throw new Error(result.error || 'Could not reattach session');
+      const session = result.data?.session;
+      if (session) {
+        await this._ensureCreatedSessionVisible(session.id, session);
+        await this.selectSession(session.id);
+        this.terminal.focus();
+        return;
+      }
+    } catch (err) {
+      this.showToast(err.message, 'error');
+      return;
+    }
+
     try {
       this.terminal.clear();
       this.terminal.writeln(`\x1b[1;32m Resuming conversation ${sessionId.slice(0, 8)}...\x1b[0m`);
@@ -4037,8 +4061,8 @@ Object.assign(CodemanApp.prototype, {
       // it there gets silently ignored while the OMITTED `mode` field defaults
       // the create to plain claude — reproducing whatever conversation THAT
       // uuid happens to collide with instead of the row's own backend. Row mode
-      // wins here. Codeman has no cross-restart PTY-reattach outside server
-      // boot, so "resume" for a non-claude row means relaunching the CLI's own
+      // wins here. For rows that fall through to a local history launch,
+      // "resume" for a non-claude row means relaunching the CLI's own
       // continue-most-recent flag (opencode/pi/grok/omp --continue, deepseek
       // resumeSession) in the same directory — real conversation continuity,
       // just not the literal old process.
@@ -7913,7 +7937,9 @@ Object.assign(CodemanApp.prototype, {
     // A past session has to be replayed, not switched to. Do it BEFORE hiding the
     // welcome overlay: resumeHistorySession() owns that transition itself.
     if (jt.kind === 'resume-session') {
-      this.resumeHistorySession(jt.claudeSessionId || jt.sessionId, jt.workingDir || '', r.sessionName);
+      this.resumeHistorySession(
+        jt.claudeSessionId || jt.sessionId, jt.workingDir || '', r.sessionName, undefined, undefined, jt.sessionId
+      );
       return;
     }
     // Leaving the welcome overlay so the target surface is visible.

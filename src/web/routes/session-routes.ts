@@ -213,7 +213,7 @@ import {
   readDockerHosts,
   toSessionDocker,
 } from '../../docker-hosts.js';
-import { resolveCaseRepository, resolveManagedWorktree } from '../../git-worktrees.js';
+import { isPathWithin, resolveCaseRepository, resolveManagedWorktree } from '../../git-worktrees.js';
 import { LRUMap } from '../../utils/lru-map.js';
 import { describeUnknownPath, probePathKind, type PathProbeOptions } from '../../utils/index.js';
 import { claudeProjectsDir } from '../../utils/claude-transcript.js';
@@ -2146,6 +2146,59 @@ export function registerSessionRoutes(
     });
 
     ctx.broadcast(SseEvent.SessionRunning, { id, prompt });
+    return {};
+  });
+
+  // ========== Reattach Docker Session from History ==========
+
+  app.post('/api/sessions/:id/reattach', async (req) => {
+    const { id } = req.params as { id: string };
+    const { workingDir } = parseBody(CreateSessionSchema.pick({ workingDir: true }), req.body ?? {});
+    const user = getAuthUser(req);
+    const live = ctx.sessions.has(id) ? findSessionOrFail(ctx, id, req) : undefined;
+    const saved = ctx.store.getSession(id) ? findPersistedSessionOrFail(ctx.store, id, req) : null;
+    const muxSession = ctx.mux.getSession(id);
+    if (muxSession && !canAccessOwned(user, muxSession.owner ?? saved?.owner)) {
+      return createErrorResponse(ApiErrorCode.NOT_FOUND, `Session ${id} not found`);
+    }
+
+    if (live?.docker || saved?.docker || muxSession?.docker) {
+      if (live) return { session: ctx.getSessionStateWithRespawn(live) };
+      if (!muxSession) {
+        return createErrorResponse(
+          ApiErrorCode.OPERATION_FAILED,
+          'The original Docker tmux session is no longer available.'
+        );
+      }
+      const capMsg = sessionCapacityMessage(ctx.sessions, muxSession.owner ?? saved?.owner);
+      if (capMsg) return createErrorResponse(ApiErrorCode.OPERATION_FAILED, capMsg);
+      try {
+        const session = await ctx.reattachDockerSession(muxSession, saved);
+        return { session: ctx.getSessionStateWithRespawn(session) };
+      } catch (err) {
+        return createErrorResponse(ApiErrorCode.OPERATION_FAILED, getErrorMessage(err));
+      }
+    }
+
+    if (!live && !saved && !muxSession && workingDir) {
+      // A scanner can return a transcript without Codeman's original session ID.
+      // A shared workspace path alone cannot identify the original container.
+      const path = resolvePath(workingDir);
+      const dockerCases = await readDockerCases(CODEMAN_CONFIG_DIR);
+      if (
+        dockerCases.some(
+          (c) =>
+            canAccessOwned(user, c.owner) &&
+            (isPathWithin(path, c.hostWorkspacePath) ||
+              (c.containerWorkdir !== undefined && resolvePath(c.containerWorkdir) === path))
+        )
+      ) {
+        return createErrorResponse(
+          ApiErrorCode.OPERATION_FAILED,
+          'This conversation matches a Docker case, but its original tmux session could not be identified.'
+        );
+      }
+    }
     return {};
   });
 
