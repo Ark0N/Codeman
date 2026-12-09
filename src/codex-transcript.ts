@@ -104,11 +104,30 @@ export interface CodexHistorySession {
 interface RolloutIdentity {
   threadId?: string;
   cwd?: string;
-  /** `'subagent'` marks a thread codex spawned for itself. */
+  /**
+   * `session_meta.thread_source`, except that a `{ subagent: ... }` source reads
+   * as `'subagent'`: guardian reviews stamp that object AND
+   * `thread_source: 'guardian_review'`.
+   */
   threadSource?: string;
+  /** `session_meta.source` when it is a plain string: `'cli'`, `'vscode'`, `'exec'`. */
+  sessionSource?: string;
   /** `codeman_<sessionId>` for a pane Codeman spawned; codex's own default otherwise. */
   originator?: string;
   firstPrompt?: string;
+}
+
+/**
+ * A rollout nobody resumes: a thread codex spawned for itself (`thread_spawn`
+ * workers, guardian reviews), or a non-interactive `codex exec` run. Exec runs
+ * stamp `thread_source: 'user'` like a conversation, so they are told apart by
+ * `source` / `originator`. A blocklist on purpose: `cli`, `vscode` and any host
+ * codex adds later stay visible.
+ */
+function isInternalRollout(identity: RolloutIdentity): boolean {
+  return (
+    identity.threadSource === 'subagent' || identity.sessionSource === 'exec' || identity.originator === 'codex_exec'
+  );
 }
 
 /**
@@ -123,10 +142,21 @@ interface RolloutIdentity {
  * search-index refresh can land in that window — so the row reads as having no
  * prompt until a restart. `shouldCacheIdentity()` is the guard.
  *
- * Bounded, unlike a plain Map: this process runs for days and every sub-agent
+ * Bounded, unlike a plain Map: this process runs for days and every new
  * rollout adds an entry. Same reason and same size as `codexRolloutMetaCache`.
+ * Rollouts that are never shown go to `internalRollouts` instead.
  */
 const identityCache = new LRUMap<string, RolloutIdentity>({ maxSize: 4096 });
+
+/**
+ * Paths of rollouts `isInternalRollout()` leaves out, cached apart from
+ * `identityCache` and on first sight: one is never shown, so a prompt written
+ * later cannot change anything. Kept apart because a real store holds thousands
+ * of `codex exec` runs; in `identityCache` they would evict the identities of the
+ * rows that ARE shown and, past its bound, have every head re-read on every
+ * scan. An entry is only a path, so this bound can be far larger.
+ */
+const internalRollouts = new LRUMap<string, true>({ maxSize: 65536 });
 
 /**
  * Is this identity settled enough to keep?
@@ -209,6 +239,7 @@ function parseIdentity(head: string): RolloutIdentity {
         session_id?: string;
         cwd?: string;
         thread_source?: string;
+        source?: unknown;
         originator?: string;
         type?: string;
         role?: string;
@@ -226,7 +257,11 @@ function parseIdentity(head: string): RolloutIdentity {
     if (entry.type === 'session_meta' && p) {
       out.threadId ??= p.id || p.session_id;
       out.cwd ??= p.cwd;
-      out.threadSource ??= p.thread_source;
+      const source = p.source;
+      const subagent =
+        typeof source === 'object' && source !== null && Boolean((source as { subagent?: unknown }).subagent);
+      out.threadSource ??= subagent ? 'subagent' : p.thread_source;
+      if (typeof source === 'string') out.sessionSource ??= source;
       out.originator ??= p.originator;
     } else if (entry.type === 'turn_context' && p) {
       out.cwd ??= p.cwd;
@@ -289,9 +324,12 @@ async function listRollouts(root: string): Promise<Array<{ path: string; mtimeMs
 /**
  * Codex conversations on this host, newest first, for the unified session list.
  *
- * Sub-agent threads are left out: codex spawns them for itself, they are not
- * something a person picks back up, and on a real store they outnumber the
- * threads that are.
+ * Sub-agent threads (guardian reviews included) and `codex exec` runs are left
+ * out: they are not something a person picks back up, and on a real store they
+ * outnumber the threads that are, enough to fill `MAX_ROLLOUTS` on their own.
+ * Guardian reviews also carry the originator of the pane that asked for them,
+ * so leaving them in would let `codexThreadBySessionId()` fold the pane onto
+ * the review.
  */
 export async function scanCodexSessionsHistory(): Promise<CodexHistorySession[]> {
   const files = await listRollouts(codexSessionsRoot());
@@ -300,12 +338,17 @@ export async function scanCodexSessionsHistory(): Promise<CodexHistorySession[]>
   for (const file of files) {
     if (out.length >= MAX_ROLLOUTS) break;
 
+    if (internalRollouts.get(file.path)) continue;
     let identity = identityCache.get(file.path);
     if (!identity) {
       identity = parseIdentity(await readHead(file.path, HEAD_BYTES));
+      if (identity.threadId && isInternalRollout(identity)) {
+        internalRollouts.set(file.path, true);
+        continue;
+      }
       if (shouldCacheIdentity(identity, file.size)) identityCache.set(file.path, identity);
     }
-    if (!identity.threadId || identity.threadSource === 'subagent') continue;
+    if (!identity.threadId) continue;
     // A row with no directory has nowhere to resume INTO, and emitting an empty
     // one makes a click post `workingDir: ''`. omp drops such a row; so does this.
     if (!identity.cwd) continue;
@@ -353,4 +396,5 @@ export function codexThreadBySessionId(rows: CodexHistorySession[]): Map<string,
 /** Test seam: drop the per-path identity cache. */
 export function __clearCodexIdentityCache(): void {
   identityCache.clear();
+  internalRollouts.clear();
 }
