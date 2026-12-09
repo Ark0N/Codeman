@@ -494,7 +494,7 @@ export function resolveDeepSeekHome(session: { deepSeekHomeOverride?: string }):
 const PAIRING_WINDOW_MS = 60_000;
 
 /** Transcript file names dsh has used, newest convention first. */
-const TRANSCRIPT_FILES = ['session.jsonl.zstd', 'session.jsonl'];
+const TRANSCRIPT_FILES = ['session.v4.jsonl.zstd', 'session.v4.jsonl', 'session.jsonl.zstd', 'session.jsonl'];
 
 /**
  * Locate the transcript for a session.

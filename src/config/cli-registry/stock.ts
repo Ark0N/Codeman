@@ -1138,7 +1138,7 @@ const ANTIGRAVITY: CliEntry = {
     // Every `agy` capture draws the spinner at column 0.
     workDetect: {
       promptGlyph: '? for sh',
-      workingLine: String.raw`(?:^|\n)[⠀-⣿]  [A-Z][A-Za-z ]{2,30}(?:\.\.\.|…)`,
+      workingLine: String.raw`(?:^|\n)[⠀-⣿]  (?:\d+/\d+ steps · )?[A-Z][A-Za-z ]{2,30}(?:\.\.\.|…)`,
     },
     // Like codex: an ABSENT config already defaults safe (no bypass flag), so only a
     // SENT config needs the flag forced off — nothing is materialized.
