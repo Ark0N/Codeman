@@ -37,6 +37,12 @@ describe('the chat view in zh-CN', () => {
     expect(text).not.toContain('发消息');
   });
 
+  it('says the agent exited, with its label passed through', () => {
+    expect(api.t('Claude has exited. The terminal shows how it ended.')).toBe(
+      'Claude 已退出。终端中显示了它是如何结束的。'
+    );
+  });
+
   it('takes the refused-send toast by its own pattern and keeps the reason', () => {
     expect(api.t('Message not sent: Input too long')).toBe('消息未发送：Input too long');
   });
@@ -54,8 +60,10 @@ describe('the chat view in zh-CN', () => {
   });
 
   it('takes the connection-failure toast by its static entry', () => {
-    const text = api.t('Message not sent. Check the connection and try again.');
-    expect(text).toBe('消息未发送。请检查连接后重试。');
+    const text = api.t(
+      'Message may not have been sent. Check the connection and the conversation before sending it again.'
+    );
+    expect(text).toBe('消息可能未发送。请先检查连接和对话，再重新发送。');
     expect(text).not.toContain('发消息');
   });
 

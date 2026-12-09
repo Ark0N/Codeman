@@ -980,6 +980,53 @@ describe('chat view module', () => {
     expect(app._api).toHaveBeenCalledWith('/api/sessions/s1/input', expect.anything());
   });
 
+  it('sends nothing while the agent has exited, and keeps the text', async () => {
+    const { win, app } = loadModule();
+    app.setChatViewMode('s1', 'chat');
+    app.onChatViewActiveSession('s1');
+    const input = app._chatView.input;
+    input.value = 'are you there?';
+    input.dispatchEvent(new win.Event('input'));
+    expect(app._chatView.sendBtn.disabled).toBe(false);
+
+    // The pane stays after the agent exits, and session:updated re-syncs the view.
+    (app.sessions.get('s1') as Record<string, unknown>).paneExit = { status: 1 };
+    app._chatViewSync();
+    expect(app._chatView.sendBtn.disabled).toBe(true);
+
+    await app._chatViewSend();
+    input.dispatchEvent(new win.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+    await settle();
+    expect(app._api).not.toHaveBeenCalled();
+    expect(input.value).toBe('are you there?');
+    expect(app._chatView.thread.querySelector('.chat-view-msg-pending')).toBeNull();
+    expect(app.showToast).toHaveBeenCalledWith('Claude has exited. The terminal shows how it ended.', 'warning');
+
+    // A fresh agent in the pane clears the record: Send works again.
+    delete (app.sessions.get('s1') as Record<string, unknown>).paneExit;
+    app._chatViewSync();
+    expect(app._chatView.sendBtn.disabled).toBe(false);
+    await app._chatViewSend();
+    expect(app._api).toHaveBeenCalledWith('/api/sessions/s1/input', expect.anything());
+  });
+
+  it('measures the message box again when Chat shows again for the same session', () => {
+    const { app } = loadModule();
+    app.setChatViewMode('s1', 'chat');
+    app.onChatViewActiveSession('s1');
+    const view = app._chatView;
+    // A hidden box measures 0, as in a browser.
+    Object.defineProperty(view.input, 'scrollHeight', { configurable: true, get: () => (view.root.hidden ? 0 : 96) });
+    app.setChatViewMode('s1', 'terminal');
+    // A failed send restores a multi-line message while Terminal shows.
+    view.input.value = 'line one\nline two\nline three';
+    app._chatViewAutosize();
+    expect(view.input.style.height).toBe('0px');
+
+    app.setChatViewMode('s1', 'chat');
+    expect(view.input.style.height).toBe('96px');
+  });
+
   it('keeps the text and says why when the server refuses the message', async () => {
     const { app } = loadModule();
     app.setChatViewMode('s1', 'chat');
@@ -1008,7 +1055,10 @@ describe('chat view module', () => {
       expect(app._api).toHaveBeenCalledTimes(3);
       expect(app._chatView.thread.querySelector('.chat-view-msg-pending')).toBeNull();
       expect(app._chatView.input.value).toBe('hello');
-      expect(app.showToast).toHaveBeenCalledWith('Message not sent. Check the connection and try again.', 'error');
+      expect(app.showToast).toHaveBeenCalledWith(
+        'Message may not have been sent. Check the connection and the conversation before sending it again.',
+        'error'
+      );
     } finally {
       vi.useRealTimers();
     }
@@ -1080,7 +1130,10 @@ describe('chat view module', () => {
       const drafts = (app as unknown as { _chatViewDrafts: () => Map<string, string> })._chatViewDrafts();
       expect(drafts.has('s1')).toBe(false);
       expect(app._chatView.input.value).toBe('');
-      expect(app.showToast).toHaveBeenCalledWith('Message not sent. Check the connection and try again.', 'error');
+      expect(app.showToast).toHaveBeenCalledWith(
+        'Message may not have been sent. Check the connection and the conversation before sending it again.',
+        'error'
+      );
     } finally {
       vi.useRealTimers();
     }
@@ -1105,7 +1158,10 @@ describe('chat view module', () => {
       expect(app._api).toHaveBeenCalledTimes(3);
       expect((app._chatView as unknown as { sending: Set<string> }).sending.size).toBe(0);
       expect(app._chatView.input.value).toBe('hello');
-      expect(app.showToast).toHaveBeenCalledWith('Message not sent. Check the connection and try again.', 'error');
+      expect(app.showToast).toHaveBeenCalledWith(
+        'Message may not have been sent. Check the connection and the conversation before sending it again.',
+        'error'
+      );
     } finally {
       vi.useRealTimers();
     }

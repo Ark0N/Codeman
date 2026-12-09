@@ -676,8 +676,10 @@ Object.assign(CodemanApp.prototype, {
       view.thread.replaceChildren(...this._chatViewPendingEls(id));
       view.empty.hidden = true;
       view.input.value = this._chatViewDrafts().get(id) || '';
-      this._chatViewAutosize();
     }
+    // Measure the box whenever it starts showing: text restored while Terminal showed (a failed
+    // send, a finished upload) was measured hidden, where scrollHeight is 0.
+    if (previousId !== id || !wasShowing) this._chatViewAutosize();
     const agent = this._getResponseViewerAgentLabel?.() || 'Claude';
     view.input.placeholder = this._chatViewTouchPrimary()
       ? this._chatViewT('Message {agent}', { agent })
@@ -789,6 +791,17 @@ Object.assign(CodemanApp.prototype, {
     return !!hooks && (hooks.has('permission_prompt') || hooks.has('elicitation_dialog'));
   },
 
+  /**
+   * Whether the agent in `sessionId`'s pane has exited (the tab's `exited (N)` badge). The pane
+   * stays (remain-on-exit), so the input route still answers 200 and `send-keys` succeeds: a
+   * prompt sent then would be drawn as sent with nothing to read it. An absent `paneExit` is
+   * unknown, never exited.
+   */
+  _chatViewAgentExited(sessionId) {
+    const paneExit = this.sessions?.get(sessionId)?.paneExit;
+    return !!paneExit && typeof paneExit === 'object';
+  },
+
   _chatViewSyncDialog(sessionId) {
     const view = this._chatView;
     if (!view) return;
@@ -838,7 +851,11 @@ Object.assign(CodemanApp.prototype, {
     if (!view) return;
     view.stopBtn.hidden = !this._chatViewBusy(view.sessionId);
     const payload = window.CodemanChatView?.sendPayload(view.input.value);
-    view.sendBtn.disabled = view.sending.has(view.sessionId) || !payload || this._chatViewDialogPending(view.sessionId);
+    view.sendBtn.disabled =
+      view.sending.has(view.sessionId) ||
+      !payload ||
+      this._chatViewDialogPending(view.sessionId) ||
+      this._chatViewAgentExited(view.sessionId);
   },
 
   _chatViewAutosize() {
@@ -1106,6 +1123,12 @@ Object.assign(CodemanApp.prototype, {
       this.showToast?.(`${agent} is waiting for your answer in the terminal.`, 'warning');
       return;
     }
+    // An agent that exited would never read it. The box keeps the message.
+    if (this._chatViewAgentExited(sessionId)) {
+      const agent = this._getResponseViewerAgentLabel?.() || 'Claude';
+      this.showToast?.(`${agent} has exited. The terminal shows how it ended.`, 'warning');
+      return;
+    }
     const limit = window.CodemanInputLimit?.FRAME_MAX_CHARS;
     if (limit && payload.length > limit) {
       this.showToast?.(`Message too long to send (maximum ${limit.toLocaleString()} characters)`, 'error');
@@ -1187,7 +1210,11 @@ Object.assign(CodemanApp.prototype, {
         this._chatViewDrafts().set(sessionId, merge(this._chatViewDrafts().get(sessionId) || ''));
       }
       this.showToast?.(
-        refusal ? `Message not sent: ${refusal}` : 'Message not sent. Check the connection and try again.',
+        // An attempt that timed out may still have reached the server, so without a refusal it
+        // is not known whether the message went out.
+        refusal
+          ? `Message not sent: ${refusal}`
+          : 'Message may not have been sent. Check the connection and the conversation before sending it again.',
         'error'
       );
     }

@@ -240,7 +240,8 @@
     'Interrupt the current turn (sends Esc)': '中断当前轮次（发送 Esc）',
     'Chat view: queued note': '排队中',
     'No messages yet. Send a prompt to start.': '还没有消息。发送提示词开始。',
-    'Message not sent. Check the connection and try again.': '消息未发送。请检查连接后重试。',
+    'Message may not have been sent. Check the connection and the conversation before sending it again.':
+      '消息可能未发送。请先检查连接和对话，再重新发送。',
     'Open Claude sessions in Chat view': '以聊天视图打开 Claude 会话',
     "Show a session's conversation rendered as text, with a message box, instead of the terminal. Each session remembers its own choice, and Alt+Shift+C or the Chat / Terminal switch changes it. Not on phones.":
       '以渲染后的文本和消息框显示会话的对话，代替终端。每个会话记住自己的选择，可用 Alt+Shift+C 或聊天 / 终端开关切换。手机上不可用。',
@@ -1875,6 +1876,11 @@
       [
         /^(.+) is waiting for your answer in the terminal(\.?)$/,
         (_m, who, dot) => `${who} 正在终端中等待你的回答${dot ? '。' : ''}`,
+      ],
+      // The chat view's refused send for an agent that exited; the agent's label passes through.
+      [
+        /^(.+) has exited\. The terminal shows how it ended\.$/,
+        (_m, who) => `${who} 已退出。终端中显示了它是如何结束的。`,
       ],
       [/^The agent exited \(signal (\d+)\)$/, (_m, signal) => `智能体已退出（信号 ${signal}）`],
       // A session header's harness logo (tile grid, split pane): "<harness> · <model>",
