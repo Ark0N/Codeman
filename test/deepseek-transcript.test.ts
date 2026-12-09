@@ -324,6 +324,30 @@ describe.skipIf(!zstdSupported())('session-to-transcript pairing', () => {
     }
   });
 
+  it('reads the v4 transcript filename used by current dsh sessions', async () => {
+    const home = await mkdtemp(join(tmpdir(), 'dsh-v4-'));
+    try {
+      const dir = join(home, 'sessions', 'workspace', 'session-id');
+      await mkdir(dir, { recursive: true });
+      await writeFile(
+        join(dir, 'session.v4.jsonl.zstd'),
+        framed([
+          sessionHeader(workspace, sessionStart + 1_000),
+          assistantMessage('v4 answer'),
+          turnEnd(1, { kind: 'completed' }),
+        ])
+      );
+      const result = await readDeepSeekLastResponse({
+        workingDir: workspace,
+        createdAt: sessionStart,
+        deepSeekHomeOverride: home,
+      });
+      expect(result?.text).toBe('v4 answer');
+    } finally {
+      await rm(home, { recursive: true, force: true });
+    }
+  });
+
   it('reads a transcript created later in the session (a /new conversation)', async () => {
     const later = await mkdtemp(join(tmpdir(), 'dsh-home-'));
     try {
