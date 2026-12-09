@@ -147,9 +147,10 @@ reported. The host cannot open it, so that session refetches on `session:working
 ## How the user sends a prompt
 
 The message box is a multiline text area. On a desktop, Enter sends and
-Shift+Enter adds a line. On a touch device the Send button sends, and so does
-Ctrl+Enter or Cmd+Enter from a hardware keyboard. Plain Enter adds a line there, as
-in the phone's Compose dialog.
+Shift+Enter adds a line. On a tablet, or any device whose main pointer is touch,
+the Send button sends, and so does Ctrl+Enter or Cmd+Enter from a hardware keyboard.
+Plain Enter adds a line there, as in the phone's Compose dialog. A touchscreen
+laptop counts as a desktop, because its main pointer is the mouse or touchpad.
 
 A send posts the text and its Enter as one input to `POST /api/sessions/:id/input`
 with `useMux: true`. The server then pastes the text through tmux, presses Enter,
@@ -175,6 +176,14 @@ Claude Code stores a pasted prompt inside a `<pasted_content>` tag, and every
 multi-line prompt sent through tmux is a paste. The chat view unwraps that tag
 before rendering, or the markdown renderer would run the lines together.
 
+A sent prompt shows in the thread at once. While Claude works, it holds a new prompt
+in a queue and shows it as queued under its composer. It writes the prompt to the
+transcript only when it takes the prompt in. Until then the chat view draws the
+prompt dimmed, with a "Queued" note under it. A prompt counts as queued when the
+session is busy as it is sent, or when an earlier sent prompt is not in the transcript
+yet. Codeman's keep-alive turn counts as busy here, because Claude queues a prompt
+that arrives during it too.
+
 The box also gets these controls:
 
 - A stop button sends Esc, which interrupts the current turn.
@@ -182,7 +191,9 @@ The box also gets these controls:
   box all reuse the existing prompt upload route. The uploaded files' paths go into
   the chat message box, using the upload code's existing option to return paths
   instead of typing them into the pane. A paste that carries no file the attach rules
-  admit stays a plain text paste.
+  admit stays a plain text paste. The attach button takes the session when its picker
+  opens, so a pick never lands in another session, and a pick whose session has closed
+  is dropped.
 - A slash command is sent as text, and the conversation shows it as typed
   (`/dual-review`), not as the tags Claude Code records it with. A skill's body,
   which Claude Code adds as a hidden row, stays out. Claude Code records `/compact`

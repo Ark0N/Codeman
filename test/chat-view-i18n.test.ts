@@ -1,9 +1,12 @@
 /**
  * @fileoverview The chat view's strings in Chinese (zh-CN), run through the real translator.
  *
- * chat-view.js looks its strings up itself (`_chatViewT`), because i18n.js skips the
- * `data-i18n-skip` conversation. Pinned here:
- * - each string the chat view draws reads in Chinese, and the numbers in it survive;
+ * chat-view.js looks its strings up itself (`_chatViewT`), because i18n.js skips the textarea
+ * and the `data-i18n-skip` conversation. Pinned here:
+ * - each string the chat view draws or toasts reads in Chinese, and the numbers in it survive;
+ * - the "too long" and "not sent" toasts keep their numbers and reasons, and no catch-all
+ *   `Message (.+)` pattern turns other text into a "send a message to" line;
+ * - the message box placeholders are `{agent}` templates with their own entries;
  * - the setting that shows or hides the Chat / Terminal switch reads in Chinese.
  *
  * Port: N/A.
@@ -28,9 +31,51 @@ api.configure({ language: 'zh-CN' });
 afterAll(() => dom.window.close());
 
 describe('the chat view in zh-CN', () => {
-  it('translates the fold button, the empty thread and the dialog notice', () => {
-    expect(api.t('No messages yet.')).toBe('还没有消息。');
+  it('takes the too-long toast by its own pattern and keeps the limit', () => {
+    const text = api.t('Message too long to send (maximum 1,000 characters)');
+    expect(text).toBe('消息过长，无法发送（最多 1,000 个字符）');
+    expect(text).not.toContain('发消息');
+  });
+
+  it('takes the refused-send toast by its own pattern and keeps the reason', () => {
+    expect(api.t('Message not sent: Input too long')).toBe('消息未发送：Input too long');
+  });
+
+  it('translates the message box placeholders, with the agent filled in', () => {
+    expect(api.t('Message {agent}', { agent: 'Claude' })).toBe('给 Claude 发消息');
+    expect(api.t('Message {agent} (Enter to send, Shift+Enter for a new line)', { agent: 'Claude' })).toBe(
+      '给 Claude 发消息（Enter 发送，Shift+Enter 换行）'
+    );
+  });
+
+  it('leaves other text that starts with Message alone', () => {
+    expect(api.t('Message Claude')).toBe('Message Claude');
+    expect(api.t('Message queue drained')).toBe('Message queue drained');
+  });
+
+  it('takes the connection-failure toast by its static entry', () => {
+    const text = api.t('Message not sent. Check the connection and try again.');
+    expect(text).toBe('消息未发送。请检查连接后重试。');
+    expect(text).not.toContain('发消息');
+  });
+
+  it('translates the message box label and the composer buttons', () => {
+    expect(api.t('Message')).toBe('消息');
+    expect(api.t('Attach files')).toBe('附加文件');
+    expect(api.t('Interrupt the current turn (sends Esc)')).toBe('中断当前轮次（发送 Esc）');
+  });
+
+  it("translates the queued note under a prompt that waits in Claude's queue", () => {
+    expect(api.t('Chat view: queued note')).toBe('排队中');
+    // A bare key would also catch the connection tile's value word, which the lookup's case
+    // folding reaches (test/header-stats-style.test.ts).
+    expect(api.t('queued')).toBe('queued');
+  });
+
+  it('translates the fold button, the empty notice, the status line and the dialog notice', () => {
     expect(api.t('Show all (3 lines)')).toBe('显示全部（3 行）');
+    expect(api.t('No messages yet. Send a prompt to start.')).toBe('还没有消息。发送提示词开始。');
+    expect(api.t('Working')).toBe('工作中');
     expect(api.t('Claude is waiting for your answer in the terminal.')).toBe('Claude 正在终端中等待你的回答。');
     // The notification drawer shows the same sentence without the period.
     expect(api.t('Codex is waiting for your answer in the terminal')).toBe('Codex 正在终端中等待你的回答');
