@@ -33,8 +33,10 @@ No. There is no telemetry, no analytics, and no phone-home. Beyond the traffic b
 your browser and your server, the server makes a few requests of its own for features you use
 (the Codex usage poll, web push, webhooks). One is on by default: while GitHub Copilot CLI is
 installed and signed in, every 10 minutes the server asks `api.github.com` for your own
-premium-request quota with Copilot's own token. Turn off Plan Usage Limits in App Settings to
-stop it (see [Agent CLIs](Agent-CLIs)).
+premium-request quota with Copilot's own token. Likewise, while the Antigravity app or its editor
+extension runs, every 5 minutes the server asks it on `127.0.0.1` for your quota summary; that request
+never leaves this machine. Turn off Plan Usage Limits in App Settings to stop both (see
+[Agent CLIs](Agent-CLIs)).
 
 Your agent CLI is a separate matter: Claude Code talks to Anthropic, Codex talks to OpenAI,
 and so on. That traffic is the CLI's, on your own account, exactly as it would be in a

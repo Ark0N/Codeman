@@ -118,6 +118,11 @@ for a phone-only user whose chip is hidden). Every 10 minutes the server asks `a
 and nothing else, for your premium-request quota, with Copilot's own sign-in token. The token is
 never logged and redirects are refused. Turn off **Plan Usage Limits** in App Settings to stop it.
 
+The Antigravity quota read behind the chip's **AG** rows is on by default too, whenever the
+Antigravity app or its editor extension runs on this machine: every 5 minutes the server asks that
+running hub on `127.0.0.1` for the quota summary the app shows. Codeman's own request never leaves
+this machine (how the hub gets its numbers is up to Antigravity), and the same switch stops it.
+
 Two features send data outward, both off by default and both stated where they appear: voice
 dictation through your Claude login, and the Read My Mind prediction call.
 

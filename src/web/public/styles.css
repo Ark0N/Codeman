@@ -2373,6 +2373,19 @@ html[data-tab-orientation='vertical'].tab-rail-compact
     font-size: 0.6rem;
   }
 
+  /* Classic widens the label column for the long Antigravity names (.header-plan-usage:has([data-short])
+     further down); the two-letter short form fits the default column, so it goes back to 46px here.
+     Compact and Tiles keep their width: auto. */
+  html:is([data-header-density='dense'], [data-header-density='tiny']):not([data-header-stats='compact']):not(
+      [data-header-stats='tiles']
+    ):not([data-tab-orientation='vertical']):not([data-session-list='sidebar'])
+    body:not(.solo-mode)
+    .header-plan-usage
+    .pu-provider {
+    width: 46px;
+    flex: 0 0 46px;
+  }
+
   /* Rings-only is a Compact-style reading: the other styles have no rings, so they keep their values. */
   html[data-header-stats='compact'][data-header-density='tiny']:not([data-tab-orientation='vertical']):not(
       [data-session-list='sidebar']

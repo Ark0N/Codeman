@@ -221,7 +221,8 @@ Claude/GPT** (the reset times are in the tooltip). Every 5 minutes the server as
 Antigravity language server on this machine for the same quota summary the Antigravity app
 shows. It finds one through the files each hub registers under
 `~/.gemini/<app data dir>/daemon/`, and talks to it over `127.0.0.1` only, with that hub's own
-local token; nothing goes over the network and Codeman never reads your Google sign-in. A hub
+local token. Codeman's own request never leaves this machine (how the hub gets the numbers it
+returns is up to Antigravity), and Codeman never reads your Google sign-in. A hub
 runs while the Antigravity app or its editor extension is open, so on a machine with only the
 `agy` CLI (which keeps its language server private to each run) there is no row. Turn off
 **Plan Usage Limits** in App Settings to stop the read.

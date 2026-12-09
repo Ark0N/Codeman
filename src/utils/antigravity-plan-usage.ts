@@ -12,8 +12,9 @@
  * app's own usage view shows.
  *
  * Read-only, best-effort and silent: no live hub, a refused request or a changed shape yields `null`
- * and the chip simply has no Antigravity rows. Nothing leaves the host: the request goes to
- * 127.0.0.1 only (`redirect: 'error'`), and the hub's CSRF token is never logged, stored or broadcast.
+ * and the chip simply has no Antigravity rows. Codeman's own request never leaves this machine: it goes
+ * to 127.0.0.1 only (`redirect: 'error'`), and the hub's CSRF token is never logged, stored or broadcast.
+ * How the hub gets the numbers it returns is up to Antigravity.
  *
  * @module utils/antigravity-plan-usage
  */
