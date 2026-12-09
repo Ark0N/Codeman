@@ -74,7 +74,7 @@ output. The other CLIs expose no equivalent.
 | Docker cases, remote SSH cases                    | Yes    | Yes                                                  |
 | Precise idle detection                            | Yes    | Codex, Pi, OpenCode, OMP, Copilot, Gemini, Antigravity and jcode: same screen check, via their own prompt and working line. DeepSeek: reports its end of turn itself. Grok: generic cues only, unreliable |
 | Auto-resume when a usage limit resets             | Yes    | No                                                   |
-| Plan usage chip                                   | Yes    | Codex (limits) and Copilot (monthly premium requests); the others no |
+| Plan usage chip                                   | Yes    | Codex (limits), Copilot (monthly premium requests) and Antigravity (5-hour and weekly limits per model group); the others no |
 | Approvals Inbox                                   | Yes    | DeepSeek and Codex as alerts (answer in the terminal); others no |
 | Read My Mind                                      | Yes    | No                                                   |
 | Ralph loop and its task tracker                   | Yes    | No                                                   |
@@ -214,6 +214,17 @@ to it as well.
   rest, and the turn's last repaint carries it. A shell call that waits for approval replaces
   the composer and the footer hint is not drawn there, so the tab keeps reading as working
   until you answer.
+
+**Limits in the plan usage chip.** Antigravity meters its models in two groups, each with its
+own 5-hour and weekly limit, so the chip gains up to two rows: **AG Gemini** and **AG
+Claude/GPT** (the reset times are in the tooltip). Every 5 minutes the server asks a running
+Antigravity language server on this machine for the same quota summary the Antigravity app
+shows. It finds one through the files each hub registers under
+`~/.gemini/<app data dir>/daemon/`, and talks to it over `127.0.0.1` only, with that hub's own
+local token; nothing goes over the network and Codeman never reads your Google sign-in. A hub
+runs while the Antigravity app or its editor extension is open, so on a machine with only the
+`agy` CLI (which keeps its language server private to each run) there is no row. Turn off
+**Plan Usage Limits** in App Settings to stop the read.
 
 ### Pi
 

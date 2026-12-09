@@ -199,7 +199,12 @@ import { SseEvent } from './sse-events.js';
 import { MAX_ROUTE_PARAM_LENGTH } from './route-helpers.js';
 import { mutateSettingsFile } from './settings-writer.js';
 import { migrateAgentSkillDefault } from './agent-skill-default-migration.js';
-import { getLatestPlanUsage, setLatestCodexPlanUsage, setLatestCopilotPlanUsage } from './plan-usage-latest.js';
+import {
+  getLatestPlanUsage,
+  setLatestAntigravityPlanUsage,
+  setLatestCodexPlanUsage,
+  setLatestCopilotPlanUsage,
+} from './plan-usage-latest.js';
 import { telemetrySignature } from '../usage-telemetry.js';
 import { readCodexPlanUsage, resolveCodexBinaryPath } from '../utils/codex-cli-resolver.js';
 import { isCopilotAvailable } from '../utils/copilot-cli-resolver.js';
@@ -208,6 +213,11 @@ import {
   readCopilotPlanUsageIfEnabled,
   resolveCopilotToken,
 } from '../utils/copilot-plan-usage.js';
+import {
+  findAntigravityHubs,
+  readAntigravityPlanUsage,
+  readAntigravityPlanUsageIfEnabled,
+} from '../utils/antigravity-plan-usage.js';
 import type { ScheduledRun } from './ports/index.js';
 import {
   registerAuthMiddleware,
@@ -286,6 +296,8 @@ const CODEX_USAGE_POLL_INTERVAL_MS = 5 * 60_000;
 const TRANSCRIPT_UPDATE_THROTTLE_MS = 750;
 // Copilot's quota is read over the network from GitHub, and a monthly figure moves slowly.
 const COPILOT_USAGE_POLL_INTERVAL_MS = 10 * 60_000;
+// Antigravity's quota is read from a hub on loopback (cheap), and its 5-hour window moves like Codex's.
+const ANTIGRAVITY_USAGE_POLL_INTERVAL_MS = 5 * 60_000;
 
 // Config backups: one cheap read-and-hash of a handful of small files; a snapshot is written only when
 // their content changed since the latest one, so this is one entry per real change, not per tick.
@@ -562,6 +574,8 @@ export class WebServer extends EventEmitter {
   private lastCodexUsageSignature: string | null = null;
   private copilotUsageRefreshInFlight = false;
   private lastCopilotUsageSignature: string | null = null;
+  private antigravityUsageRefreshInFlight = false;
+  private lastAntigravityUsageSignature: string | null = null;
   // Server startup time for respawn grace period calculation
   private readonly serverStartTime: number = Date.now();
   // Pending respawn start timers (for cleanup on shutdown)
@@ -3510,6 +3524,37 @@ export class WebServer extends EventEmitter {
     }
   }
 
+  /**
+   * Antigravity's per-group 5-hour and weekly limits for the shared plan-usage chip, read from a
+   * running Antigravity hub on loopback (`readAntigravityPlanUsageIfEnabled()`): only while plan-usage
+   * display is on and a hub is running. Host-scoped and read-only like the Codex poll.
+   */
+  private async refreshAntigravityPlanUsage(): Promise<void> {
+    if (this.antigravityUsageRefreshInFlight) return;
+    this.antigravityUsageRefreshInFlight = true;
+    try {
+      // A null clears the rows, so switching the chip off (or closing the last hub) takes them off the page.
+      const usage = await readAntigravityPlanUsageIfEnabled({
+        planUsageEnabled: readPlanUsageTelemetryEnabled,
+        findHubs: () => findAntigravityHubs(),
+        read: (hubs) => readAntigravityPlanUsage(hubs),
+      });
+      const signature = usage
+        ? JSON.stringify([
+            usage.gemini ? telemetrySignature(usage.gemini) : null,
+            usage.thirdParty ? telemetrySignature(usage.thirdParty) : null,
+          ])
+        : '';
+      if (signature === this.lastAntigravityUsageSignature) return;
+      this.lastAntigravityUsageSignature = signature;
+      const snapshot = setLatestAntigravityPlanUsage(usage);
+      this.cachedLightState = null;
+      this.broadcast(SseEvent.SessionStatusTelemetry, snapshot);
+    } finally {
+      this.antigravityUsageRefreshInFlight = false;
+    }
+  }
+
   async start(): Promise<void> {
     // Trusted reverse-proxy sign-in (opt-in): read the secret now, which also removes it
     // and the file path from process.env, and refuse to start on a configured setup that
@@ -3752,6 +3797,10 @@ export class WebServer extends EventEmitter {
       void this.refreshCopilotPlanUsage();
       this.cleanup.setInterval(() => void this.refreshCopilotPlanUsage(), COPILOT_USAGE_POLL_INTERVAL_MS, {
         description: 'Copilot plan-usage refresh',
+      });
+      void this.refreshAntigravityPlanUsage();
+      this.cleanup.setInterval(() => void this.refreshAntigravityPlanUsage(), ANTIGRAVITY_USAGE_POLL_INTERVAL_MS, {
+        description: 'Antigravity plan-usage refresh',
       });
     }
 
