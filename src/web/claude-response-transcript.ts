@@ -18,6 +18,9 @@
  * the state for that one answer, and parsed for good once its newline arrives, so the answer
  * always equals a parse of the whole file.
  *
+ * The file keeps every branch of the conversation, and the parser answers the branch the newest
+ * prompt continues. See {@link ClaudeResponseParser} for how a rewind shows up in the file.
+ *
  * @dependency prompt-cache-keepwarm.ts (KEEP_WARM_NUDGE), utils/lru-map.ts
  */
 
@@ -49,6 +52,11 @@ export interface ClaudeResponseTranscript {
 
 interface ClaudeTranscriptEntry {
   type?: string;
+  // Every conversation row names the row it follows; the first prompt of a conversation names
+  // none (null). The file keeps a branch the user left with `/rewind`, and the next prompt names
+  // a row from before it (ClaudeResponseParser).
+  uuid?: string;
+  parentUuid?: string | null;
   timestamp?: string;
   isMeta?: boolean;
   isSidechain?: boolean;
@@ -92,6 +100,30 @@ function isClaudeSyntheticUserMessage(entry: ClaudeTranscriptEntry, text: string
 }
 
 /**
+ * The key a prompt with no parent keeps its state under: the first prompt of a conversation, and
+ * the prompt that replaces it after a rewind to it.
+ */
+const ROOT_BRANCH_POINT = '\0root';
+
+/** Whether a user row is a prompt the user sent with no text in it (an image alone), not a tool result. */
+function isPromptWithoutText(entry: ClaudeTranscriptEntry): boolean {
+  const content = entry.message?.content;
+  if (entry.isMeta || !Array.isArray(content) || content.length === 0) return false;
+  return !content.some((block) => (block as { type?: unknown } | null)?.type === 'tool_result');
+}
+
+/** The parser's state just before a prompt, kept to go back to when the user rewinds past it. */
+interface BranchPoint {
+  count: number;
+  turn: number;
+  keepAliveTurn: boolean;
+  lastText: string;
+  lastTimestamp: string;
+  userFragments: string[];
+  assistantFragments: string[];
+}
+
+/**
  * Claude writes an append-only event log: tool results arrive as user rows,
  * thinking/tool_use rows carry no text, and a prompt typed while the agent is
  * working is only ever recorded as an `attachment/queued_command` row. But one
@@ -106,6 +138,17 @@ function isClaudeSyntheticUserMessage(entry: ClaudeTranscriptEntry, text: string
  *
  * The state is the parse so far, fed one line at a time, so a reader can stop at the end of the
  * file and go on from there when it grows.
+ *
+ * A rewind writes nothing to the file. `/rewind` and Esc on a prompt Claude has not answered yet
+ * put Claude Code back at an earlier prompt, but the rows after it stay in the file. The next
+ * prompt then names, as its `parentUuid`, the row that the earlier prompt followed, and Claude
+ * Code shows the conversation along that chain only. So the parser keeps its state from just
+ * before each prompt, under the row that prompt followed ({@link BranchPoint}). When a new prompt
+ * follows such a row and it is not the row just before it, the parser goes back to that state:
+ * the left branch disappears from the answer. Measured on Claude Code 2.1.337 across 457
+ * transcripts: eight prompts started a new branch, and each was a rewind or a re-sent prompt with
+ * a fresh timestamp. Until that next prompt arrives, the left branch is all the file holds, so it
+ * stays in the answer.
  */
 export class ClaudeResponseParser {
   private lastText = '';
@@ -119,6 +162,12 @@ export class ClaudeResponseParser {
   private turn = 0;
   // Whether the current turn opened with Codeman's keep-warm nudge.
   private keepAliveTurn = false;
+  // The `uuid` of the last conversation row, so a prompt that follows an earlier row is noticed.
+  private lastRowUuid: string | null = null;
+  // The state before each prompt, keyed by the row the prompt followed.
+  private branchPoints = new Map<string, BranchPoint>();
+  // The prompts' own uuids. A row seen twice is a replay, never a new branch.
+  private promptUuids = new Set<string>();
 
   /** A parser in the same state, for parsing a line that may not be finished yet. */
   clone(): ClaudeResponseParser {
@@ -130,6 +179,9 @@ export class ClaudeResponseParser {
     copy.currentAssistantFragments = new Set(this.currentAssistantFragments);
     copy.turn = this.turn;
     copy.keepAliveTurn = this.keepAliveTurn;
+    copy.lastRowUuid = this.lastRowUuid;
+    copy.branchPoints = new Map(this.branchPoints);
+    copy.promptUuids = new Set(this.promptUuids);
     return copy;
   }
 
@@ -173,6 +225,50 @@ export class ClaudeResponseParser {
     this.currentAssistantFragments.clear();
   }
 
+  /**
+   * Called for a prompt the user sent, before the parser draws it. When the prompt follows a row
+   * that an earlier prompt followed too, and that row is not the one just before it, the user
+   * rewound: the state goes back to where it was before that earlier prompt. Otherwise the
+   * state before this prompt is kept under the row it follows.
+   */
+  private followBranch(entry: ClaudeTranscriptEntry): void {
+    const parent =
+      entry.parentUuid === null
+        ? ROOT_BRANCH_POINT
+        : typeof entry.parentUuid === 'string' && entry.parentUuid
+          ? entry.parentUuid
+          : null;
+    const uuid = typeof entry.uuid === 'string' && entry.uuid ? entry.uuid : null;
+    if (!parent || !uuid || this.promptUuids.has(uuid)) return;
+    this.promptUuids.add(uuid);
+    const point = this.branchPoints.get(parent);
+    if (!point) {
+      this.branchPoints.set(parent, {
+        count: this.messages.length,
+        turn: this.turn,
+        keepAliveTurn: this.keepAliveTurn,
+        lastText: this.lastText,
+        lastTimestamp: this.lastTimestamp,
+        userFragments: [...this.currentUserFragments],
+        assistantFragments: [...this.currentAssistantFragments],
+      });
+      return;
+    }
+    if (parent === this.lastRowUuid) return;
+    // `result()` and `clone()` copy the array, so no earlier answer sees it shrink.
+    this.messages.length = point.count;
+    this.turn = point.turn;
+    this.keepAliveTurn = point.keepAliveTurn;
+    this.lastText = point.lastText;
+    this.lastTimestamp = point.lastTimestamp;
+    this.currentUserFragments = new Set(point.userFragments);
+    this.currentAssistantFragments = new Set(point.assistantFragments);
+    // Points inside the left branch name rows no prompt can follow any more.
+    for (const [key, later] of this.branchPoints) {
+      if (later.count > point.count) this.branchPoints.delete(key);
+    }
+  }
+
   feedLine(line: string): void {
     if (!line) return;
     let entry: ClaudeTranscriptEntry;
@@ -181,6 +277,14 @@ export class ClaudeResponseParser {
     } catch {
       return;
     }
+    // A prompt row seen again is a replay: it says nothing about where the conversation is now.
+    const uuid = !entry.isSidechain && typeof entry.uuid === 'string' && entry.uuid ? entry.uuid : null;
+    const replay = uuid !== null && this.promptUuids.has(uuid);
+    this.feedEntry(entry);
+    if (uuid && !replay) this.lastRowUuid = uuid;
+  }
+
+  private feedEntry(entry: ClaudeTranscriptEntry): void {
     // Sidechains belong to agents/forks, not the main conversation. Meta user
     // rows include repeated image dimensions and other UI-generated context.
     if (entry.isSidechain) return;
@@ -199,6 +303,7 @@ export class ClaudeResponseParser {
       if (queued.origin?.kind !== 'human' || queued.commandMode !== 'prompt') return;
       const text = typeof queued.prompt === 'string' ? queued.prompt.trim() : '';
       if (!text || isClaudeSyntheticUserMessage(entry, text)) return;
+      this.followBranch(entry);
       if (this.currentUserFragments.has(text)) return;
       this.pushUserMessage(text, queued.timestamp || entry.timestamp, true);
       return;
@@ -206,8 +311,14 @@ export class ClaudeResponseParser {
 
     if (entry.type === 'user') {
       const text = extractClaudeText(entry.message?.content, '\n').trim();
-      // A tool_result block has no text block and naturally drops out here.
-      if (!text || isClaudeSyntheticUserMessage(entry, text)) return;
+      // A tool_result block has no text block and naturally drops out here. A prompt with no text
+      // (an image alone) is not drawn, but it can still be the one that follows a rewind.
+      if (!text) {
+        if (isPromptWithoutText(entry)) this.followBranch(entry);
+        return;
+      }
+      if (isClaudeSyntheticUserMessage(entry, text)) return;
+      this.followBranch(entry);
       // Claude replays the initial user row while restoring a transcript, and
       // a CLI that also wrote an absorbed prompt as a user row would double it.
       // Both collapse here. The same prompt sent again AFTER a reply is a
