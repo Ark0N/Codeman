@@ -22,6 +22,6 @@ describe('readMyMindPredictor.predict when tmux cannot be spawned', () => {
   it('rejects with the spawn error rather than waiting for the timeout', async () => {
     await expect(
       readMyMindPredictor.predict({ sessionId: 'abc12345', prompt: 'hi', model: 'sonnet', timeoutMs: 5_000 })
-    ).rejects.toThrow(/ENOENT/);
+    ).rejects.toThrow(/^Failed to spawn prediction tmux session: .*ENOENT/);
   });
 });
