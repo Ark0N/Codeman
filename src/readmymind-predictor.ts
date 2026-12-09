@@ -151,6 +151,7 @@ async function runPrediction(options: PredictOptions): Promise<PredictionResult>
   const fullCmd = `export PATH="${getAugmentedPath()}"; ${claudeCmd} > "${outFile}" 2> "${stderrFile}"; echo "${DONE_MARKER}" >> "${outFile}"; rm -f "${promptFile}"`;
 
   const startTime = Date.now();
+  let spawnError: Error | null = null;
   let pollTimer: NodeJS.Timeout | null = null;
   let timeoutTimer: NodeJS.Timeout | null = null;
 
@@ -183,6 +184,10 @@ async function runPrediction(options: PredictOptions): Promise<PredictionResult>
       detached: true,
       stdio: 'ignore',
     });
+    // An async spawn failure (tmux missing) arrives as an 'error' event; the poll below turns it into a rejection.
+    muxProcess.on('error', (err) => {
+      spawnError = err;
+    });
     muxProcess.unref();
   } catch (err) {
     cleanup();
@@ -194,6 +199,12 @@ async function runPrediction(options: PredictOptions): Promise<PredictionResult>
 
     pollTimer = setInterval(() => {
       if (settled) return;
+      if (spawnError) {
+        settled = true;
+        cleanup();
+        reject(new Error(`Failed to spawn prediction tmux session: ${getErrorMessage(spawnError)}`));
+        return;
+      }
       try {
         if (!existsSync(outFile)) return;
         const content = readFileSync(outFile, 'utf-8');
