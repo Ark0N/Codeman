@@ -95,7 +95,9 @@ Parsing the whole file on every update would hold the server's event loop for ov
 second on a long conversation. So the server keeps each transcript's parse and the
 byte offset it reached, and a read parses only the bytes appended since the last one
 (`src/web/claude-response-transcript.ts`). Phase 3 adds a cursor, so the browser asks
-only for messages after the last one it has.
+only for messages after the last one it has. The list does not only grow: after a
+`/rewind` the reader drops the branch Claude Code left, so the cursor has to notice
+when messages it already has are gone (the view redraws for that through `renderPlan`).
 
 ## How the view stays live
 
