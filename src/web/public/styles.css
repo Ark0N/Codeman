@@ -24189,7 +24189,6 @@ body.keyboard-visible .terminal-container .xterm-screen {
 .chat-view[hidden],
 .chat-view-toggle[hidden],
 .chat-view-dialog[hidden],
-.chat-view-status[hidden],
 .chat-view-empty[hidden] {
   display: none;
 }
@@ -24219,6 +24218,21 @@ body.keyboard-visible .terminal-container .xterm-screen {
   margin-right: auto;
 }
 
+/* A sent prompt that waits in Claude's queue: dimmed, with a note under it, until the
+   transcript records it (chat-view.js _chatViewAddPending). */
+.chat-view-msg-queued > :not(.rv-role) {
+  opacity: 0.65;
+}
+
+.chat-view-msg-queued::after {
+  content: attr(data-queued-label);
+  display: block;
+  margin-top: 6px;
+  font-size: 12px;
+  font-style: italic;
+  color: var(--text-muted);
+}
+
 .chat-view-show-all {
   margin-top: 8px;
   padding: 0;
@@ -24234,7 +24248,8 @@ body.keyboard-visible .terminal-container .xterm-screen {
   text-decoration: underline;
 }
 
-.chat-view-dialog {
+.chat-view-dialog,
+.chat-view-composer {
   width: calc(100% - 32px);
   max-width: 820px;
   margin-inline: auto;
@@ -24271,6 +24286,24 @@ body.keyboard-visible .terminal-container .xterm-screen {
   min-width: 0;
 }
 
+/* The status line keeps its row at all times: hidden, it stays in the layout, invisible, and the
+   row keeps to one line. Its coming and going, and a long activity, would otherwise move the
+   whole conversation above it. */
+.chat-view-status[hidden] {
+  visibility: hidden;
+}
+
+/* Nobody sees a hidden dot, so it does not pulse. */
+.chat-view-status[hidden] .chat-view-status-dot {
+  animation: none;
+}
+
+.chat-view-status-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .chat-view-status-dot {
   flex: none;
   margin-top: 6px;
@@ -24284,6 +24317,47 @@ body.keyboard-visible .terminal-container .xterm-screen {
 @keyframes chat-view-pulse {
   0%, 100% { opacity: 0.35; }
   50% { opacity: 1; }
+}
+
+.chat-view-composer {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+  margin-bottom: 14px;
+  padding: 8px 8px 8px 14px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--bg-card);
+}
+
+.chat-view-composer:focus-within {
+  border-color: rgba(var(--accent-rgb), 0.6);
+}
+
+.chat-view-input {
+  flex: 1;
+  min-height: 32px;
+  padding: 5px 0;
+  border: 0;
+  outline: none;
+  resize: none;
+  background: transparent;
+  color: var(--text);
+  font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'PingFang SC',
+    'Hiragino Sans GB', 'Segoe UI', 'Helvetica Neue', Helvetica, Arial,
+    'Noto Sans CJK SC', sans-serif;
+  font-size: 15px;
+  line-height: 1.5;
+}
+
+.chat-view-input::placeholder {
+  color: var(--text-muted);
+}
+
+.chat-view-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
 }
 
 .chat-view-btn {
@@ -24300,7 +24374,11 @@ body.keyboard-visible .terminal-container .xterm-screen {
   white-space: nowrap;
 }
 
-.chat-view-btn:hover {
+.chat-view-btn[hidden] {
+  display: none;
+}
+
+.chat-view-btn:hover:not(:disabled) {
   background: var(--bg-hover);
 }
 
@@ -24311,9 +24389,22 @@ body.keyboard-visible .terminal-container .xterm-screen {
   font-weight: 600;
 }
 
-.chat-view-btn-primary:hover {
+.chat-view-btn-primary:hover:not(:disabled) {
   background: var(--accent);
   filter: brightness(1.08);
+}
+
+.chat-view-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.chat-view-btn-icon {
+  width: 32px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
 }
 
 .chat-view-btn:focus-visible,
@@ -24382,6 +24473,13 @@ body.chat-view-showing.touch-device #cjkInput.cjk-input-visible {
 @media (prefers-reduced-motion: reduce) {
   .chat-view-status-dot { animation: none; }
   .chat-view-toggle { transition: none; }
+}
+
+/* The composer's border shows focus (:focus-within above), so the box itself
+   draws no second ring inside it. */
+.chat-view .chat-view-input:focus-visible {
+  border-color: transparent;
+  box-shadow: none;
 }
 
 /* The conversation takes focus only so keys never reach the hidden terminal; it draws no ring. */
