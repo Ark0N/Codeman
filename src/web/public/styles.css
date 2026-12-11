@@ -12958,6 +12958,16 @@ html:is([data-skin="paper-gray"], [data-skin="solarized-light"], [data-skin="cat
   display: inline-flex;
 }
 
+/* Keyboard-accessory Alt+M key: Antigravity binding (alternate submit —
+   send immediately / queue toggle), revealed only while the active session
+   runs Antigravity. Same bar-level marker-class pattern as the Codex keys. */
+.keyboard-accessory-bar .accessory-btn-antigravity {
+  display: none;
+}
+.keyboard-accessory-bar.antigravity-enabled .accessory-btn-antigravity {
+  display: inline-flex;
+}
+
 .approvals-badge {
   position: absolute;
   top: 2px;

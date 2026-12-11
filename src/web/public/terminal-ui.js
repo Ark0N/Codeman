@@ -1557,7 +1557,7 @@ Object.assign(CodemanApp.prototype, {
         // Send on Enter: a long or multi-line held answer goes out like the
         // mobile prompt composer's Send (one bracketed paste, then Enter as a
         // separate delayed write), bound to the session it was typed for.
-        sendPrompt: (text, sessionId) => this._sendCjkPrompt(text, sessionId),
+        sendPrompt: (text, sessionId, submitKey) => this._sendCjkPrompt(text, sessionId, submitKey),
       });
     }
 
@@ -4818,7 +4818,7 @@ Object.assign(CodemanApp.prototype, {
    * false when nothing was sent (no session, too long), so the field keeps the
    * text.
    */
-  _sendCjkPrompt(text, targetSessionId) {
+  _sendCjkPrompt(text, targetSessionId, submitKey = '\r') {
     const sessionId = targetSessionId || this._focusedPane()?.sessionId;
     if (!sessionId || !this.sessions.has(sessionId) || typeof KeyboardAccessoryBar === 'undefined') {
       _crashDiag.log(`CJK prompt DROP no-session len=${text.length}`);
@@ -4835,15 +4835,18 @@ Object.assign(CodemanApp.prototype, {
       if (this._localEchoPolicy === 'predict') this._predictiveEcho?.clearPredictions();
       const hooks = this.pendingHooks?.get(sessionId);
       const awaitingChoice = !!hooks && (hooks.has('permission_prompt') || hooks.has('elicitation_dialog'));
-      if (/^\d$/.test(text) && awaitingChoice) {
+      if (/^\d$/.test(text) && awaitingChoice && submitKey === '\r') {
         _crashDiag.log(`CJK prompt digit answers dialog, no Enter`);
         this._enqueueInput(sessionId, [{ write: text }]);
         return true;
       }
-      this._enqueueInput(sessionId, [{ write: text }, { gap: 120 }, { write: '\r', useMux: true }]);
+      const submitOp = submitKey === '\r' ? { write: '\r', useMux: true } : { write: submitKey };
+      this._enqueueInput(sessionId, [{ write: text }, { gap: 120 }, submitOp]);
       return true;
     }
-    return KeyboardAccessoryBar._sendComposedPrompt(sessionId, text);
+    return submitKey === '\r'
+      ? KeyboardAccessoryBar._sendComposedPrompt(sessionId, text)
+      : KeyboardAccessoryBar._sendComposedPrompt(sessionId, text, submitKey);
   },
 
   /**
