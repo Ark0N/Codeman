@@ -227,7 +227,8 @@ import {
   parseExternalCliTranscript,
   selectLastAnsweredTurn,
 } from '../response-viewer-transcript.js';
-import { readDeepSeekLastResponse } from '../../deepseek-transcript.js';
+import { findDeepSeekLockedSession, readDeepSeekLastResponse, scanDeepSeekSessionsHistory } from '../../deepseek-transcript.js';
+import { readAntigravityLastResponse } from '../../antigravity-transcript.js';
 import { appendClaudeCustomTitle } from '../../claude-session-title.js';
 import { UPLOADS_DIR } from '../paste-image-gc.js';
 import { ClaudeTranscriptReader } from '../claude-response-transcript.js';
@@ -3146,15 +3147,30 @@ export function registerSessionRoutes(
     // would starve on an answer that exists. Those configurations keep the
     // pane segmenter below: coarse, but the real conversation.
     if (getCli(session.mode)?.capabilities.transcript === 'deepseek-zstd' && !session.docker && !session.remote) {
-      const full = context === 'full';
-      const transcript = await readDeepSeekLastResponse(session, { blocks: full });
+      const wantsMessages = context === 'full' || context === 'turn';
+      const transcript = await readDeepSeekLastResponse(session, {
+        blocks: wantsMessages,
+        conversation: wantsMessages,
+      });
       if (transcript) {
         return {
           text: transcript.text,
           timestamp: transcript.timestamp,
           hasContext: transcript.text.length > 0 || transcript.blocks.length > 0,
-          messages: full ? transcript.blocks : undefined,
+          messages:
+            context === 'full'
+              ? transcript.blocks
+              : context === 'turn'
+                ? selectLastAnsweredTurn(transcript.blocks)
+                : undefined,
         };
+      }
+    }
+
+    if (session.mode === 'antigravity' && !session.docker && !session.remote) {
+      const agyTranscript = await readAntigravityLastResponse(session, context);
+      if (agyTranscript) {
+        return agyTranscript;
       }
     }
 
@@ -5863,6 +5879,34 @@ export function registerSessionRoutes(
       }
     } catch {
       // Best-effort, same as the two scans above.
+    }
+
+    // DeepSeek Harness's own session store (~/.dsh/sessions) — mirrors Codex/OMP so
+    // saved DeepSeek conversations show up in Past Sessions and resume by exact id.
+    try {
+      const dshRows = await scanDeepSeekSessionsHistory();
+      for (const h of dshRows) {
+        history.push({
+          sessionId: h.sessionId,
+          workingDir: h.workingDir,
+          sizeBytes: h.sizeBytes,
+          lastModified: h.lastModified,
+          firstPrompt: h.firstPrompt,
+          lastPrompt: h.lastPrompt,
+          mode: 'deepseek',
+          resumeId: h.sessionId,
+        });
+      }
+      for (const row of live) {
+        if (row.mode !== 'deepseek') continue;
+        if (row.claudeSessionId && row.claudeSessionId !== row.id) continue;
+        const s = ctx.sessions.get(row.id);
+        if (!s || s.remote || s.docker) continue;
+        const locked = await findDeepSeekLockedSession({ pid: s.pid, muxName: s.muxName });
+        if (locked?.sessionId) row.claudeSessionId = locked.sessionId;
+      }
+    } catch {
+      // Best-effort, same as the scanners above.
     }
 
     // Mux process stats (best-effort; guard against mocks lacking the method).

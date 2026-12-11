@@ -25,6 +25,7 @@ import {
   parseDeepSeekTranscript,
   readDeepSeekLastResponse,
   resetDeepSeekTranscriptMemoForTest,
+  scanDeepSeekSessionsHistory,
   resolveDeepSeekHome,
   zstdFrameRanges,
   zstdSupported,
@@ -324,6 +325,30 @@ describe.skipIf(!zstdSupported())('session-to-transcript pairing', () => {
     }
   });
 
+  it('reads the v4 transcript filename used by current dsh sessions', async () => {
+    const home = await mkdtemp(join(tmpdir(), 'dsh-v4-'));
+    try {
+      const dir = join(home, 'sessions', 'workspace', 'session-id');
+      await mkdir(dir, { recursive: true });
+      await writeFile(
+        join(dir, 'session.v4.jsonl.zstd'),
+        framed([
+          sessionHeader(workspace, sessionStart + 1_000),
+          assistantMessage('v4 answer'),
+          turnEnd(1, { kind: 'completed' }),
+        ])
+      );
+      const result = await readDeepSeekLastResponse({
+        workingDir: workspace,
+        createdAt: sessionStart,
+        deepSeekHomeOverride: home,
+      });
+      expect(result?.text).toBe('v4 answer');
+    } finally {
+      await rm(home, { recursive: true, force: true });
+    }
+  });
+
   it('reads a transcript created later in the session (a /new conversation)', async () => {
     const later = await mkdtemp(join(tmpdir(), 'dsh-home-'));
     try {
@@ -385,6 +410,130 @@ describe.skipIf(!zstdSupported())('session-to-transcript pairing', () => {
       // An append moves mtime (and normally size), which is the invalidation.
       await utimes(path, new Date(sessionStart + 2_000), new Date(sessionStart + 2_000));
       expect((await read())?.text).toBe('BBBB');
+    } finally {
+      await rm(home, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('DeepSeek conversation mode and history scanning', () => {
+  it('filters raw tool dumps and short tool narrations while rendering deliverables in conversation mode', () => {
+    const raw = [
+      sessionHeader('/mnt/d/work', 1_700_000_000_000),
+      JSON.stringify({ type: 'turn/start', seq: 1, time: 1_700_000_000_100, data: { turn: 1 } }),
+      JSON.stringify({
+        type: 'user/message',
+        seq: 2,
+        time: 1_700_000_000_200,
+        data: { content: [{ type: 'text', text: 'check report' }], source: { kind: 'user' } },
+      }),
+      JSON.stringify({
+        type: 'assistant/message',
+        seq: 3,
+        time: 1_700_000_000_300,
+        data: {
+          turn: 1,
+          step: 1,
+          message: {
+            role: 'assistant',
+            content: [
+              { type: 'text', text: '⏵ Inspecting files' },
+              { type: 'tool-call', id: 'c1', name: 'bash', arguments: '{"command":"ls"}' },
+            ],
+          },
+        },
+      }),
+      JSON.stringify({
+        type: 'tool/result',
+        seq: 4,
+        time: 1_700_000_000_400,
+        data: { turn: 1, step: 1, message: { content: [{ type: 'text', text: 'huge raw stdout' }] } },
+      }),
+      JSON.stringify({
+        type: 'assistant/message',
+        seq: 5,
+        time: 1_700_000_000_500,
+        data: {
+          turn: 1,
+          step: 2,
+          message: { role: 'assistant', content: [{ type: 'text', text: '## Final Answer\n\nAll clear.' }] },
+        },
+      }),
+      JSON.stringify({
+        type: 'deliverables/presented',
+        seq: 6,
+        time: 1_700_000_000_600,
+        data: {
+          turn: 1,
+          files: [{ path: '/mnt/d/work/report.md', description: 'Summary report' }],
+        },
+      }),
+      turnEnd(1, { kind: 'completed' }, 1_700_000_000_700),
+    ].join('\n');
+
+    const res = parseDeepSeekTranscript(raw, { blocks: true, conversation: true });
+    expect(res.blocks.map((b) => [b.kind, b.turn, b.text])).toEqual([
+      ['prompt', 1, 'check report'],
+      ['response', 1, '## Final Answer\n\nAll clear.'],
+      ['response', 1, '**Deliverables**\n- [report.md](file:///mnt/d/work/report.md) — Summary report'],
+    ]);
+  });
+
+  it('scans saved DeepSeek sessions using projcache metadata and skips blank sessions', async () => {
+    const home = await mkdtemp(join(tmpdir(), 'dsh-hist-'));
+    try {
+      const sid = 'b8e095a2-9aac-4af4-872d-79973e9bbba7';
+      const blankSid = '00000000-0000-0000-0000-000000000000';
+      await mkdir(join(home, 'sessions', '--mnt-d-work--', sid), { recursive: true });
+      await mkdir(join(home, 'sessions', '--mnt-d-work--', blankSid), { recursive: true });
+      await mkdir(join(home, 'storages', 'session_projcache', 'sessions'), { recursive: true });
+
+      await writeFile(join(home, 'sessions', '--mnt-d-work--', sid, 'session.v4.jsonl'), `${sessionHeader('/mnt/d/work', 1_700_000_000_000, sid)}\n`);
+      await writeFile(join(home, 'sessions', '--mnt-d-work--', blankSid, 'session.v4.jsonl'), `${sessionHeader('/mnt/d/work', 1_700_000_000_000, blankSid)}\n`);
+
+      await writeFile(
+        join(home, 'storages', 'session_projcache', 'sessions', `${sid}.json`),
+        JSON.stringify({
+          record: {
+            identity: { cwd: '/mnt/d/work' },
+            rows: {
+              title: { val: 'Map Audit' },
+              titleInput: { val: { first: { text: 'Inspect map encryption' } } },
+              sessionListMetadata: { val: { blank: false, lastPromptAt: 1_700_000_005_000 } },
+            },
+          },
+        })
+      );
+      await writeFile(
+        join(home, 'storages', 'session_projcache', 'sessions', `${blankSid}.json`),
+        JSON.stringify({
+          record: {
+            identity: { cwd: '/mnt/d/work' },
+            rows: { sessionListMetadata: { val: { blank: true } } },
+          },
+        })
+      );
+
+      const rows = await scanDeepSeekSessionsHistory({ dshHome: home });
+      expect(rows).toHaveLength(1);
+      expect(rows[0]).toMatchObject({
+        sessionId: sid,
+        workingDir: '/mnt/d/work',
+        firstPrompt: 'Map Audit — Inspect map encryption',
+        lastPrompt: 'Inspect map encryption',
+        lastModified: new Date(1_700_000_005_000).toISOString(),
+      });
+
+      const byResumeId = await readDeepSeekLastResponse(
+        {
+          workingDir: '/mnt/d/work',
+          createdAt: 1_700_099_000_000,
+          deepSeekHomeOverride: home,
+          resumeSessionId: sid,
+        },
+        { blocks: true, conversation: true }
+      );
+      expect(byResumeId?.sessionId).toBe(sid);
     } finally {
       await rm(home, { recursive: true, force: true });
     }

@@ -4164,6 +4164,13 @@ Object.assign(CodemanApp.prototype, {
    */
   async openFilePreview(filePath, sessionId = this.activeSessionId, attachmentId = null, options = {}) {
     if (!sessionId || !filePath) return;
+    if (
+      typeof filePath === 'string' &&
+      /^(?:[a-z]:[\\/]|\\\\wsl(?:\.localhost|\$)\\|file:\/\/)/i.test(filePath) &&
+      this._resolveLinkedFilePath
+    ) {
+      filePath = this._resolveLinkedFilePath(filePath, sessionId);
+    }
     const folderFile = options.folderFile || null;
     // Prev/next only while browsing a folder grid; a preview opened from anywhere
     // else ends that browsing.
@@ -4451,6 +4458,13 @@ Object.assign(CodemanApp.prototype, {
    */
   async openFolderGrid(folderPath, sessionId = this.activeSessionId) {
     if (!sessionId || !folderPath) return;
+    if (
+      typeof folderPath === 'string' &&
+      /^(?:[a-z]:[\\/]|\\\\wsl(?:\.localhost|\$)\\|file:\/\/)/i.test(folderPath) &&
+      this._resolveLinkedFilePath
+    ) {
+      folderPath = this._resolveLinkedFilePath(folderPath, sessionId);
+    }
     const overlay = this.$('folderGridOverlay');
     const body = this.$('folderGridBody');
     if (!overlay || !body) return;

@@ -606,6 +606,7 @@ describe('Virtual Keyboard', () => {
         'tab',
         'shift-left',
         'shift-right',
+        'alt-m',
         'compose',
         'readmymind',
         'esc',

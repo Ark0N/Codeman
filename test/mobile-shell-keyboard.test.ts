@@ -883,3 +883,118 @@ describe('Codex shift-arrow keys are gated on the active session', () => {
     expect(refreshBody).toContain('this.syncCodexKeys();');
   });
 });
+
+describe('Antigravity Alt+M key is gated on the active session and flushes drafts', () => {
+  const stylesSource = readFileSync(resolve('src/web/public/styles.css'), 'utf8');
+
+  it('ships in both agent templates with accessory-btn-antigravity so one CSS rule hides it', () => {
+    const simple = keyboardSource.match(/_simpleButtons\s*:\s*`([\s\S]*?)`/)?.[1] ?? '';
+    const extended = keyboardSource.match(/_extendedButtons\s*:\s*`([\s\S]*?)`/)?.[1] ?? '';
+    for (const template of [simple, extended]) {
+      expect(template).toMatch(/accessory-btn-antigravity[^>]*data-action="alt-m"/);
+    }
+  });
+
+  it('hides the key in styles.css until the bar carries antigravity-enabled', () => {
+    expect(stylesSource).toMatch(/\.keyboard-accessory-bar \.accessory-btn-antigravity \{\s*display: none;/);
+    expect(stylesSource).toMatch(
+      /\.keyboard-accessory-bar\.antigravity-enabled \.accessory-btn-antigravity \{\s*display: inline-flex;/
+    );
+  });
+
+  it.each(['simple', 'extended'])('carries antigravity-enabled for an antigravity session in the %s layout', (mode) => {
+    const { bar, barElement } = loadBar('antigravity');
+    bar.setMode(mode);
+    expect(barElement.classList.contains('antigravity-enabled')).toBe(true);
+    expect(barElement.actions).toContain('alt-m');
+  });
+
+  it.each(['claude', 'codex', 'shell', 'pi', 'omp', 'deepseek'])(
+    'does not carry antigravity-enabled for a %s session',
+    (sessionMode) => {
+      const { bar, barElement } = loadBar(sessionMode);
+      bar.setMode('extended');
+      expect(barElement.classList.contains('antigravity-enabled')).toBe(false);
+    }
+  );
+
+  it('re-syncs the class on a session switch and drops it when no session is active', () => {
+    const { app, bar, barElement } = loadBar('antigravity');
+    expect(barElement.classList.contains('antigravity-enabled')).toBe(true);
+
+    app.sessions.set('session-2', { mode: 'claude' });
+    app.activeSessionId = 'session-2';
+    bar.refreshForActiveSession();
+    expect(barElement.classList.contains('antigravity-enabled')).toBe(false);
+
+    app.activeSessionId = 'session-1';
+    bar.refreshForActiveSession();
+    expect(barElement.classList.contains('antigravity-enabled')).toBe(true);
+
+    app.activeSessionId = '';
+    bar.refreshForActiveSession();
+    expect(barElement.classList.contains('antigravity-enabled')).toBe(false);
+  });
+
+  function draftBar(pendingText: string) {
+    const loaded = loadBar('antigravity');
+    const overlay = {
+      pendingText,
+      clear: vi.fn(),
+      suppressBufferDetection: vi.fn(),
+    };
+    const pane = { sessionId: 'session-1', isPrimary: true };
+    const app = loaded.app as Record<string, unknown>;
+    app._focusedPane = () => pane;
+    app._paneForSession = () => pane;
+    app._prepareExternalInput = vi.fn();
+    app._localEchoEnabled = true;
+    app._localEchoOverlay = overlay;
+    app._echoPassthroughSessions = new Set<string>();
+    app._flushedOffsets = new Map();
+    app._flushedTexts = new Map();
+    app._predictiveEcho = { clearPredictions: vi.fn() };
+    app._enqueueInput = vi.fn();
+    return { bar: loaded.bar, app, overlay };
+  }
+
+  it('flushes buffered local-echo text before sending ESC m without entering passthrough mode', () => {
+    const { bar, app, overlay } = draftBar('check logs first');
+
+    bar.handleAction('alt-m');
+
+    expect(overlay.clear).toHaveBeenCalledTimes(1);
+    expect(app._enqueueInput).toHaveBeenCalledWith('session-1', [
+      { write: 'check logs first', useMux: true },
+      { gap: 120 },
+      { write: '\x1bm' },
+    ]);
+    expect((app._echoPassthroughSessions as Set<string>).size).toBe(0);
+  });
+
+  it('sends bare ESC m when no draft is buffered', () => {
+    const { bar, app } = draftBar('');
+
+    bar.handleAction('alt-m');
+
+    expect(app._enqueueInput).toHaveBeenCalledWith('session-1', [{ write: '\x1bm' }]);
+  });
+
+  it('sends bracketed paste followed by ESC m when _sendComposedPrompt is given ESC m', () => {
+    const { bar, app } = draftBar('');
+
+    expect(bar._sendComposedPrompt('session-1', '先看下日志', '\x1bm')).toBe(true);
+    expect(app._enqueueInput).toHaveBeenCalledWith('session-1', [
+      { write: '\x1b[200~先看下日志\x1b[201~' },
+      { gap: 120 },
+      { write: '\x1bm' },
+    ]);
+  });
+
+  it('is wired at init and on every session switch', () => {
+    const initBody = keyboardSource.match(/\n  init\(\) \{([\s\S]*?)\n  \},/)?.[1] ?? '';
+    const refreshBody = keyboardSource.match(/\n  refreshForActiveSession\(\) \{([\s\S]*?)\n  \},/)?.[1] ?? '';
+    expect(initBody).toContain('this.syncAntigravityKeys();');
+    expect(refreshBody).toContain('this.syncAntigravityKeys();');
+  });
+});
