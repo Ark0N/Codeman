@@ -1136,9 +1136,28 @@ const ANTIGRAVITY: CliEntry = {
     // idle probe tests it against the whole pane, and an answer that QUOTES the spinner row
     // (an agent explaining this entry) would otherwise hold the tab busy while it is on screen.
     // Every `agy` capture draws the spinner at column 0.
+    // Measured on live `agy` 1.5.28 panes (2026-12-11):
+    // - While a turn runs, the footer's left end reads `esc to cancel` at column 0 (unlike
+    //   bash/code-search modes, whose `... · esc to cancel` is indented or mid-line), so
+    //   long step checklists that push the braille spinner above the viewport still read busy.
+    // - When a turn yields while a background command, timer/cron, or subagent is still
+    //   running, `agy` restores `? for shortcuts` on the last row and draws `ActiveItemsModel`
+    //   between the composer's bottom rule and the footer's top rule:
+    //       ──────────────────────────────────────────────
+    //       >
+    //       ──────────────────────────────────────────────
+    //         ● [13:06:22] python3 /mnt/d/Syn/W... running
+    //       ──────────────────────────────────────────────
+    //       ? for shortcuts    auto · Gemini 4 Neon · high
+    //   An overflow indicator (`  ↓ N more`) can sit at row -3, pushing the bottommost active
+    //   item to row -4. With no active items, rows -1..-4 are exclusively chrome (footer,
+    //   rule, `>` composer, rule), so `watchingLines: 4` never reaches transcript prose.
+    //   Wide panes also render `N task(s) · /tasks` or `N subagent(s)` in the footer (row -1).
     workDetect: {
       promptGlyph: '? for sh',
-      workingLine: String.raw`(?:^|\n)[⠀-⣿]  [A-Z][A-Za-z ]{2,30}(?:\.\.\.|…)`,
+      workingLine: String.raw`(?:^|\n)(?:[⠀-⣿]  (?:\d+/\d+ steps · )?[A-Z][A-Za-z0-9 ,/'-]{2,48}(?:\.\.\.|…)|esc to cancel(?:  |\n|$))`,
+      watchingLine: String.raw`(?:^ {0,2}(?:▸ )?● (?:\[(?:\d{2}:\d{2}:\d{2}|n/a)\] )?(.+ running|Agent\((?!.*(?:Done|Killed|Error:)).+)$|(?<=  |· )\d+ task\(s\)(?= · /tasks)|(?<=  |· )\d+ subagent\(s\)(?=$| · ))`,
+      watchingLines: 4,
     },
     // Like codex: an ABSENT config already defaults safe (no bypass flag), so only a
     // SENT config needs the flag forced off — nothing is materialized.

@@ -117,7 +117,7 @@ function feed(session: Session, data: string): void {
 }
 
 /** A session whose mux reports a fixed (or scripted) screen for the pane probe to read. */
-function withFakePane(screen: string | (() => string), mode: 'claude' | 'codex' = 'claude'): Session {
+function withFakePane(screen: string | (() => string), mode: 'claude' | 'codex' | 'antigravity' = 'claude'): Session {
   const read = typeof screen === 'function' ? screen : () => screen;
   const mux = {
     isAvailable: () => true,
@@ -469,5 +469,134 @@ describe('the registry pattern Claude declares', () => {
     // Plan-usage and context figures live one row above the footer and carry numbers.
     const statusLine = '  ~/innovi/gtd-board [main] Opus 5 (1M context) high ctx: 10% 5h: 48% (32m) 7d: 15% (6d10h)';
     expect(CLAUDE_WATCHING.test(statusLine)).toBe(false);
+  });
+});
+
+describe('watching detection for Antigravity (agy)', () => {
+  const AGY_WATCHING = compileVersionRegex(getCli('antigravity')!.capabilities.workDetect!.watchingLine!)!;
+  const AGY_TAIL = getCli('antigravity')!.capabilities.workDetect!.watchingLines!;
+  const AGY_RULE = '─'.repeat(46);
+  const AGY_FOOTER_REST = '? for shortcuts    auto · Gemini 4 Neon · high';
+  const AGY_TURN_END = `${AGY_RULE}\x1b[m\r\n\x1b[90m${AGY_FOOTER_REST}\r`;
+
+  const AGY_WITH_BG_TASK = [
+    '  正在重出新版加密图，完成后继续。',
+    AGY_RULE,
+    '>',
+    AGY_RULE,
+    '  ● [13:06:22] W3_PACK_LOG=1 W3_CLO... running',
+    AGY_RULE,
+    AGY_FOOTER_REST,
+    '',
+  ].join('\n');
+
+  const AGY_WITH_OVERFLOW = [
+    AGY_RULE,
+    '>',
+    AGY_RULE,
+    '  ● [13:00:01] task 1 running',
+    '  ● [13:00:05] task 2 running',
+    '  ↓ 2 more',
+    AGY_RULE,
+    AGY_FOOTER_REST,
+    '',
+  ].join('\n');
+
+  const AGY_WITH_SUBAGENT = [
+    AGY_RULE,
+    '>',
+    AGY_RULE,
+    '  ● Agent(Codebase Researcher) · 3 steps',
+    AGY_RULE,
+    AGY_FOOTER_REST,
+    '',
+  ].join('\n');
+
+  const AGY_AT_REST = [
+    '  ● [13:06:22] fake transcript line running',
+    AGY_RULE,
+    '>',
+    AGY_RULE,
+    AGY_FOOTER_REST,
+    '',
+  ].join('\n');
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('compiles through the config-regex guard and declares a 4-row chrome window', () => {
+    expect(compileVersionRegex(getCli('antigravity')!.capabilities.workDetect!.watchingLine!)).not.toBeNull();
+    expect(AGY_TAIL).toBe(4);
+  });
+
+  it('reads running background tasks, focused rows, overflowed trays, subagents, and footer chips', () => {
+    expect(watchingLabel(AGY_WITH_BG_TASK, AGY_WATCHING, AGY_TAIL)).toBe('W3_PACK_LOG=1 W3_CLO... running');
+    expect(watchingLabel(AGY_WITH_OVERFLOW, AGY_WATCHING, AGY_TAIL)).toBe('task 2 running');
+    expect(watchingLabel(AGY_WITH_BG_TASK.replace('  ● [13:06:22]', '▸ ● [n/a]'), AGY_WATCHING, AGY_TAIL)).toBe(
+      'W3_PACK_LOG=1 W3_CLO... running'
+    );
+    expect(watchingLabel(AGY_WITH_SUBAGENT, AGY_WATCHING, AGY_TAIL)).toBe('Agent(Codebase Researcher) · 3 steps');
+    expect(
+      watchingLabel(
+        AGY_WITH_SUBAGENT.replace('Agent(Codebase Researcher) · 3 steps', 'Agent(Long Truncated Role...'),
+        AGY_WATCHING,
+        AGY_TAIL
+      )
+    ).toBe('Agent(Long Truncated Role...');
+
+    const footerTasks = [AGY_RULE, '>', AGY_RULE, '? for shortcuts   2 task(s) · /tasks · Gemini 4 Neon'].join('\n');
+    expect(watchingLabel(footerTasks, AGY_WATCHING, AGY_TAIL)).toBe('2 task(s)');
+
+    const footerSubagents = [AGY_RULE, '>', AGY_RULE, '? for shortcuts   auto · 1 subagent(s) · Gemini 4 Neon'].join(
+      '\n'
+    );
+    expect(watchingLabel(footerSubagents, AGY_WATCHING, AGY_TAIL)).toBe('1 subagent(s)');
+  });
+
+  it('ignores finished tasks, finished subagents, composer drafts, and transcript lines at rest', () => {
+    for (const finished of [
+      '  ● [13:06:22] build.py completed',
+      '  ● [13:06:22] build.py failed (exit 1)',
+      '  ● [13:06:22] build.py cancelled',
+      '  ● Agent(Codebase Researcher) · Done',
+      '  ● Agent(Codebase Researcher) · Killed',
+      '  ● Agent(Codebase Researcher) · Error: timed out',
+    ]) {
+      const paneText = [AGY_RULE, '>', AGY_RULE, finished, AGY_RULE, AGY_FOOTER_REST].join('\n');
+      expect(watchingLabel(paneText, AGY_WATCHING, AGY_TAIL)).toBeNull();
+    }
+
+    // Transcript sits at row -5 when no ActiveItemsModel tray is drawn, outside the 4-row window.
+    expect(watchingLabel(AGY_AT_REST, AGY_WATCHING, AGY_TAIL)).toBeNull();
+
+    // User typing "running" into the composer must not trigger watching.
+    const composerDraft = [AGY_RULE, '> check why the job is still running', AGY_RULE, AGY_FOOTER_REST].join('\n');
+    expect(watchingLabel(composerDraft, AGY_WATCHING, AGY_TAIL)).toBeNull();
+  });
+
+  it('sets session.watching when an agy turn yields with a background task and clears it when done', () => {
+    vi.useFakeTimers();
+    let screen = AGY_WITH_BG_TASK;
+    const session = withFakePane(() => screen, 'antigravity');
+    (session as unknown as { _status: string })._status = 'busy';
+    const changes: Array<string | null> = [];
+    session.on('watchingChanged', () => changes.push(session.watching));
+
+    feed(session, AGY_TURN_END);
+    vi.advanceTimersByTime(IDLE_SILENCE_MS + 5000);
+
+    expect(session.status).toBe('idle');
+    expect(session.watching).toBe('W3_PACK_LOG=1 W3_CLO... running');
+    expect(changes).toEqual(['W3_PACK_LOG=1 W3_CLO... running']);
+
+    // Background task finishes and agy repaints the footer without the tray.
+    screen = AGY_AT_REST;
+    feed(session, AGY_TURN_END);
+    vi.advanceTimersByTime(IDLE_SILENCE_MS + 5000);
+
+    expect(session.status).toBe('idle');
+    expect(session.watching).toBeNull();
+    expect(changes).toEqual(['W3_PACK_LOG=1 W3_CLO... running', null]);
   });
 });
