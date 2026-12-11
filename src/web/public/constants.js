@@ -2202,7 +2202,7 @@ function computeRewriteScrollLine(input) {
  * a `/g` regex, so {@link absoluteFilePathPattern} mints a fresh one per call.
  */
 const FILE_PATH_LINK_PATTERN =
-  /(\/(?:home|Users|tmp|var|private|opt|mnt|srv|media|data|workspace)\/[^\s"'<>|;&\n\x00-\x1f]*\.(?:log|txt|json|markdown|md|ya?ml|csv|tsv|xml|sh|py|tsx|ts|jsx|js|mjs|cjs|css|html?|toml|ini|conf|sql|diff|patch|png|jpe?g|gif|webp|avif|bmp|ico|svg|pdf|docx|pptx|xlsx|zip|mp4|webm|mov|m4v|ogv|mp3|wav))\b/g;
+  /(\/(?:home|Users|tmp|var|private|opt|mnt|srv|media|data|workspace)\/[^\s"'`<>|;&()[\]{}\u3000-\u3002\u3008-\u3011\u3014-\u301b\uff01-\uff07\uff0a-\uff0c\uff1a-\uff1f\u2018-\u201f\u2026\u2014\u2013·•\n\x00-\x1f]*?\.(?:log|txt|jsonc|json|markdown|mdx|md|ya?ml|csv|tsv|xml|bash|zsh|fish|sh|py|tsx|ts|jsx|js|mjs|cjs|scss|less|css|html?|toml|ini|cfg|conf|sql|diff|patch|lua|go|rs|java|kt|swift|cpp|hpp|cc|cs|rb|php|vue|svelte|rst|adoc|graphql|proto|tf|gradle|bat|ps1|cmd|png|jpe?g|gif|webp|avif|bmp|ico|svg|pdf|docx|doc|pptx|ppt|xlsx|xls|zip|mp4|webm|mov|m4v|ogv|mp3|wav|ogg|oga|m4a|aac|flac|opus))\b/g;
 
 /** A fresh, zero-state instance of {@link FILE_PATH_LINK_PATTERN}. */
 function absoluteFilePathPattern() {
@@ -2255,10 +2255,72 @@ function previewsInFileViewer(filePath) {
  * {@link findFilePathLinks}.
  */
 const RELATIVE_FILE_PATH_LINK_PATTERN =
-  /(^|[\s"'`(\[{<>=,])((?![^\s"'`<>|;&()[\]{}=,\n\x00-\x1f]*:\/\/)(?:~\/|[^\s"'`<>|;&()[\]{}=,\/~\n\x00-\x1f])[^\s"'`<>|;&()[\]{}=,\n\x00-\x1f]*\.(?:log|txt|json|markdown|md|ya?ml|csv|tsv|xml|sh|py|tsx|ts|jsx|js|mjs|cjs|css|html?|toml|ini|conf|sql|diff|patch|png|jpe?g|gif|webp|avif|bmp|ico|svg|pdf|docx|pptx|xlsx|zip|mp4|webm|mov|m4v|ogv|mp3|wav))\b/g;
+  /(^|[\s"'`*(\[{<>=,:;\u3000-\u3002\u3008-\u3011\u3014-\u301b\uff01-\uff09\uff0a-\uff0c\uff1a-\uff1f\u2018-\u201f\u2026\u2014\u2013·•])((?![^\s"'`*<>|;&()[\]{}=,\u3000-\u3002\u3008-\u3011\u3014-\u301b\uff01-\uff07\uff0a-\uff0c\uff1a-\uff1f\u2018-\u201f\u2026\u2014\u2013·•\n\x00-\x1f]*:\/\/)(?:~\/|[^\s"'`*<>|;&()[\]{}=,\/~:\u3000-\u3002\u3008-\u3011\u3014-\u301b\uff01-\uff09\uff0a-\uff0c\uff1a-\uff1f\u2018-\u201f\u2026\u2014\u2013·•\n\x00-\x1f])[^\s"'`*<>|;&()[\]{}=,\u3000-\u3002\u3008-\u3011\u3014-\u301b\uff01-\uff07\uff0a-\uff0c\uff1a-\uff1f\u2018-\u201f\u2026\u2014\u2013·•\n\x00-\x1f]*?\.(?:log|txt|jsonc|json|markdown|mdx|md|ya?ml|csv|tsv|xml|bash|zsh|fish|sh|py|tsx|ts|jsx|js|mjs|cjs|scss|less|css|html?|toml|ini|cfg|conf|sql|diff|patch|lua|go|rs|java|kt|swift|cpp|hpp|cc|cs|rb|php|vue|svelte|rst|adoc|graphql|proto|tf|gradle|bat|ps1|cmd|png|jpe?g|gif|webp|avif|bmp|ico|svg|pdf|docx|doc|pptx|ppt|xlsx|xls|zip|mp4|webm|mov|m4v|ogv|mp3|wav|ogg|oga|m4a|aac|flac|opus))\b/g;
 
 /** The `(?:log|txt|…)` extension group, read off the rooted pattern so it cannot drift. */
 const FILE_LINK_EXTENSION_GROUP = /\\\.(\(\?:[^()]*\))\)\\b$/.exec(FILE_PATH_LINK_PATTERN.source)[1];
+
+/** Extensions allowed ONLY when the path has a `/` or `\` separator (avoid bare `a.c` / `v.h` / `x.j`). */
+const PATH_ONLY_EXTENSION_GROUP = '(?:c|h|j)';
+const FULL_PATH_EXTENSION_GROUP = `(?:${FILE_LINK_EXTENSION_GROUP.slice(3, -1)}|c|h|j)`;
+
+/** CJK sentence punctuation / brackets that delimit paths (preserves balanced `（）` inside names). */
+const CJK_PATH_STOP_CLASS = '\u3000-\u3002\u3008-\u3011\u3014-\u301b\uff01-\uff07\uff0a-\uff0c\uff1a-\uff1f\u2018-\u201f\u2026\u2014\u2013·•';
+const CJK_PATH_BOUNDARY_CLASS = `${CJK_PATH_STOP_CLASS}\uff08\uff09`;
+
+/** Common framework/library brand names and code member expressions that are NOT bare local filenames. */
+const NON_FILE_BARE_NAMES = new Set([
+  'three.js', 'node.js', 'vue.js', 'react.js', 'next.js', 'nuxt.js', 'express.js',
+  'd3.js', 'chart.js', 'pixi.js', 'babylon.js', 'paper.js', 'moment.js', 'anime.js',
+  'tone.js', 'alpine.js', 'solid.js', 'ember.js', 'backbone.js', 'reveal.js', 'marked.js',
+  'highlight.js', 'prism.js', 'p5.js', 'konva.js', 'fabric.js', 'leaflet.js', 'echarts.js',
+  'popper.js', 'day.js', 'lodash.js', 'rx.js', 'pdf.js', 'video.js', 'howler.js',
+  'matter.js', 'cannon.js', 'ammo.js', 'rapier.js', 'phaser.js', 'gsap.js', 'electron.js',
+  'deno.js', 'bun.js', 'vite.js', 'astro.js', 'svelte.js', 'angular.js', 'jquery.js',
+  'handlebars.js', 'mustache.js', 'passport.js', 'sequelize.js', 'mongoose.js', 'prisma.js',
+  'apollo.js', 'xterm.js', 'console.log', 'math.log', 'res.json', 'req.json',
+  'response.json', 'window.js', 'document.xml',
+]);
+
+/** Leading Chinese glue words that sometimes directly precede an ASCII relative path without a space. */
+const LEADING_CJK_GLUE_BEFORE_ASCII_PATH =
+  /^(?:持久化在|同步至|沉淀至|详见|参考|位于|打开|查看|读取|写入|编辑|修改|更新|删除|生成|输出|保存|运行|执行|预览|进入|覆盖|安装|导入|路径|文件|目录|见|在|看|从|到|把|将|对|给|由|用|向|进|读|写|改|查)(?=(?:\.{1,2}\/|~\/|\.[a-zA-Z]|[A-Za-z][A-Za-z0-9._-]*\/|[A-Za-z][A-Za-z0-9_-]*\.[A-Za-z0-9]+$))/;
+
+/** Strip unmatched full-width `）` (or truncate at the first unmatched `）`) so outer `（path）` stays clean while `方案（客户版）.docx` stays intact. */
+function trimUnbalancedFullWidthParens(raw) {
+  let depth = 0;
+  let cut = raw.length;
+  for (let i = 0; i < raw.length; i++) {
+    const ch = raw[i];
+    if (ch === '\uff08') depth += 1;
+    else if (ch === '\uff09') {
+      if (depth === 0) {
+        cut = i;
+        break;
+      }
+      depth -= 1;
+    }
+  }
+  return raw.slice(0, cut);
+}
+
+function isFalsePositiveFilePath(path, fullText, index) {
+  if (!path || /[*?]/.test(path)) return true;
+  const hasSep = path.includes('/') || path.includes('\\');
+  // Email addresses like `user@example.sh` are never relative file paths.
+  if (!hasSep && path.includes('@')) return true;
+  if (!hasSep) {
+    const lower = path.toLowerCase();
+    if (NON_FILE_BARE_NAMES.has(lower)) return true;
+    // Method/function call immediately followed by `(` (e.g., `console.log(`, `obj.json(`).
+    if (fullText[index + path.length] === '(') return true;
+    // Preceded directly by a dot in code (`this.config.json` vs `obj.foo.js` -> allow multi-dot config files,
+    // but block `foo.bar.log(` already caught above).
+  }
+  // Reject unbalanced full-width parentheses inside a file path.
+  if (trimUnbalancedFullWidthParens(path) !== path) return true;
+  return false;
+}
 
 /**
  * Every linkable file path in `text`, sorted by position. Spaced candidates
@@ -2283,7 +2345,7 @@ function findFilePathLinks(text) {
   // `?img=b.png` belong to the URL link, not to a second, overlapping file link.
   // (`file:///home/x.png` is not one of them: its path is the file.)
   const urls = [];
-  const webUrlPattern = /\bhttps?:\/\/\S+/gi;
+  const webUrlPattern = new RegExp(`\\b(?:https?|wss?|ftp):\\/\\/[^\\s"'` + '`' + `<>()\\[\\]{}${CJK_PATH_BOUNDARY_CLASS}]+`, 'gi');
   let match;
   while ((match = webUrlPattern.exec(value)) !== null) urls.push({ index: match.index, path: match[0] });
   const inUrl = (index, length) => urls.some((u) => index < u.index + u.path.length && u.index < index + length);
@@ -2303,40 +2365,203 @@ function findFilePathLinks(text) {
   let lineStart = 0;
   for (const line of value.split('\n')) {
     reserve(spacedFilePathOnLine(line), lineStart);
-    // Parentheses bound an inline path just as a whole line bounds a standalone path.
-    const parenthesised = /\(([^()\r\n]{1,1000})\)/g;
+    // Parentheses (ASCII and full-width) bound an inline path just as a whole line bounds a standalone path.
+    const parenthesised = /\(([^()\r\n]{1,1000})\)|\uff08([^\uff08\uff09\r\n]{1,1000})\uff09/g;
     while ((match = parenthesised.exec(line)) !== null) {
-      if (opensBashCall(line, match.index)) continue;
-      reserve(spacedFilePathOnLine(match[1], { parenthesised: true }), lineStart + match.index + 1);
+      if (match[1] !== undefined && opensBashCall(line, match.index)) continue;
+      const inner = match[1] !== undefined ? match[1] : match[2];
+      reserve(spacedFilePathOnLine(inner, { parenthesised: true }), lineStart + match.index + 1);
     }
     lineStart += line.length + 1;
   }
-  const absolute = absoluteFilePathPattern();
-  while ((match = absolute.exec(value)) !== null) {
-    if (!inUrl(match.index, match[1].length) && !isReserved(match.index, match[1].length)) {
-      found.push({ path: match[1], index: match.index });
-    }
-  }
-  const relative = new RegExp(RELATIVE_FILE_PATH_LINK_PATTERN.source, 'g');
-  while ((match = relative.exec(value)) !== null) {
-    const path = match[2];
+
+  // 1. WSL UNC file paths (`\\wsl.localhost\Ubuntu\...\notes.md`, `\\wsl$\Ubuntu\...\a.html`)
+  const wslUncFile = new RegExp(
+    `(^|[\\s"'` + '`' + `(\\[{<>=,:;${CJK_PATH_BOUNDARY_CLASS}\\u4e00-\\u9fff])(\\\\\\\\wsl(?:\\.localhost|\\$)\\\\[^\\\\\\s"'` + '`' + `<>|;&()\\[\\]{}=,:;${CJK_PATH_BOUNDARY_CLASS}\\n\\x00-\\x1f]+\\\\[^\\s"'` + '`' + `<>|;&()\\[\\]{}=,:;${CJK_PATH_STOP_CLASS}\\n\\x00-\\x1f]*?\\.${FULL_PATH_EXTENSION_GROUP})\\b(?![/\\\\])`,
+    'gi'
+  );
+  while ((match = wslUncFile.exec(value)) !== null) {
+    const candidate = match[2];
     const index = match.index + match[1].length;
-    if (overlaps(index, path.length) || inUrl(index, path.length) || isReserved(index, path.length)) continue;
+    if (
+      overlaps(index, candidate.length) ||
+      inUrl(index, candidate.length) ||
+      isReserved(index, candidate.length) ||
+      isFalsePositiveFilePath(candidate, value, index)
+    ) continue;
+    found.push({ path: candidate, index });
+  }
+
+  // 2. Windows drive file paths (`D:\Syn\...\index.html`, `C:/Users/.../a.lua`)
+  const windows = new RegExp(
+    `(^|[\\s"'` + '`' + `(\\[{<>=,:;${CJK_PATH_BOUNDARY_CLASS}\\u4e00-\\u9fff])([a-z]:[\\\\/][^\\s"'` + '`' + `<>|;&()\\[\\]{}=,:;${CJK_PATH_STOP_CLASS}\\n\\x00-\\x1f]*?\\.${FULL_PATH_EXTENSION_GROUP})\\b(?![/\\\\])`,
+    'gi'
+  );
+  while ((match = windows.exec(value)) !== null) {
+    const candidate = match[2];
+    const index = match.index + match[1].length;
+    if (
+      overlaps(index, candidate.length) ||
+      inUrl(index, candidate.length) ||
+      isReserved(index, candidate.length) ||
+      isFalsePositiveFilePath(candidate, value, index)
+    ) continue;
+    found.push({ path: candidate, index });
+  }
+
+  // 3. Rooted POSIX / WSL file paths (`/mnt/d/.../index.html`, `/home/.../a.c`)
+  const absolute = new RegExp(
+    `(\\/(?:${FILE_LINK_ROOT_GROUP})\\/[^\\s"'` + '`' + `<>|;&()\\[\\]{}${CJK_PATH_STOP_CLASS}\\n\\x00-\\x1f]*?\\.${FULL_PATH_EXTENSION_GROUP})\\b(?![/\\\\])`,
+    'g'
+  );
+  while ((match = absolute.exec(value)) !== null) {
+    const candidate = match[1];
+    if (
+      overlaps(match.index, candidate.length) ||
+      inUrl(match.index, candidate.length) ||
+      isReserved(match.index, candidate.length) ||
+      isFalsePositiveFilePath(candidate, value, match.index)
+    ) continue;
+    found.push({ path: candidate, index: match.index });
+  }
+
+  // 4. Home-relative (`~/...`) and relative file paths (`docs/a.md`, `报告/22_xxx.md`, `src/a.c`, `index.html`)
+  const relative = new RegExp(RELATIVE_FILE_PATH_LINK_PATTERN.source + '(?![/\\\\])', 'g');
+  while ((match = relative.exec(value)) !== null) {
+    let path = match[2];
+    let index = match.index + match[1].length;
+    // Strip glued Chinese prose prefix before an ASCII relative path (e.g. `见docs/a.md` -> `docs/a.md`)
+    // or any CJK immediately before `./`, `../`, `~/`, `.hidden/`.
+    const explicitDotRel = /^([\u4e00-\u9fff]+)(?=(?:\.{1,2}\/|~\/|\.[a-z][a-z0-9_-]*\/))/.exec(path);
+    if (explicitDotRel) {
+      index += explicitDotRel[1].length;
+      path = path.slice(explicitDotRel[1].length);
+    } else {
+      const glue = LEADING_CJK_GLUE_BEFORE_ASCII_PATH.exec(path);
+      if (glue) {
+        index += glue[0].length;
+        path = path.slice(glue[0].length);
+      }
+    }
+    if (
+      overlaps(index, path.length) ||
+      inUrl(index, path.length) ||
+      isReserved(index, path.length) ||
+      isFalsePositiveFilePath(path, value, index)
+    ) continue;
     found.push({ path, index });
   }
-  const folders = new RegExp(FOLDER_PATH_LINK_PATTERN.source, 'g');
-  while ((match = folders.exec(value)) !== null) {
-    const path = folderLinkPath(match[2]);
+
+  // 4b. Relative paths with a slash ending in single-letter code extensions (`.c`, `.h`, `.j`)
+  const relativeShortExt = new RegExp(
+    `(^|[\\s"'` + '`' + `(\\[{<>=,:;${CJK_PATH_BOUNDARY_CLASS}])((?![^\\s"'` + '`' + `<>|;&()\\[\\]{}=,${CJK_PATH_STOP_CLASS}\\n\\x00-\\x1f]*:\\/\\/)(?:~\\/|[^\\s"'` + '`' + `<>|;&()\\[\\]{}=,\\/~:${CJK_PATH_BOUNDARY_CLASS}\\n\\x00-\\x1f])[^\\s"'` + '`' + `<>|;&()\\[\\]{}=,${CJK_PATH_STOP_CLASS}\\n\\x00-\\x1f]*\\/[^\\s"'` + '`' + `<>|;&()\\[\\]{}=,\\/${CJK_PATH_STOP_CLASS}\\n\\x00-\\x1f]+\\.${PATH_ONLY_EXTENSION_GROUP})\\b(?![/\\\\])`,
+    'g'
+  );
+  while ((match = relativeShortExt.exec(value)) !== null) {
+    let path = match[2];
+    let index = match.index + match[1].length;
+    const glue = LEADING_CJK_GLUE_BEFORE_ASCII_PATH.exec(path);
+    if (glue) {
+      index += glue[0].length;
+      path = path.slice(glue[0].length);
+    }
+    if (
+      overlaps(index, path.length) ||
+      inUrl(index, path.length) ||
+      isReserved(index, path.length) ||
+      isFalsePositiveFilePath(path, value, index)
+    ) continue;
+    found.push({ path, index });
+  }
+
+  // 5. WSL UNC & Windows drive folder paths (`\\wsl$\Ubuntu\mnt\d\Syn\docs\`, `D:\Syn\ORPG项目总包\docs\`, `D:\Syn\ORPG项目总包\docs\美术破局`)
+  const wslUncFolders = new RegExp(
+    `(^|[\\s"'` + '`' + `(\\[{<>=,:;${CJK_PATH_BOUNDARY_CLASS}\\u4e00-\\u9fff])(\\\\\\\\wsl(?:\\.localhost|\\$)\\\\[^\\\\\\s"'` + '`' + `<>|;&()\\[\\]{}=,:;${CJK_PATH_BOUNDARY_CLASS}\\n\\x00-\\x1f]+\\\\[^\\s"'` + '`' + `<>|;&()\\[\\]{}=,:;${CJK_PATH_STOP_CLASS}\\n\\x00-\\x1f]+)`,
+    'gi'
+  );
+  while ((match = wslUncFolders.exec(value)) !== null) {
+    const raw = trimUnbalancedFullWidthParens(match[2]).replace(/[.,:;!?'"$#]+$/, '');
     const index = match.index + match[1].length;
+    if (!raw) continue;
+    const hit = found.find((f) => index < f.index + f.path.length && f.index < index + raw.length);
+    if (hit) {
+      if (hit.index + hit.path.length < wslUncFolders.lastIndex) {
+        wslUncFolders.lastIndex = Math.max(hit.index + hit.path.length, match.index + 1);
+      }
+      continue;
+    }
+    if (inUrl(index, raw.length) || isReserved(index, raw.length)) continue;
+    if (raw.endsWith('\\') || /^\.?[^.]+$/.test(raw.slice(raw.lastIndexOf('\\') + 1))) {
+      found.push({ path: raw, index, folder: true });
+    }
+  }
+  const windowsFolders = new RegExp(
+    `(^|[\\s"'` + '`' + `(\\[{<>=,:;${CJK_PATH_BOUNDARY_CLASS}\\u4e00-\\u9fff])([a-z]:[\\\\/][^\\s"'` + '`' + `<>|;&()\\[\\]{}=,:;${CJK_PATH_STOP_CLASS}\\n\\x00-\\x1f]*)`,
+    'gi'
+  );
+  while ((match = windowsFolders.exec(value)) !== null) {
+    const index = match.index + match[1].length;
+    const path = windowsFolderLinkPath(match[2]);
+    const rawLen = match[2].length;
+    const hit = found.find((f) => index < f.index + f.path.length && f.index < index + rawLen);
+    if (hit) {
+      if (hit.index + hit.path.length < windowsFolders.lastIndex) {
+        windowsFolders.lastIndex = Math.max(hit.index + hit.path.length, match.index + 1);
+      }
+      continue;
+    }
     if (!path || overlaps(index, path.length) || inUrl(index, path.length) || isReserved(index, path.length)) continue;
     found.push({ path, index, folder: true });
+  }
+
+  // 6. POSIX / WSL / relative folder paths (`/mnt/d/.../docs`, `~/renders`, `docs/effects/`)
+  const folders = new RegExp(FOLDER_PATH_LINK_PATTERN.source, 'g');
+  while ((match = folders.exec(value)) !== null) {
+    let candidate = match[2];
+    let index = match.index + match[1].length;
+    // If this token started before an earlier file link (e.g. `foo.md以及.agents/skills/`),
+    // advance past the overlapping link so a trailing folder isn't masked by it.
+    let shifted = true;
+    while (shifted && candidate) {
+      shifted = false;
+      const hit = found.find((f) => index < f.index + f.path.length && f.index < index + candidate.length);
+      if (hit && hit.index + hit.path.length > index && hit.index + hit.path.length < index + candidate.length) {
+        const cut = hit.index + hit.path.length - index;
+        index += cut;
+        candidate = candidate.slice(cut);
+        shifted = true;
+      }
+    }
+    const explicitDotRel = /^([\u4e00-\u9fff]+)(?=(?:\.{1,2}\/|~\/|\.[a-z][a-z0-9_-]*\/))/.exec(candidate);
+    if (explicitDotRel) {
+      index += explicitDotRel[1].length;
+      candidate = candidate.slice(explicitDotRel[1].length);
+    } else {
+      const glue = LEADING_CJK_GLUE_BEFORE_ASCII_PATH.exec(candidate);
+      if (glue) {
+        index += glue[0].length;
+        candidate = candidate.slice(glue[0].length);
+      }
+    }
+    const path = folderLinkPath(candidate);
+    if (!path || overlaps(index, path.length) || inUrl(index, path.length) || isReserved(index, path.length)) continue;
+    found.push({ path, index, folder: true });
+  }
+
+  for (const hit of found) {
+    if (!hit.folder && /\.html?$/i.test(hit.path)) {
+      const fragment = new RegExp(`^#[^\\s"'` + '`' + `<>|;&()\\[\\]{}${CJK_PATH_BOUNDARY_CLASS}]+`).exec(
+        value.slice(hit.index + hit.path.length)
+      );
+      if (fragment) hit.path += fragment[0];
+    }
   }
   return found.sort((a, b) => a.index - b.index);
 }
 
 /** Labels that explicitly identify a path, for {@link spacedFilePathOnLine}. */
 const SPACED_FILE_PATH_LABEL_PATTERN =
-  /^(?:path|files?|saved (?:to|as)|wrote|written to|output|created|location|attachment):[ \t]*$/i;
+  /^(?:(?:path|files?|saved (?:to|as)|wrote|written to|output|created|location|attachment):[ \t]*|(?:路径|文件|预览页|说明文档|目录|地址|输出|位置|保存(?:到|至))[：:][ \t]*)$/i;
 
 /**
  * True when the `(` at `open` starts a `Bash(` tool row, which holds a command rather than
@@ -2401,13 +2626,16 @@ function opensBashCall(text, open) {
  */
 function spacedFilePathOnLine(line, options = {}) {
   const text = String(line || '');
-  const prefix = /^[ \t]*((?:\d{1,3}[.)]|[-*•])[ \t]+)?((?:[A-Za-z][\w-]{0,30}(?: [\w-]{1,30}){0,3}):[ \t]+)?/.exec(text);
+  const prefix = /^[ \t]*((?:\d{1,3}[.)]|[-*•])[ \t]+)?((?:[A-Za-z][\w-]{0,30}(?: [\w-]{1,30}){0,3}:[ \t]+|[\u4e00-\u9fff]{1,12}[：:][ \t]*))?/.exec(text);
   const index = prefix[0].length;
-  const path = text.slice(index).trimEnd().replace(/[.,;:!?]$/, '');
+  const original = trimUnbalancedFullWidthParens(text.slice(index).trimEnd()).replace(/[.,;:!?。，；：！？]$/, '');
+  const windowsDrive = /^[a-z]:[\\/]/i.test(original);
+  const path = windowsDrive ? original.replace(/\\/g, '/') : original;
   if (!path.includes(' ') || !path.includes('/') || path.length > 1000) return null;
+  if (/[\u3000-\u3002\u3008-\u3011\u3014-\u301b\uff01-\uff07\uff0a-\uff0c\uff1a-\uff1f\u2018-\u201f\u2026\u2014\u2013·•]/.test(path)) return null;
   // After a label, only a path label introduces a path; with no label, only an
   // absolute path may stand alone. `Error: /a/b contains c.md` is prose.
-  if (prefix[2] ? !SPACED_FILE_PATH_LABEL_PATTERN.test(prefix[2]) : !path.startsWith('/')) return null;
+  if (prefix[2] ? !SPACED_FILE_PATH_LABEL_PATTERN.test(prefix[2]) : !path.startsWith('/') && !windowsDrive) return null;
   if (!PATH_TOKEN_ENDS_WITH_EXTENSION.test(path)) return null;
   // A run of spaces is a column gap (`git status`, `ls -l`), not a name.
   if (/[\t"'`<>|;&\x00-\x1f\\]/.test(path) || path.includes('://') || path.includes('  ')) return null;
@@ -2441,8 +2669,8 @@ function spacedFilePathOnLine(line, options = {}) {
     if (SPACED_PATH_PROSE_WORD.test(word)) return null;
   }
   if (words.slice(1).some((word) => /^(?:\/|~\/|\.{1,2}\/)/.test(word))) return null;
-  const rooted = SPACED_PATH_ROOT.test(path) || path.startsWith('~/');
-  const segments = path.replace(/^(?:~?\/|(?:\.\.?\/)+)/, '').split('/');
+  const rooted = windowsDrive || SPACED_PATH_ROOT.test(path) || path.startsWith('~/');
+  const segments = path.replace(/^(?:[a-z]:\/|~?\/|(?:\.\.?\/)+)/i, '').split('/');
   const link = (rooted || !path.startsWith('/')) && segments.every((seg) => seg && seg !== '.' && seg !== '..');
   // A path label vouches that a path follows, not for the words before it: when
   // only the last word holds a `/` (`Wrote: 120 lines to src/foo.ts`), the spaces
@@ -2452,7 +2680,7 @@ function spacedFilePathOnLine(line, options = {}) {
   // Reserve an unlinkable span only when it still reads as a path to its end;
   // otherwise leave the line to the ordinary detectors.
   if (!link && !words[words.length - 1].includes('/')) return null;
-  return { path, index, link };
+  return { path: original, index, link };
 }
 
 /**
@@ -2470,7 +2698,20 @@ function spacedFilePathOnLine(line, options = {}) {
  * {@link findFilePathLinks}.
  */
 const FOLDER_PATH_LINK_PATTERN =
-  /(^|[\s"'`(\[{<>=,:])((?:\/(?:home|Users|tmp|var|private|opt|mnt|srv|media|data|workspace)\/|~\/|(?![^\s"'`<>|;&()[\]{}=,:\n\x00-\x1f]*:\/\/)[^\s"'`<>|;&()[\]{}=,:\/~\n\x00-\x1f])[^\s"'`<>|;&()[\]{}=,:\n\x00-\x1f]*)/g;
+  /(^|[\s"'`(\[{<>=,:;\u3000-\u3002\u3008-\u3011\u3014-\u301b\uff01-\uff09\uff0a-\uff0c\uff1a-\uff1f\u2018-\u201f\u2026\u2014\u2013·•])((?:\/(?:home|Users|tmp|var|private|opt|mnt|srv|media|data|workspace)\/|~\/|(?![^\s"'`<>|;&()[\]{}=,:\u3000-\u3002\u3008-\u3011\u3014-\u301b\uff01-\uff07\uff0a-\uff0c\uff1a-\uff1f\u2018-\u201f\u2026\u2014\u2013·•\n\x00-\x1f]*:\/\/)[^\s"'`<>|;&()[\]{}=,:\/~\u3000-\u3002\u3008-\u3011\u3014-\u301b\uff01-\uff09\uff0a-\uff0c\uff1a-\uff1f\u2018-\u201f\u2026\u2014\u2013·•\n\x00-\x1f])[^\s"'`<>|;&()[\]{}=,:\u3000-\u3002\u3008-\u3011\u3014-\u301b\uff01-\uff07\uff0a-\uff0c\uff1a-\uff1f\u2018-\u201f\u2026\u2014\u2013·•\n\x00-\x1f]*)/g;
+
+/**
+ * A Windows drive folder candidate (`D:\Syn\docs\` or `D:\Syn\docs\美术破局`) as a folder link, or null.
+ */
+function windowsFolderLinkPath(candidate) {
+  const path = trimUnbalancedFullWidthParens(String(candidate || '')).replace(/[.,:;!?'"$#]+$/, '');
+  if (!/^[a-z]:[\\/]/i.test(path)) return null;
+  if (/^[a-z]:[\\/]$/i.test(path)) return path;
+  if (path.endsWith('\\') || path.endsWith('/')) return path;
+  const lastSep = Math.max(path.lastIndexOf('\\'), path.lastIndexOf('/'));
+  const last = path.slice(lastSep + 1);
+  return /^\.?[^.]+$/.test(last) ? path : null;
+}
 
 /**
  * A {@link FOLDER_PATH_LINK_PATTERN} candidate as a folder link, or null.
@@ -2483,9 +2724,12 @@ const FOLDER_PATH_LINK_PATTERN =
 function folderLinkPath(candidate) {
   // `$` and `#` too: a shell prompt (`user@host:~/proj$ `, `root@c:/app# `) ends
   // its cwd with one. A folder whose name really ends in one links one short.
-  const path = String(candidate || '').replace(/[.,:;!?'"$#]+$/, '');
+  let path = trimUnbalancedFullWidthParens(String(candidate || '')).replace(/[.,:;!?'"$#]+$/, '');
   if (!path || path === '~/' || /^\/[^/]+\/$/.test(path)) return null;
-  if (path.endsWith('/')) return /[^/.]/.test(path) ? path : null;
+  if (path.endsWith('/')) {
+    if (/^(?:[A-Z0-9]\/)+$/.test(path)) return null;
+    return /[^/.]/.test(path) ? path : null;
+  }
   if (!path.startsWith('/') && !path.startsWith('~/')) return null;
   const last = path.slice(path.lastIndexOf('/') + 1);
   return /^\.?[^.]+$/.test(last) ? path : null;
