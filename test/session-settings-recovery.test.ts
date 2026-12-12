@@ -47,6 +47,7 @@ describe('restoreMuxSessions() hands back every persisted user setting', () => {
     ['auto-resume', /session\.restoreAutoResume\(/],
     ['nice priority', /session\.setNice\(/],
     ['git fetch', /gitFetchEnabled:\s*savedState\?\.gitFetchEnabled/],
+    ['resume session ID', /resumeSessionId:\s*savedState\?\.resumeSessionId/],
   ])('%s', (_label, pattern) => {
     expect(body).toMatch(pattern);
   });
