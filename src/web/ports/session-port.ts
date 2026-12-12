@@ -4,6 +4,7 @@
  */
 
 import type { Session } from '../../session.js';
+import type { MuxSession } from '../../mux-interface.js';
 import type { SessionState } from '../../types.js';
 import type { TabLayout } from '../../tab-layout.js';
 import type { SessionPlacementHint } from '../../tab-layout-service.js';
@@ -24,6 +25,7 @@ export interface SessionPort {
    */
   addSession(session: Session, placement?: SessionPlacementHint): Promise<TabLayout>;
   cleanupSession(sessionId: string, killMux?: boolean, reason?: string): Promise<void>;
+  reattachDockerSession(muxSession: MuxSession, saved: SessionState | null): Promise<Session>;
   /**
    * Delete a session's stored edit history once its record is gone. `cleanupSession` does it
    * itself; this is for removing a record without a live session (DELETE route).

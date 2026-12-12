@@ -13,21 +13,27 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import ts from 'typescript';
 import { describe, expect, it } from 'vitest';
 import { Session } from '../src/session.js';
 
 const SRC = fileURLToPath(new URL('../src', import.meta.url));
-const server = readFileSync(join(SRC, 'web', 'server.ts'), 'utf-8');
+const serverPath = join(SRC, 'web', 'server.ts');
+const server = ts.createSourceFile(serverPath, readFileSync(serverPath, 'utf-8'), ts.ScriptTarget.Latest);
+const webServer = server.statements.filter(ts.isClassDeclaration).find((node) => node.name?.text === 'WebServer');
+const printer = ts.createPrinter({ removeComments: true });
 
-function functionBody(name: string): string {
-  const start = server.indexOf(`async ${name}(`);
-  expect(start, `${name} not found`).toBeGreaterThan(-1);
-  const next = server.indexOf('\n  /**', start);
-  return server.slice(start, next === -1 ? undefined : next);
+function methodBody(name: string): string {
+  const method = webServer?.members
+    .filter(ts.isMethodDeclaration)
+    .find((node) => ts.isIdentifier(node.name) && node.name.text === name);
+  if (!method?.body) throw new Error(`WebServer.${name} has no method body`);
+  return printer.printNode(ts.EmitHint.Unspecified, method.body, server);
 }
 
 describe('restoreMuxSessions() hands back every persisted user setting', () => {
-  const body = functionBody('restoreMuxSessions');
+  const restore = methodBody('restoreMuxSessions');
+  const body = restore + methodBody('buildRecoveredMuxSession');
 
   it.each([
     ['name', /name:\s*sessionName/],
@@ -41,6 +47,7 @@ describe('restoreMuxSessions() hands back every persisted user setting', () => {
     ['auto-resume', /session\.restoreAutoResume\(/],
     ['nice priority', /session\.setNice\(/],
     ['git fetch', /gitFetchEnabled:\s*savedState\?\.gitFetchEnabled/],
+    ['resume session ID', /resumeSessionId:\s*savedState\?\.resumeSessionId/],
   ])('%s', (_label, pattern) => {
     expect(body).toMatch(pattern);
   });
@@ -52,7 +59,8 @@ describe('restoreMuxSessions() hands back every persisted user setting', () => {
   });
 
   it('restores everything the reboot-restore path restores', () => {
-    const reapply = functionBody('reapplyPersistedSessionState');
+    expect(restore).toContain('await this.buildRecoveredMuxSession(muxSession, savedState, remoteHostsById)');
+    const reapply = methodBody('reapplyPersistedSessionState');
     // Each persisted setting that path re-applies must also be re-applied here.
     for (const call of ['setColor(', 'restorePin(', 'imageWatcherEnabled =', 'flickerFilterEnabled =']) {
       expect(reapply, `reapply lacks ${call}`).toContain(call);
@@ -63,7 +71,7 @@ describe('restoreMuxSessions() hands back every persisted user setting', () => {
   it('re-applies the fetch choice only when the case actually chose one', () => {
     // `undefined` is what "follows the app" means here, so a restore that called the setter unconditionally
     // would hand every case the app default as if it had picked it, and the half-choice rows would read wrong.
-    const reapply = functionBody('reapplyPersistedSessionState');
+    const reapply = methodBody('reapplyPersistedSessionState');
     expect(reapply).toMatch(
       /if \(saved\.gitFetchEnabled !== undefined \|\| saved\.gitFetchIntervalSeconds !== undefined\)[\s\S]{0,160}session\.setGitFetchSettings\(saved\.gitFetchEnabled, saved\.gitFetchIntervalSeconds\)/
     );

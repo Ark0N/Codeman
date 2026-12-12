@@ -755,13 +755,20 @@ describe('Session Manager unified list', () => {
     expect(app.selectSession).toHaveBeenCalledWith('sess-alpha');
     expect(app.resumeHistorySession).not.toHaveBeenCalled();
 
-    // History row → resume by conversation UUID. The trailing `resumeId` is the
+    // History row → resume by conversation UUID. The `resumeId` is the
     // CLI's own thread token, which only a non-claude transcript scanner sets;
     // a Claude row carries none, so it arrives undefined here.
     const [historyRecord, , historyOptions] = app._buildHistoryItem.mock.calls[1];
     expect(historyRecord).toMatchObject({ sessionId: 'conv-uuid-1', sizeBytes: 2048, firstPrompt: 'old prompt' });
     historyOptions.onActivate();
-    expect(app.resumeHistorySession).toHaveBeenCalledWith('conv-uuid-1', '/repo/old', undefined, undefined, undefined);
+    expect(app.resumeHistorySession).toHaveBeenCalledWith(
+      'conv-uuid-1',
+      '/repo/old',
+      undefined,
+      undefined,
+      undefined,
+      'conv-uuid-1'
+    );
   });
 
   it('keeps mode, claudeSessionId and resumeId on the row record the ⋯ menu reads', async () => {
@@ -774,13 +781,14 @@ describe('Session Manager unified list', () => {
           data: {
             sessions: [
               {
-                sessionId: 'codex-thread-1',
+                sessionId: 'codeman-session-1',
                 mode: 'codex',
+                claudeSessionId: 'codex-thread-1',
                 resumeId: 'codex-thread-1',
                 workingDir: '/repo/cx',
                 firstPrompt: 'codex prompt',
                 lastActivityAt: 1750000000000,
-                sources: ['history'],
+                sources: ['persisted', 'history'],
               },
               {
                 sessionId: 'sess-resumed',
@@ -812,7 +820,8 @@ describe('Session Manager unified list', () => {
       '/repo/cx',
       undefined,
       'codex',
-      'codex-thread-1'
+      'codex-thread-1',
+      'codeman-session-1'
     );
 
     const [claudeRecord] = app._buildHistoryItem.mock.calls[1];
