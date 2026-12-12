@@ -60,7 +60,7 @@ import { EventEmitter } from 'node:events';
 import { Session, isExternalCliMode, type BackgroundTask } from '../session.js';
 import type { ClaudeMode, SessionAttachmentHistoryItem, SessionState, WorkflowRunInfo } from '../types.js';
 import { RespawnController, RespawnConfig } from '../respawn-controller.js';
-import type { TerminalMultiplexer } from '../mux-interface.js';
+import type { MuxSession, TerminalMultiplexer } from '../mux-interface.js';
 import { createMultiplexer } from '../mux-factory.js';
 import { getStore } from '../state-store.js';
 import { TabLayoutService, type SessionPlacementHint } from '../tab-layout-service.js';
@@ -990,6 +990,7 @@ export class WebServer extends EventEmitter {
       addSession: this.registerSessionWithLayout.bind(this),
       tabLayouts: this.tabLayouts,
       cleanupSession: this.cleanupSession.bind(this),
+      reattachDockerSession: this.reattachDockerSession.bind(this),
       forgetEditHistory: this.forgetEditHistory.bind(this),
       setupSessionListeners: this.setupSessionListeners.bind(this),
       persistSessionState: this.persistSessionState.bind(this),
@@ -1765,6 +1766,7 @@ export class WebServer extends EventEmitter {
     coordinateLayout = true
   ): Promise<void> {
     const session = this.sessions.get(sessionId);
+    if (!killMux && session?.docker) this._persistSessionStateNow(session);
     this.keepWarmService.remove(sessionId);
     // A closed session takes its place in the fetch schedule with it: otherwise a detached-and-forgotten id
     // would still count as tracked, and its next run would land on a session that no longer exists.
@@ -4116,7 +4118,7 @@ export class WebServer extends EventEmitter {
    * workspace's own files are left exactly as they were, so the session stays
    * restorable on the next attempt.
    */
-  async discardPartiallyBuiltSession(sessionId: string): Promise<void> {
+  async discardPartiallyBuiltSession(sessionId: string, killMux = true): Promise<void> {
     const session = this.sessions.get(sessionId);
     if (!session) return;
     this.sessions.delete(sessionId);
@@ -4170,20 +4172,22 @@ export class WebServer extends EventEmitter {
     // The per-session custom-model config dir carries the endpoint's API key, and
     // `before-spawn` may already have written it. Nothing else would ever remove
     // it: the stale sweep only touches state.json. A retry rewrites it.
-    removeConfigDir(customModelConfigDir(sessionId));
+    if (killMux) removeConfigDir(customModelConfigDir(sessionId));
     try {
       session.removeAllListeners();
-      await session.stop(true);
+      await session.stop(killMux);
     } catch (err) {
       console.warn(`[Server] stopping a partially built session failed: ${getErrorMessage(err)}`);
       // `stop()` kills the mux session in its last block, after destroying its
       // trackers, so a throw on the way there leaves the pane running.
-      await this.mux.killSession(sessionId).catch(() => {});
+      if (killMux) await this.mux.killSession(sessionId).catch(() => {});
     }
-    try {
-      await this.tabLayouts.sessionsRemoved([{ id: sessionId, owner: session.owner }]);
-    } catch (err) {
-      console.warn(`[Server] releasing the tab layout slot failed: ${getErrorMessage(err)}`);
+    if (killMux) {
+      try {
+        await this.tabLayouts.sessionsRemoved([{ id: sessionId, owner: session.owner }]);
+      } catch (err) {
+        console.warn(`[Server] releasing the tab layout slot failed: ${getErrorMessage(err)}`);
+      }
     }
     // Per-tab bridge state only: a reboot-restore rebuild reuses the old id and stays on offer for a
     // retry, so its thread must survive the discard.
@@ -4191,6 +4195,189 @@ export class WebServer extends EventEmitter {
     // Any `session:updated` the half-built session emitted before it failed left a
     // tab on every other open board, and the client's handler is an upsert.
     this.broadcast(SseEvent.SessionDeleted, { id: sessionId });
+  }
+
+  private readonly dockerReattachments = new Map<string, Promise<Session>>();
+
+  private async reattachDockerSession(muxSession: MuxSession, saved: SessionState | null): Promise<Session> {
+    const id = muxSession.sessionId;
+    const inFlight = this.dockerReattachments.get(id);
+    if (inFlight) return inFlight;
+
+    const recovery = this.attachDetachedDockerSession(muxSession, saved);
+    this.dockerReattachments.set(id, recovery);
+    try {
+      return await recovery;
+    } finally {
+      this.dockerReattachments.delete(id);
+    }
+  }
+
+  private async attachDetachedDockerSession(muxSession: MuxSession, saved: SessionState | null): Promise<Session> {
+    const id = muxSession.sessionId;
+    if (this.cleaningUp.has(id)) throw new Error('The session is still closing. Try again in a moment.');
+
+    const session = await this.buildRecoveredMuxSession(muxSession, saved);
+    try {
+      if (saved) await this.reapplyPersistedSessionState(session, saved, 'before-spawn');
+      await session.startInteractive({ attachOnly: true });
+
+      if (this.mux.getSession(id) !== muxSession || (saved && !this.store.getSession(id))) {
+        throw new Error('The original session was removed during reattachment.');
+      }
+      this.sessions.set(id, session);
+      caseSessionSettled(session);
+      await this.setupSessionListeners(session);
+      if (saved) await this.reapplyPersistedSessionState(session, saved, 'after-spawn');
+      await this.tabLayouts.get(ownerLayoutKey(session.owner));
+      if (!session.pid || this.sessions.get(id) !== session || this.cleaningUp.has(id)) {
+        throw new Error('The original tmux pane closed during reattachment.');
+      }
+      this._persistSessionStateNow(session);
+      getLifecycleLog().log({ event: 'recovered', sessionId: id, name: session.name, mode: session.mode });
+      this.broadcast(SseEvent.SessionCreated, this.getSessionStateWithRespawn(session));
+      return session;
+    } catch (err) {
+      if (this.sessions.get(id) !== session) {
+        await session.stop(false);
+      } else if (!this.cleaningUp.has(id)) {
+        await this.discardPartiallyBuiltSession(id, false);
+      }
+      throw err;
+    }
+  }
+
+  private async buildRecoveredMuxSession(
+    muxSession: MuxSession,
+    savedState: SessionState | null,
+    remoteHostsById?: Parameters<typeof rehydrateRemoteHostFields>[1]
+  ): Promise<Session> {
+    // Determine the correct session name (priority: savedState > muxSession > muxName)
+    // This ensures renamed sessions keep their name after server restart
+    const sessionName = savedState?.name || muxSession.name || muxSession.muxName;
+
+    // Create a session object for this mux session
+    // Owner round-trips like remote/docker: mux-sessions.json carries
+    // MuxSession.owner, state.json carries SessionState.owner. Recovery must
+    // re-resolve the permission mode with the RECOVERED owner or a reboot
+    // would silently un-downgrade a non-granted user's restored session.
+    const recoveredOwner = muxSession.owner ?? savedState?.owner;
+    const recoveryClaudeModeConfig = await this.getClaudeModeConfig();
+    const recoveryClaudeMode = {
+      claudeMode: await resolveClaudeModeForUsername(recoveryClaudeModeConfig.claudeMode, recoveredOwner),
+      allowedTools: recoveryClaudeModeConfig.allowedTools,
+    };
+    // Recover envOverrides from the internal __envOverrides field written by
+    // session-manager (see updateSessionState). Cast to read the non-public field.
+    // Note: a legacy CLAUDE_CODE_EFFORT_LEVEL entry is auto-migrated to `effort`
+    // by the Session constructor (env var would hard-lock /effort switching).
+    const savedEnvOverrides = (savedState as { __envOverrides?: Record<string, string> })?.__envOverrides;
+    // Prefer the private (externalPath-bearing) history; fall back to the
+    // sanitized public copy for sessions persisted before that split.
+    const savedAttachmentHistory =
+      (savedState as { __attachmentHistory?: SessionAttachmentHistoryItem[] })?.__attachmentHistory ??
+      savedState?.attachmentHistory;
+    return new Session({
+      id: muxSession.sessionId, // Preserve the original session ID
+      workingDir: muxSession.workingDir,
+      mode: muxSession.mode,
+      name: sessionName,
+      nameSource: savedState?.nameSource,
+      // When the session FIRST started, not when this server booted.
+      // Without it every recovered session was restamped `Date.now()` on
+      // each restart, so a week-old pane read as "created 2m ago" on the
+      // home screens (and sorted as the newest thing in the unified list).
+      // mux-sessions.json carries the tmux session's own birth time.
+      createdAt: muxSession.createdAt || savedState?.createdAt,
+      mux: this.mux,
+      useMux: true,
+      muxSession: muxSession, // Pass the existing session so startInteractive() can attach to it
+      claudeMode: recoveryClaudeMode.claudeMode,
+      allowedTools: recoveryClaudeMode.allowedTools,
+      openCodeConfig: muxSession.mode === 'opencode' ? savedState?.openCodeConfig : undefined,
+      codexConfig: muxSession.mode === 'codex' ? savedState?.codexConfig : undefined,
+      geminiConfig: muxSession.mode === 'gemini' ? savedState?.geminiConfig : undefined,
+      antigravityConfig: muxSession.mode === 'antigravity' ? savedState?.antigravityConfig : undefined,
+      piConfig: muxSession.mode === 'pi' ? savedState?.piConfig : undefined,
+      grokConfig: muxSession.mode === 'grok' ? savedState?.grokConfig : undefined,
+      copilotConfig: muxSession.mode === 'copilot' ? savedState?.copilotConfig : undefined,
+      jcodeConfig: muxSession.mode === 'jcode' ? savedState?.jcodeConfig : undefined,
+      deepSeekConfig: muxSession.mode === 'deepseek' ? savedState?.deepSeekConfig : undefined,
+      ompConfig: muxSession.mode === 'omp' ? savedState?.ompConfig : undefined,
+      resumeSessionId: savedState?.resumeSessionId,
+      envOverrides: savedEnvOverrides,
+      effort: savedState?.effort,
+      model: savedState?.model,
+      advisorModel: savedState?.advisorModel,
+      attachmentHistory: savedAttachmentHistory,
+      // The pane's last Enter. Without it the response viewer would show
+      // the launch conversation until the user types again, even though
+      // the re-attached CLI is on a post-`/clear` one.
+      lastSubmitAt: savedState?.lastSubmitAt,
+      // The keep-warm choice and its cap's clock; with the restored `promptCache`
+      // below, a future `expiresAt` re-arms the timer once the pane is attached.
+      lastRealPromptAt: savedState?.lastRealPromptAt,
+      keepWarmEnabled: savedState?.keepWarmEnabled,
+      // The session's own fetch switch and interval, carried over rather than reset to the app default:
+      // the choice is the user's and outlives the run that made it. The scheduler reads them fresh
+      // on its next tick, so a restored session is back on its own schedule without a restart.
+      gitFetchEnabled: savedState?.gitFetchEnabled,
+      gitFetchIntervalSeconds: savedState?.gitFetchIntervalSeconds,
+      // Conversations this pane provably owned, oldest first. Its tail is
+      // the conversation the CLI was on when the server stopped, which is
+      // what a re-attach must point the viewer at instead of the launch id.
+      claudeSessionChain: savedState?.claudeSessionChain,
+      // What the previous run last observed of this pane's agent. Carried
+      // over so the first persist after boot does not blank a record that
+      // says the agent exited; the attach below drops it, and the
+      // pane-exit watcher's own tick replaces it with a first-hand
+      // reading (not the stats collector — see `startPaneExitWatcher`).
+      paneExit: savedState?.paneExit,
+      // The model the CLI last reported (statusline or its own footer), so a
+      // tile header keeps naming it until the next report; an idle claude
+      // session re-renders its statusline only on its next turn.
+      displayModel: savedState?.displayModel,
+      // The last prompt-cache report, restored for the same reason: an idle claude
+      // session re-renders its statusline only on its next turn, so without this the
+      // Session Options readout would read "not reported yet" after every restart. The
+      // readout is time-aware, so a value past its expiry shows as cold, not stale-warm.
+      promptCache: savedState?.promptCache,
+      // A record rebuilt from the socket has no provenance, so its
+      // apparent locality is a guess (see `MuxSession.discovered`).
+      discoveredMuxSession: muxSession.discovered,
+      // The pane's last output, previous run's value. Without it every
+      // restart restamped all sessions "now" (constructor + the attach
+      // repaint within the same second), flattening the home screens'
+      // most-recently-quiet ordering to tab order after each deploy.
+      lastActivityAt: savedState?.lastActivityAt,
+      // Remote SSH metadata must round-trip on recovery: without it the
+      // attach cwd falls back to the (nonexistent-locally) remote path and
+      // respawn rebuilds a LOCAL command, breaking the pane and silently
+      // erasing `remote` from state.json on the next persist. mux-sessions.json
+      // round-trips MuxSession.remote; state.json carries SessionState.remote.
+      // Host-level fields are refreshed from remote-hosts.json on top, or a
+      // field added to the host config after launch would never arrive.
+      remote: remoteHostsById
+        ? rehydrateRemoteHostFields(muxSession.remote ?? savedState?.remote, remoteHostsById)
+        : (muxSession.remote ?? savedState?.remote),
+      // Docker metadata round-trips the same way (mux-sessions.json carries
+      // MuxSession.docker; state.json carries SessionState.docker), so recovery
+      // rebuilds the `docker exec` launch instead of a broken local command.
+      docker: muxSession.docker ?? savedState?.docker,
+      // Adoption metadata round-trips for the same reason remote/docker do,
+      // and one more: it is the ONLY thing that marks this session as
+      // wrapping a process Codeman never launched. Dropping it on recovery
+      // silently re-enabled respawn, Ralph and hook-backed waits against
+      // someone else's live tmux session after every server restart:
+      // measured, not hypothetical. The mux record is preferred because it
+      // is what `killSession`'s detach-not-kill guard already reads.
+      adopt: muxSession.adopt ?? savedState?.adopt,
+      owner: recoveredOwner,
+      // Tab lineage survives a restart. It is only decoration, so a parent
+      // that did NOT come back is harmless: the frontend draws an edge only
+      // when both tabs are on screen.
+      parentSessionId: savedState?.parentSessionId,
+    });
   }
 
   private async restoreMuxSessions(): Promise<boolean> {
@@ -4231,130 +4418,8 @@ export class WebServer extends EventEmitter {
             // Restore session settings from state.json (single source of truth)
             const savedState = this.store.getSession(muxSession.sessionId);
 
-            // Determine the correct session name (priority: savedState > muxSession > muxName)
-            // This ensures renamed sessions keep their name after server restart
-            const sessionName = savedState?.name || muxSession.name || muxSession.muxName;
-
-            // Create a session object for this mux session
-            // Owner round-trips like remote/docker: mux-sessions.json carries
-            // MuxSession.owner, state.json carries SessionState.owner. Recovery must
-            // re-resolve the permission mode with the RECOVERED owner or a reboot
-            // would silently un-downgrade a non-granted user's restored session.
-            const recoveredOwner = muxSession.owner ?? savedState?.owner;
-            const recoveryClaudeModeConfig = await this.getClaudeModeConfig();
-            const recoveryClaudeMode = {
-              claudeMode: await resolveClaudeModeForUsername(recoveryClaudeModeConfig.claudeMode, recoveredOwner),
-              allowedTools: recoveryClaudeModeConfig.allowedTools,
-            };
-            // Recover envOverrides from the internal __envOverrides field written by
-            // session-manager (see updateSessionState). Cast to read the non-public field.
-            // Note: a legacy CLAUDE_CODE_EFFORT_LEVEL entry is auto-migrated to `effort`
-            // by the Session constructor (env var would hard-lock /effort switching).
-            const savedEnvOverrides = (savedState as { __envOverrides?: Record<string, string> })?.__envOverrides;
+            const session = await this.buildRecoveredMuxSession(muxSession, savedState, remoteHostsById);
             const savedCustomModel = (savedState as { __customModel?: CustomModelBookkeeping })?.__customModel;
-            // Prefer the private (externalPath-bearing) history; fall back to the
-            // sanitized public copy for sessions persisted before that split.
-            const savedAttachmentHistory =
-              (savedState as { __attachmentHistory?: SessionAttachmentHistoryItem[] })?.__attachmentHistory ??
-              savedState?.attachmentHistory;
-            const session = new Session({
-              id: muxSession.sessionId, // Preserve the original session ID
-              workingDir: muxSession.workingDir,
-              mode: muxSession.mode,
-              name: sessionName,
-              nameSource: savedState?.nameSource,
-              // When the session FIRST started, not when this server booted.
-              // Without it every recovered session was restamped `Date.now()` on
-              // each restart, so a week-old pane read as "created 2m ago" on the
-              // home screens (and sorted as the newest thing in the unified list).
-              // mux-sessions.json carries the tmux session's own birth time.
-              createdAt: muxSession.createdAt || savedState?.createdAt,
-              mux: this.mux,
-              useMux: true,
-              muxSession: muxSession, // Pass the existing session so startInteractive() can attach to it
-              claudeMode: recoveryClaudeMode.claudeMode,
-              allowedTools: recoveryClaudeMode.allowedTools,
-              openCodeConfig: muxSession.mode === 'opencode' ? savedState?.openCodeConfig : undefined,
-              codexConfig: muxSession.mode === 'codex' ? savedState?.codexConfig : undefined,
-              geminiConfig: muxSession.mode === 'gemini' ? savedState?.geminiConfig : undefined,
-              antigravityConfig: muxSession.mode === 'antigravity' ? savedState?.antigravityConfig : undefined,
-              piConfig: muxSession.mode === 'pi' ? savedState?.piConfig : undefined,
-              grokConfig: muxSession.mode === 'grok' ? savedState?.grokConfig : undefined,
-              copilotConfig: muxSession.mode === 'copilot' ? savedState?.copilotConfig : undefined,
-              jcodeConfig: muxSession.mode === 'jcode' ? savedState?.jcodeConfig : undefined,
-              deepSeekConfig: muxSession.mode === 'deepseek' ? savedState?.deepSeekConfig : undefined,
-              ompConfig: muxSession.mode === 'omp' ? savedState?.ompConfig : undefined,
-              envOverrides: savedEnvOverrides,
-              effort: savedState?.effort,
-              model: savedState?.model,
-              advisorModel: savedState?.advisorModel,
-              attachmentHistory: savedAttachmentHistory,
-              // The pane's last Enter. Without it the response viewer would show
-              // the launch conversation until the user types again, even though
-              // the re-attached CLI is on a post-`/clear` one.
-              lastSubmitAt: savedState?.lastSubmitAt,
-              // The keep-warm choice and its cap's clock; with the restored `promptCache`
-              // below, a future `expiresAt` re-arms the timer once the pane is attached.
-              lastRealPromptAt: savedState?.lastRealPromptAt,
-              keepWarmEnabled: savedState?.keepWarmEnabled,
-              // The session's own fetch switch and interval, carried over rather than reset to the app default:
-              // the choice is the user's and outlives the run that made it. The scheduler reads them fresh
-              // on its next tick, so a restored session is back on its own schedule without a restart.
-              gitFetchEnabled: savedState?.gitFetchEnabled,
-              gitFetchIntervalSeconds: savedState?.gitFetchIntervalSeconds,
-              // Conversations this pane provably owned, oldest first. Its tail is
-              // the conversation the CLI was on when the server stopped, which is
-              // what a re-attach must point the viewer at instead of the launch id.
-              claudeSessionChain: savedState?.claudeSessionChain,
-              // What the previous run last observed of this pane's agent. Carried
-              // over so the first persist after boot does not blank a record that
-              // says the agent exited; the attach below drops it, and the
-              // pane-exit watcher's own tick replaces it with a first-hand
-              // reading (not the stats collector — see `startPaneExitWatcher`).
-              paneExit: savedState?.paneExit,
-              // The model the CLI last reported (statusline or its own footer), so a
-              // tile header keeps naming it until the next report; an idle claude
-              // session re-renders its statusline only on its next turn.
-              displayModel: savedState?.displayModel,
-              // The last prompt-cache report, restored for the same reason: an idle claude
-              // session re-renders its statusline only on its next turn, so without this the
-              // Session Options readout would read "not reported yet" after every restart. The
-              // readout is time-aware, so a value past its expiry shows as cold, not stale-warm.
-              promptCache: savedState?.promptCache,
-              // A record rebuilt from the socket has no provenance, so its
-              // apparent locality is a guess (see `MuxSession.discovered`).
-              discoveredMuxSession: muxSession.discovered,
-              // The pane's last output, previous run's value. Without it every
-              // restart restamped all sessions "now" (constructor + the attach
-              // repaint within the same second), flattening the home screens'
-              // most-recently-quiet ordering to tab order after each deploy.
-              lastActivityAt: savedState?.lastActivityAt,
-              // Remote SSH metadata must round-trip on recovery: without it the
-              // attach cwd falls back to the (nonexistent-locally) remote path and
-              // respawn rebuilds a LOCAL command, breaking the pane and silently
-              // erasing `remote` from state.json on the next persist. mux-sessions.json
-              // round-trips MuxSession.remote; state.json carries SessionState.remote.
-              // Host-level fields are refreshed from remote-hosts.json on top, or a
-              // field added to the host config after launch would never arrive.
-              remote: rehydrateRemoteHostFields(muxSession.remote ?? savedState?.remote, remoteHostsById),
-              // Docker metadata round-trips the same way (mux-sessions.json carries
-              // MuxSession.docker; state.json carries SessionState.docker), so recovery
-              // rebuilds the `docker exec` launch instead of a broken local command.
-              docker: muxSession.docker ?? savedState?.docker,
-              // Adoption metadata round-trips for the same reason remote/docker do,
-              // and one more: it is the ONLY thing that marks this session as
-              // wrapping a process Codeman never launched. Dropping it on recovery
-              // silently re-enabled respawn, Ralph and hook-backed waits against
-              // someone else's live tmux session after every server restart:
-              // measured, not hypothetical. The mux record is preferred because it
-              // is what `killSession`'s detach-not-kill guard already reads.
-              adopt: muxSession.adopt ?? savedState?.adopt,
-              owner: recoveredOwner,
-              // Tab lineage survives a restart. It is only decoration, so a parent
-              // that did NOT come back is harmless: the frontend draws an edge only
-              // when both tabs are on screen.
-              parentSessionId: savedState?.parentSessionId,
-            });
 
             // Custom-model selection survives the restart. The tmux session still carries
             // the injected `setenv`s (that is what kept the pane on the endpoint across the

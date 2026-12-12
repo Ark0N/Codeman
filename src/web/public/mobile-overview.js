@@ -481,7 +481,8 @@ Object.assign(CodemanApp.prototype, {
       row.workingDir,
       row.name || undefined,
       row.mode,
-      row.resumeId
+      row.resumeId,
+      row.id
     );
   },
 
