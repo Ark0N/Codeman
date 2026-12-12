@@ -157,7 +157,7 @@ describe('reattaching a detached Docker session', () => {
     const res = await reattach(pane.sessionId);
 
     expect(res.statusCode, res.body).toBe(422);
-    expect(res.json().error).toBe(error);
+    expect(res.json().error).toContain(error);
     expect(internals.sessions.has(pane.sessionId)).toBe(false);
     expect(create).not.toHaveBeenCalled();
     expect(respawn).not.toHaveBeenCalled();

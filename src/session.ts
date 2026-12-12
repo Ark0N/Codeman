@@ -2638,7 +2638,7 @@ export class Session extends EventEmitter {
       muxSessionVanished = true;
     }
     if (options.attachOnly && !this._muxSession) {
-      throw new Error('The original tmux session is no longer available.');
+      throw new Error('The original tmux session is no longer available. Start a new session from the case.');
     }
 
     // Check if session exists but pane is dead (remain-on-exit keeps it alive)
@@ -2647,7 +2647,9 @@ export class Session extends EventEmitter {
     let respawnedDeadPane = false;
     let respawnedResumeId: string | undefined;
     if (this._muxSession && mux.isPaneDead(this._muxSession.muxName)) {
-      if (options.attachOnly) throw new Error('The original tmux pane has exited.');
+      if (options.attachOnly) {
+        throw new Error('The original tmux pane has exited. Start a new session from the case.');
+      }
       console.log('[Session] Dead pane detected, respawning:', this._muxSession.muxName);
       // A new agent process: asked first (see `_launchGuard`). A refusal leaves the pane as it is.
       await this._assertLaunchAllowed();
@@ -3255,7 +3257,7 @@ export class Session extends EventEmitter {
       throw new Error('Session is being closed');
     }
     if (attachOnly && (!this._useMux || !this._mux || !this._muxSession)) {
-      throw new Error('The original tmux session is no longer available.');
+      throw new Error('The original tmux session is no longer available. Start a new session from the case.');
     }
 
     await this._refreshCliNamePin();

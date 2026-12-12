@@ -2167,7 +2167,7 @@ export function registerSessionRoutes(
       if (!muxSession) {
         return createErrorResponse(
           ApiErrorCode.OPERATION_FAILED,
-          'The original Docker tmux session is no longer available.'
+          'The original Docker tmux session is no longer available. Start a new session from the Docker case.'
         );
       }
       const capMsg = sessionCapacityMessage(ctx.sessions, muxSession.owner ?? saved?.owner);
@@ -2195,7 +2195,8 @@ export function registerSessionRoutes(
       ) {
         return createErrorResponse(
           ApiErrorCode.OPERATION_FAILED,
-          'This conversation matches a Docker case, but its original tmux session could not be identified.'
+          'This conversation matches a Docker case, but its original tmux session could not be identified. ' +
+            'Start a new session from the Docker case.'
         );
       }
     }
