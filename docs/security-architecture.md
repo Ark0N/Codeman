@@ -352,6 +352,16 @@ escapes the session working directory (`..`, absolute paths, and symlinks that
 resolve outside). The realpath‑before‑check ordering closes the validation‑time
 TOCTOU window.
 
+One spelling difference is accepted on WSL. A Windows drive mounted at `/mnt/<letter>/`
+is case-insensitive and `realpath` keeps the casing the caller supplied, so
+`/mnt/c/users/me/app/x.png` can name a file in a workspace recorded as `/mnt/c/Users/Me/app`.
+Only when the ordinary check refuses, the workspace is under `/mnt/<one letter>/`, the
+candidate is on the same drive and its prefix differs from the workspace path in letter
+case alone, the validator `lstat`s both spellings and accepts the path only when they are
+the same directory (equal, non-zero inode and device numbers). The answer is re-spelled
+under the workspace path and checked again, so it always lies inside the workspace. Both
+paths were already resolved by the `realpath` calls, so the extra `lstat`s touch nothing new.
+
 A local session has one more root while its agent works in a git worktree of the
 same repository OUTSIDE its folder (published as `outsideWorktree`). An absolute path inside
 that worktree is confined to it by `validateLocalSessionFilePath()`, and only while the
