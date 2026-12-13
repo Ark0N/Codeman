@@ -35,7 +35,7 @@ import {
   type DockerLaunchOptions,
 } from '../src/tmux-manager.js';
 import type { ClaudeMode, DockerCase, DockerHost, SessionMode, SessionRemote } from '../src/types.js';
-import { serverRunsAsRoot, stubServerUidForTest } from '../src/utils/server-uid.js';
+import { serverRootRefusesBypass, serverRunsAsRoot, stubServerUidForTest } from '../src/utils/server-uid.js';
 
 const SID = '0f9c2b14-1111-2222-3333-444455556666';
 const BYPASS = '--dangerously-skip-permissions';
@@ -65,6 +65,7 @@ function localCommand(extra: Partial<Parameters<typeof buildSpawnCommand>[0]> = 
 afterEach(() => {
   stubServerUidForTest(null);
   vi.restoreAllMocks();
+  vi.unstubAllEnvs();
 });
 
 describe('serverRunsAsRoot', () => {
@@ -84,6 +85,21 @@ describe('serverRunsAsRoot', () => {
     expect(serverRunsAsRoot()).toBe(false);
     stubServerUidForTest(null);
     expect(serverRunsAsRoot()).toBe(false);
+  });
+});
+
+describe('serverRootRefusesBypass', () => {
+  it('is true for root only, and root with IS_SANDBOX=1 is let through', () => {
+    stubServerUidForTest(0);
+    vi.stubEnv('IS_SANDBOX', '');
+    expect(serverRootRefusesBypass()).toBe(true);
+    vi.stubEnv('IS_SANDBOX', '1');
+    expect(serverRootRefusesBypass()).toBe(false);
+    // Only the exact value Claude Code documents counts.
+    vi.stubEnv('IS_SANDBOX', '0');
+    expect(serverRootRefusesBypass()).toBe(true);
+    stubServerUidForTest(1000);
+    expect(serverRootRefusesBypass()).toBe(false);
   });
 });
 
