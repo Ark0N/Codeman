@@ -25,6 +25,17 @@ import fastifyCookie from '@fastify/cookie';
 let startShouldThrow = false;
 /** Ordering log, so a test can assert what ran before the pane spawned. */
 const callOrder: string[] = [];
+/** Every config the mocked `Session` constructor received, in order. */
+const constructed: Array<Record<string, unknown>> = [];
+
+/** The real clamp, observable: a test can see what it was handed and change its answer. */
+const clampSpy = vi.hoisted(() => ({ fn: undefined as undefined | ReturnType<typeof vi.fn> }));
+vi.mock('../../src/session-env-clamp.js', async (importOriginal) => {
+  const real = await importOriginal<typeof import('../../src/session-env-clamp.js')>();
+  const fn = vi.fn(real.clampExternalCliBypassForOwner);
+  clampSpy.fn = fn;
+  return { ...real, clampExternalCliBypassForOwner: fn };
+});
 
 vi.mock('../../src/session.js', () => ({
   Session: class {
@@ -35,6 +46,7 @@ vi.mock('../../src/session.js', () => ({
     owner?: string;
     claudeSessionId: string | null = null;
     constructor(config: { id: string; mode?: string; name?: string; workingDir: string; owner?: string }) {
+      constructed.push(config as unknown as Record<string, unknown>);
       this.id = config.id;
       this.mode = config.mode ?? 'claude';
       this.name = config.name;
@@ -110,6 +122,7 @@ async function createHarness(ctx: ReturnType<typeof createMockRouteContext>): Pr
 beforeEach(() => {
   startShouldThrow = false;
   callOrder.length = 0;
+  constructed.length = 0;
 });
 
 afterEach(() => {
@@ -226,6 +239,81 @@ describe('a rebuild that succeeds', () => {
     await app.inject({ method: 'POST', url: '/api/reboot-restore/restore', payload: {} });
     const left = (await app.inject({ method: 'GET', url: '/api/reboot-restore' })).json().data;
     expect(left.sessions).toEqual([]);
+    await app.close();
+  });
+});
+
+describe('how the rebuilt pane is told which conversation to resume', () => {
+  const THREAD = '019a0003-0361-7f91-abde-b283020db0d7';
+
+  function codexEntry(sessionId: string, owner?: string): RebootRestoreEntry {
+    const entry = offerEntry(sessionId, owner);
+    return {
+      ...entry,
+      mode: 'codex',
+      resumeConversationId: THREAD,
+      state: {
+        ...entry.state,
+        mode: 'codex',
+        codexConfig: { model: 'gpt-5', dangerouslyBypassApprovals: true, resumeSessionId: 'older-thread' },
+      } as SessionState,
+    };
+  }
+
+  it('gives claude the top-level resume id, as before', async () => {
+    rebootRestoreRegistry.set([offerEntry('a')]);
+    const ctx = createMockRouteContext({ workspaceHooksEnabled: false });
+    const app = await createHarness(ctx);
+
+    await app.inject({ method: 'POST', url: '/api/reboot-restore/restore', payload: {} });
+    expect(constructed[0].resumeSessionId).toBe('conv-a');
+    expect(constructed[0].codexConfig).toBeUndefined();
+    await app.close();
+  });
+
+  it('gives codex the thread inside its own config, with the rest of that config kept', async () => {
+    rebootRestoreRegistry.set([codexEntry('c')]);
+    const ctx = createMockRouteContext({ workspaceHooksEnabled: false });
+    const app = await createHarness(ctx);
+
+    const res = (await app.inject({ method: 'POST', url: '/api/reboot-restore/restore', payload: {} })).json().data;
+    expect(res.restored.map((s: { id: string }) => s.id)).toEqual(['c']);
+    expect(constructed[0].codexConfig).toEqual({
+      model: 'gpt-5',
+      dangerouslyBypassApprovals: true,
+      resumeSessionId: THREAD,
+    });
+    expect(constructed[0].resumeSessionId).toBeUndefined();
+    await app.close();
+  });
+
+  it('builds the codex config from what the owner clamp returns, never from the record', async () => {
+    rebootRestoreRegistry.set([codexEntry('c', 'alice')]);
+    const ctx = createMockRouteContext({ workspaceHooksEnabled: false });
+    clampSpy.fn!.mockResolvedValueOnce({
+      codexConfig: { model: 'gpt-5', dangerouslyBypassApprovals: false, resumeSessionId: THREAD },
+    });
+    const app = await createHarness(ctx);
+
+    await app.inject({ method: 'POST', url: '/api/reboot-restore/restore', payload: {} });
+    expect(clampSpy.fn).toHaveBeenCalledWith('alice', {
+      codexConfig: { model: 'gpt-5', dangerouslyBypassApprovals: true, resumeSessionId: THREAD },
+    });
+    expect((constructed[0].codexConfig as { dangerouslyBypassApprovals?: boolean }).dangerouslyBypassApprovals).toBe(
+      false
+    );
+    await app.close();
+  });
+
+  it('never lets a registry field replace the session id or workspace', async () => {
+    rebootRestoreRegistry.set([codexEntry('c')]);
+    const ctx = createMockRouteContext({ workspaceHooksEnabled: false });
+    clampSpy.fn!.mockResolvedValueOnce({ id: 'someone-else', workingDir: '/elsewhere', codexConfig: {} });
+    const app = await createHarness(ctx);
+
+    await app.inject({ method: 'POST', url: '/api/reboot-restore/restore', payload: {} });
+    expect(constructed[0].id).toBe('c');
+    expect(constructed[0].workingDir).toBe(WORKSPACE);
     await app.close();
   });
 });

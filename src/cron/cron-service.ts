@@ -40,7 +40,7 @@ const delay = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms
 
 /**
  * Section 6.3 clamp for a cron-launched external CLI, mirroring
- * `clampExternalCliBypassForOwner()` in session-routes.ts.
+ * `clampExternalCliBypassForOwner()` in session-env-clamp.ts.
  *
  * A cron job carries NO per-CLI config, so what a non-granted owner actually gets is
  * each CLI's SPAWN DEFAULT, and for two of them that default is itself unsafe:

@@ -30,8 +30,11 @@ import {
   planRebootRestore,
   rejectAlreadyLive,
   resolveResumeConversationId,
+  legacyResumeIdFor,
+  resumeLaunchFields,
   type RebootRestoreEntry,
 } from '../src/reboot-restore.js';
+import { buildCodexCommand } from '../src/tmux-manager.js';
 import { RebootRestoreRegistry } from '../src/web/reboot-restore-registry.js';
 
 const HOUR = 60 * 60 * 1000;
@@ -164,6 +167,76 @@ describe('which dead sessions may be rebuilt', () => {
   it('skips a CLI whose history the claude transcript reader does not understand', () => {
     const persisted = { c: persistedSession({ id: 'c', mode: 'codex' }) };
     expect(planRebootRestore(['c'], persisted, () => true).skipped[0].reason).toBe('unsupported-mode');
+  });
+});
+
+describe('a CLI whose conversation lives in its own store (codex)', () => {
+  const THREAD = '019a0001-0361-7f91-abde-b283020db0d7';
+
+  it('is offered once the caller named its conversation, and resumes that conversation', () => {
+    const persisted = { c: persistedSession({ id: 'c', mode: 'codex' }) };
+    const plan = planRebootRestore(['c'], persisted, () => true, new Map([['c', THREAD]]));
+    expect(plan.skipped).toEqual([]);
+    expect(plan.restore).toHaveLength(1);
+    expect(plan.restore[0].resumeConversationId).toBe(THREAD);
+    expect(plan.restore[0].mode).toBe('codex');
+  });
+
+  it('is not offered when the store had no exact answer', () => {
+    const persisted = { c: persistedSession({ id: 'c', mode: 'codex' }) };
+    const plan = planRebootRestore(['c'], persisted, () => true, new Map([['c', null]]));
+    expect(plan.restore).toEqual([]);
+    expect(plan.skipped).toEqual([{ sessionId: 'c', reason: 'conversation-unknown' }]);
+  });
+
+  it('still leaves a remote or docker codex session alone, even with a conversation named', () => {
+    const persisted = {
+      r: persistedSession({ id: 'r', mode: 'codex', remote: { hostId: 'h' } as SessionState['remote'] }),
+      d: persistedSession({ id: 'd', mode: 'codex', docker: { caseName: 'x' } as SessionState['docker'] }),
+    };
+    const ids = new Map([
+      ['r', THREAD],
+      ['d', THREAD],
+    ]);
+    const plan = planRebootRestore(['r', 'd'], persisted, () => true, ids);
+    expect(plan.restore).toEqual([]);
+    expect(plan.skipped.map((s) => s.reason)).toEqual(['remote-or-docker', 'remote-or-docker']);
+  });
+
+  it('keeps every other refusal ahead of the conversation, such as a clean exit', () => {
+    const persisted = {
+      c: persistedSession({ id: 'c', mode: 'codex', paneExit: { status: 0 } as SessionState['paneExit'] }),
+    };
+    const plan = planRebootRestore(['c'], persisted, () => true, new Map([['c', THREAD]]));
+    expect(plan.skipped[0].reason).toBe('agent-exited');
+  });
+
+  it('leaves a claude session exactly as before', () => {
+    const persisted = { a: persistedSession({ id: 'a', claudeSessionChain: ['first', 'tail'] }) };
+    const plan = planRebootRestore(['a'], persisted, () => true, new Map());
+    expect(plan.restore[0].resumeConversationId).toBe('tail');
+    expect(resumeLaunchFields(persisted.a, 'tail')).toEqual({ resumeSessionId: 'tail' });
+  });
+
+  it('reads the launch resume id where the registry says codex keeps it', () => {
+    const state = persistedSession({ id: 'c', mode: 'codex', codexConfig: { resumeSessionId: THREAD } });
+    expect(legacyResumeIdFor(state)).toBe(THREAD);
+    expect(legacyResumeIdFor(persistedSession({ id: 'a', resumeSessionId: THREAD }))).toBeUndefined();
+  });
+
+  it('hands codex its conversation inside codexConfig, keeping the model it ran on', () => {
+    const state = persistedSession({
+      id: 'c',
+      mode: 'codex',
+      codexConfig: { model: 'gpt-5', reasoningEffort: 'high', resumeSessionId: 'older-thread' },
+    });
+    const fields = resumeLaunchFields(state, THREAD);
+    expect(fields).toEqual({ codexConfig: { model: 'gpt-5', reasoningEffort: 'high', resumeSessionId: THREAD } });
+    expect(fields.resumeSessionId).toBeUndefined();
+    // The registry's launch template turns that into `codex ... resume <thread>`.
+    expect(buildCodexCommand((fields as { codexConfig: SessionState['codexConfig'] }).codexConfig)).toBe(
+      `codex --model gpt-5 --config model_reasoning_effort=high resume ${THREAD}`
+    );
   });
 });
 
@@ -409,6 +482,28 @@ describe('the recovery construction path can create a resumed pane', () => {
     expect(session.currentTaskId).toBeNull();
     // The pass never touches the tracker, so a persisted Ralph loop stays cold.
     expect(session.ralphTracker.enabled).toBe(false);
+  });
+
+  it('rebuilds a codex pane pointed at the thread the store named', async () => {
+    const mux = new TmuxManager();
+    const thread = '019a0002-0361-7f91-abde-b283020db0d7';
+    const state = persistedSession({ id: 'aaaaaaa5-5555-4555-8555-555555555555', mode: 'codex', codexConfig: {} });
+    mkdirSync(workingDir, { recursive: true });
+    const session = new Session({
+      ...(resumeLaunchFields(state, thread) as Partial<ConstructorParameters<typeof Session>[0]>),
+      id: state.id,
+      workingDir,
+      mode: state.mode,
+      mux,
+      useMux: true,
+    });
+    sessions.push(session);
+
+    await session.startInteractive();
+
+    expect(session.codexConfig?.resumeSessionId).toBe(thread);
+    // What the already-live check and the unified list key this session by.
+    expect(session.claudeSessionId).toBe(thread);
   });
 
   it('keeps the owner it was persisted with, there being no request to read one from', async () => {

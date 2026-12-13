@@ -137,8 +137,8 @@ import { mutateSettingsFile } from '../settings-writer.js';
 import { buildAgentCaseMarker, writeAgentCaseMarker } from '../../agent-case-marker.js';
 import { agentInbox } from '../agent-inbox.js';
 import { canUsernameRunPrivilegedCommands, resolveClaudeModeForUsername } from '../../user-store.js';
-import { clampEnvOverridesForOwner } from '../../session-env-clamp.js';
-import { enabledClis, getCli } from '../../config/cli-registry/registry.js';
+import { clampEnvOverridesForOwner, clampExternalCliBypassForOwner } from '../../session-env-clamp.js';
+import { getCli } from '../../config/cli-registry/registry.js';
 import type { AgentSkillDir, CliEntry, NewlineSequence } from '../../config/cli-registry/types.js';
 import { resolveCliLaunchError } from '../../utils/cli-launcher.js';
 import { applyLaunchDefaults } from '../launch-defaults.js';
@@ -674,72 +674,6 @@ export function consumeVideoToken(key: string, now: number = Date.now()): boolea
 export function _resetPasteRateBuckets(): void {
   pasteRateBuckets.clear();
   videoRateBuckets.clear();
-}
-
-/**
- * Security (multi-user §6.3): the Claude-only permission-mode downgrade does not
- * cover the other CLIs' bypass switches. Codex `--dangerously-bypass-approvals-and-sandbox`,
- * Gemini `--approval-mode yolo`, and Antigravity `--dangerously-skip-permissions` disable
- * the safety classifier the non-granted-user downgrade is meant to keep on, so clamp them
- * for a non-granted owner. buildGeminiCommand defaults an ABSENT approvalMode to yolo, so
- * the gemini config must be MATERIALIZED (auto_edit) even when the request sent none.
- * Antigravity is like Codex: an ABSENT config already defaults safe (no bypass flag), so
- * only a sent config needs the flag forced off. No-op in single-user mode / for a granted
- * owner (canUsernameRunPrivilegedCommands returns true when !isMultiUserMode()).
- *
- * Pi has no permission prompts at all, so there is no bypass switch to clamp; its
- * privilege-shaped knob is `approveProjectTrust`, which makes pi LOAD AND EXECUTE
- * repo-local `.pi/extensions` TypeScript and npm-install missing project packages.
- * Pi joins the gemini-style MATERIALIZE branch, not the codex/antigravity
- * only-if-sent one: pi's absent-config default is an interactive trust prompt the
- * session user could simply answer "yes" to in the terminal, so merely omitting
- * `--approve` is not a clamp. Forcing `approveProjectTrust: false` makes
- * buildPiCommand emit `--no-approve`, and the prompt never appears.
- *
- * Grok is like Codex/Antigravity: the bypass switch is `alwaysApprove`
- * (`--always-approve`), and an ABSENT config already spawns in grok's own
- * ask-mode default, so only a sent config needs the flag forced off.
- *
- * DeepSeek joins the same only-if-sent branch, but its switch is not a flag: the
- * harness has no command-line permission option, and its sandbox/approval rows
- * read `DSH_PERMISSION_MODE`. Omitting that export leaves the harness on its own
- * `workspace-write` preset, which still asks, so an absent config is already
- * safe; a sent one is forced down to `workspace-write` rather than to
- * `read-only`, because the clamp exists to remove PRIVILEGE, not to break a
- * session's ability to edit its own workspace.
- */
-async function clampExternalCliBypassForOwner(
-  owner: string | undefined,
-  configs: Record<string, unknown>
-): Promise<Record<string, unknown>> {
-  if (await canUsernameRunPrivilegedCommands(owner)) return configs;
-
-  const out = { ...configs };
-  for (const entry of enabledClis()) {
-    const field = entry.launch.legacyConfigField;
-    if (!field) continue;
-    // `privilegedParams[].param` names the REGISTRY param, so it has to be translated to the
-    // legacy wire field on the way out — the same `legacyConfigAliases` hop `configSetenvValues`
-    // already makes. Writing `param` straight through would put it in a DIFFERENT namespace
-    // from every other `param` in the schema, and a name that is right in one and wrong in the
-    // other is a SILENT no-op: no load error, no failing test, the clamp simply stops clamping.
-    // Codex is where the two names differ (`bypassApprovals` vs `dangerouslyBypassApprovals`),
-    // and `schema.ts` refuses an entry naming a param it never declared.
-    const aliases = entry.launch.legacyConfigAliases ?? {};
-    const existing = out[field] as Record<string, unknown> | undefined;
-    let next = existing;
-    for (const { param, clampTo, materializeWhenAbsent } of entry.capabilities.privilegedParams) {
-      // MATERIALIZE vs ONLY-IF-SENT is the whole design of this clamp, and the two are not
-      // interchangeable — see CliCapabilities.privilegedParams. Materialize where the CLI's
-      // own absent-config default is ITSELF unsafe (gemini defaults to yolo; pi's default is
-      // an interactive trust prompt the session user could just answer "yes" to), so a
-      // caller who sends no config at all still gets clamped.
-      if (next === undefined && !materializeWhenAbsent) continue;
-      next = { ...(next ?? {}), [aliases[param] ?? param]: clampTo };
-    }
-    if (next !== existing) out[field] = next;
-  }
-  return out;
 }
 
 /**

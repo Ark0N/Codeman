@@ -42,7 +42,13 @@ import { existsSync, mkdirSync, readFileSync, chmodSync, statSync } from 'node:f
 import fs from 'node:fs/promises';
 import { execSync } from 'node:child_process';
 import { hostname as getHostname, uptime as osUptime } from 'node:os';
-import { looksLikeHostReboot, newestPersistedActivity, planRebootRestore } from '../reboot-restore.js';
+import {
+  legacyResumeIdFor,
+  looksLikeHostReboot,
+  newestPersistedActivity,
+  planRebootRestore,
+} from '../reboot-restore.js';
+import { resolveCodexPaneThreads, type CodexPaneThreadRequest } from '../codex-transcript.js';
 import { rebootRestoreRegistry } from './reboot-restore-registry.js';
 import { dataPath, getDataDir, CODEMAN_INSTANCE } from '../config/instance.js';
 import { WebhookNotifier, readWebhookConfig } from '../webhook-notify.js';
@@ -3977,9 +3983,15 @@ export class WebServer extends EventEmitter {
    * the user asks for. A wrong reboot guess therefore costs a line of text the
    * user dismisses, not N CLI processes nobody asked for.
    *
+   * A CLI whose conversation lives in its own store rather than in the record
+   * (`capabilities.transcript: 'codex-rollout'`) has that store read here, once for
+   * every such dead pane, and is offered only when the store names the pane's
+   * conversation exactly (`resolveCodexPaneThreads()`). Only after the reboot test
+   * passed, so an ordinary restart never walks the store.
+   *
    * @returns how many sessions are on offer.
    */
-  private planRebootRestoreOffer(dead: string[], livePaneCount: number): number {
+  private async planRebootRestoreOffer(dead: string[], livePaneCount: number): Promise<number> {
     if (dead.length === 0) return 0;
 
     const persisted = this.store.getSessions();
@@ -3995,7 +4007,13 @@ export class WebServer extends EventEmitter {
       return 0;
     }
 
-    const { restore, skipped } = planRebootRestore(dead, persisted, (workingDir) => existsSync(workingDir));
+    const nativeConversationIds = await this.resolveRebootConversationIds(dead, persisted);
+    const { restore, skipped } = planRebootRestore(
+      dead,
+      persisted,
+      (workingDir) => existsSync(workingDir),
+      nativeConversationIds
+    );
     if (skipped.length > 0) {
       console.log(`[Server] Reboot restore is passing over ${skipped.length} dead session(s):`);
       for (const rejection of skipped) {
@@ -4007,6 +4025,37 @@ export class WebServer extends EventEmitter {
       console.log(`[Server] Host reboot detected; offering ${restore.length} session(s) for restore`);
     }
     return restore.length;
+  }
+
+  /**
+   * The conversation each dead pane was holding, for the CLIs whose store the
+   * server can read (`codex-rollout`), keyed by session id. Local panes only:
+   * the plan refuses remote, Docker and adopted sessions before it reads this.
+   * A failed read answers `null` for every pane, so none of them is offered.
+   */
+  private async resolveRebootConversationIds(
+    dead: readonly string[],
+    persisted: Readonly<Record<string, SessionState>>
+  ): Promise<Map<string, string | null>> {
+    const requests: CodexPaneThreadRequest[] = [];
+    for (const sessionId of dead) {
+      const state = persisted[sessionId];
+      if (!state?.workingDir || state.remote || state.docker || state.adopt) continue;
+      if (getCli(state.mode ?? 'claude')?.capabilities.transcript !== 'codex-rollout') continue;
+      requests.push({
+        sessionId,
+        workingDir: state.workingDir,
+        createdAt: state.createdAt,
+        resumeId: legacyResumeIdFor(state),
+      });
+    }
+    if (requests.length === 0) return new Map();
+    try {
+      return await resolveCodexPaneThreads(requests);
+    } catch (err) {
+      console.error('[Server] Reading the codex store for reboot restore failed:', err);
+      return new Map(requests.map((r) => [r.sessionId, null]));
+    }
   }
 
   /**
@@ -4213,7 +4262,7 @@ export class WebServer extends EventEmitter {
       // failure of the thing it is supposed to help. An offer nobody gets is the
       // correct way for this to fail.
       try {
-        this.planRebootRestoreOffer(dead, alive.length);
+        await this.planRebootRestoreOffer(dead, alive.length);
       } catch (err) {
         console.error('[Server] Building the reboot-restore offer failed; continuing recovery:', err);
       }

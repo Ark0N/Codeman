@@ -1391,9 +1391,11 @@ destroyed and holds that plan in memory, and these endpoints let a client offer
 it to the user. Nothing creates a pane until the user asks: the boot-time reboot
 heuristic decides whether to ASK, never whether to act.
 
-Claude-mode sessions only (others carry their conversation id in their own
-config object); remote and docker sessions are never offered, because both need
-another host or container to be up. The plan is in-memory, so a server restart
+Claude and Codex sessions. A Codex session is offered only when codex's own
+rollout store names the conversation that pane was holding exactly (the pane's
+originator stamp, or the thread it was launched to resume); otherwise it is left
+to the Resume list. Other CLIs are not offered. Remote and docker sessions are
+never offered, because both need another host or container to be up. The plan is in-memory, so a server restart
 drops it and the offer is gone; the conversations themselves are unaffected,
 since they live in the CLI's own transcript store and stay reachable from the
 Resume list. A plan nobody spends expires after 24 hours.
