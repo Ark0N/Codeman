@@ -3454,6 +3454,7 @@ Object.assign(CodemanApp.prototype, {
           <span class="${nameClass}">${escapeHtml(node.name)}</span>
           ${sizeStr}
           ${downloadBtn}
+          ${this._fileBrowserWriteButtons(node, canDelete)}
           ${deleteBtn}
         </div>
       `);
@@ -3505,6 +3506,7 @@ Object.assign(CodemanApp.prototype, {
         e.stopPropagation();
         this.deleteFileFromBrowser(owner, item.dataset.path);
       });
+      this._bindFileBrowserWriteButtons(item, owner);
     });
   },
 
@@ -3690,6 +3692,7 @@ Object.assign(CodemanApp.prototype, {
               <span class="${nameClass}">${escapeHtml(match.name)}</span>
               ${sizeStr}
               ${downloadBtn}
+              ${this._fileBrowserWriteButtons(match, canDelete)}
               ${deleteBtn}
             </div>
           `;
@@ -3710,6 +3713,7 @@ Object.assign(CodemanApp.prototype, {
         e.stopPropagation();
         this.deleteFileFromBrowser(ownerSessionId, item.dataset.path);
       });
+      this._bindFileBrowserWriteButtons(item, ownerSessionId);
     });
 
     const statusEl = this.$('fileBrowserStatus');
@@ -3744,6 +3748,111 @@ Object.assign(CodemanApp.prototype, {
     this.showToast(`File deleted: ${filePath}`, 'success');
     const state = this._ensureFileBrowserState();
     if (state.ownerSessionId === sessionId) await this._reloadFileBrowserKeepingQuery();
+  },
+
+  // The rename and new-folder buttons of a row (POST .../files/rename, .../files/mkdir). Like the
+  // delete button, they carry no inline handler: `_bindFileBrowserWriteButtons()` binds them from
+  // the row's escaped `data-path`, since a workspace name is someone else's text. Offered where
+  // delete is (never for a remote or adopted session); rename on files and folders, new folder on
+  // folders only.
+  _fileBrowserWriteButtons(node, canWrite) {
+    if (!canWrite) return '';
+    const name = escapeHtml(node.name);
+    const mkdirBtn = node.type === 'directory'
+      ? `<button type="button" class="file-tree-mkdir" title="New folder" aria-label="New folder in ${name}">+</button>`
+      : '';
+    return `${mkdirBtn}<button type="button" class="file-tree-rename" title="Rename" aria-label="Rename ${name}">&#x270E;</button>`;
+  },
+
+  _bindFileBrowserWriteButtons(item, sessionId) {
+    item.querySelector('.file-tree-rename')?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.renameFileInBrowser(sessionId, item.dataset.path);
+    });
+    item.querySelector('.file-tree-mkdir')?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.createFolderInFileBrowser(sessionId, item.dataset.path);
+    });
+  },
+
+  // The folder the panel's header "New folder" creates in: the listing's root, as the other file
+  // routes spell it (empty for the session folder, relative for a worktree inside it, absolute for
+  // a worktree outside it, which the listing walks with absolute paths).
+  _fileBrowserRootFolderPath(sessionId) {
+    const root = this.fileBrowserData?.root;
+    const workingDir = this.sessions?.get?.(sessionId)?.workingDir;
+    if (typeof root !== 'string' || !root || typeof workingDir !== 'string' || root === workingDir) return '';
+    return root.startsWith(`${workingDir}/`) ? root.slice(workingDir.length + 1) : root;
+  },
+
+  async _postFileBrowserWrite(sessionId, verb, body) {
+    const response = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}/files/${verb}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    const result = await response.json().catch(() => null);
+    if (!response.ok || result?.success !== true) {
+      throw new Error(result?.error || `HTTP ${response.status}`);
+    }
+    return result.data;
+  },
+
+  // Rename: one new name in the same folder, asked with the native prompt (the panel's other
+  // actions use the native confirm). The server refuses an existing name; nothing is replaced.
+  async renameFileInBrowser(sessionId, filePath) {
+    if (!sessionId || !filePath) return;
+    const current = filePath.replace(/\/+$/, '').split('/').pop() || filePath;
+    const answer = prompt(`Rename ${filePath} to:`, current);
+    if (answer === null || answer === current) return;
+    let data;
+    try {
+      data = await this._postFileBrowserWrite(sessionId, 'rename', { path: filePath, name: answer });
+    } catch (error) {
+      console.error('File browser rename failed:', error);
+      this.showToast(`Rename failed: ${error?.message || 'network error'}`, 'error');
+      return;
+    }
+    const newPath = typeof data?.path === 'string' ? data.path : answer;
+    // An expanded folder stays expanded under its new name.
+    const expanded = this.fileBrowserExpandedDirs;
+    if (expanded?.has?.(filePath)) {
+      for (const dir of [...expanded]) {
+        if (dir === filePath || dir.startsWith(`${filePath}/`)) {
+          expanded.delete(dir);
+          expanded.add(newPath + dir.slice(filePath.length));
+        }
+      }
+    }
+    this.showToast(`Renamed to ${newPath}`, 'success');
+    const state = this._ensureFileBrowserState();
+    if (state.ownerSessionId === sessionId) await this._reloadFileBrowserKeepingQuery();
+  },
+
+  // New folder: one folder directly inside `parentPath` (the listing's root when omitted). The
+  // server creates no parents on the way and refuses a name that exists.
+  async createFolderInFileBrowser(sessionId, parentPath) {
+    const owner = sessionId || this._ensureFileBrowserState().ownerSessionId || this.activeSessionId;
+    if (!owner) return;
+    if (!this._fileBrowserCanDelete(owner)) {
+      this.showToast('Folders cannot be created here for this session', 'error');
+      return;
+    }
+    const parent = typeof parentPath === 'string' ? parentPath : this._fileBrowserRootFolderPath(owner);
+    const answer = prompt(parent ? `New folder in ${parent}:` : 'New folder name:', '');
+    if (answer === null || answer === '') return;
+    let data;
+    try {
+      data = await this._postFileBrowserWrite(owner, 'mkdir', { path: parent, name: answer });
+    } catch (error) {
+      console.error('File browser mkdir failed:', error);
+      this.showToast(`New folder failed: ${error?.message || 'network error'}`, 'error');
+      return;
+    }
+    if (parent) this.fileBrowserExpandedDirs?.add?.(parent);
+    this.showToast(`Folder created: ${typeof data?.path === 'string' ? data.path : answer}`, 'success');
+    const state = this._ensureFileBrowserState();
+    if (state.ownerSessionId === owner) await this._reloadFileBrowserKeepingQuery();
   },
 
   _findFileBrowserDirectory(nodes, targetPath, ancestors = []) {
