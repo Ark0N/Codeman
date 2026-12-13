@@ -991,6 +991,40 @@ points to.
 | `409`  | The file was replaced between the checks and the delete; reload the listing. |
 | `422`  | The workspace's mount did not answer. |
 
+## Renaming a file or folder (`POST /api/v1/sessions/:id/files/rename`)
+
+The Files panel's rename. Body `{ "path": "<entry>", "name": "<new name>" }`: `path` is what the
+listing gave the row (relative to `workingDir`, or absolute inside the session's outside
+worktree), and `name` is ONE path segment that replaces the last part of it, so the entry stays
+in its folder. Answers `{ path }`, the new path in the spelling the request used. It never
+replaces anything at the new name and never follows a symbolic link.
+
+| Status | When |
+| ------ | ---- |
+| `200`  | Renamed. |
+| `400`  | A remote (SSH) or adopted session, a missing `path`, a `name` that is not one segment (`/`, `\`, `.`, `..`, control characters, leading or trailing whitespace, a leading `~`, over 255 bytes), the workspace or worktree root itself, a symbolic link, something that is neither a file nor a folder, or the same name. |
+| `403`  | A sensitive file or folder (`.env`, `.ssh` and the like), a blocked attachment tree, or anything under `.git`, at either the old or the new name (`FORBIDDEN`); or a folder that is not writable. |
+| `404`  | No such entry, a path outside the workspace, a dangling link, or a session the caller does not own in multi-user mode. |
+| `409`  | Something already has the new name (`ALREADY_EXISTS`), or the entry was replaced between the checks and the rename (`CONFLICT`). |
+| `422`  | The workspace's mount did not answer. |
+| `429`  | More than 30 rename or new-folder requests a minute for this session from this address (`RATE_LIMITED`). |
+
+## Creating a folder in the Files panel (`POST /api/v1/sessions/:id/files/mkdir`)
+
+Body `{ "path": "<folder>", "name": "<new folder>" }`, `path` optional (absent or empty: the
+workspace). Makes ONE folder directly inside `path`, which must already exist (no parents are
+made on the way), and answers `{ path }`. `name` follows the rename rules above.
+
+| Status | When |
+| ------ | ---- |
+| `200`  | Created. |
+| `400`  | A remote (SSH) or adopted session, a `name` that is not one segment, or a `path` that is not a folder. |
+| `403`  | A sensitive or blocked location, or anything under `.git` (`FORBIDDEN`); or a folder that is not writable. |
+| `404`  | `path` does not exist or is outside the workspace, or a session the caller does not own. |
+| `409`  | Something already has that name, a dangling link included (`ALREADY_EXISTS`). |
+| `422`  | The workspace's mount did not answer. |
+| `429`  | Shares the rename's limit (`RATE_LIMITED`). |
+
 ## New folder in the path picker
 ## New folder in the path picker
 
