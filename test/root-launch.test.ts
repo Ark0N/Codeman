@@ -187,6 +187,15 @@ describe('the local tmux pane command under a server that runs as root', () => {
     expect(localCommand({ claudeMode: 'dangerously-skip-permissions' })).toBe(`claude --session-id "${SID}"`);
   });
 
+  it('keeps the bypass flag when the server environment has IS_SANDBOX=1', () => {
+    stubServerUidForTest(0);
+    vi.stubEnv('IS_SANDBOX', '1');
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    expect(localCommand()).toBe(GOLDEN_FRESH);
+    expect(localCommand({ resumeSessionId: 'abc-123-def' })).toBe(GOLDEN_RESUME);
+    expect(warn).not.toHaveBeenCalled();
+  });
+
   it('drops the flag from BOTH halves of the resume fallback', () => {
     stubServerUidForTest(0);
     vi.spyOn(console, 'warn').mockImplementation(() => {});
