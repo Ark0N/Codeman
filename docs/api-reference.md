@@ -1025,6 +1025,29 @@ made on the way), and answers `{ path }`. `name` follows the rename rules above.
 | `422`  | The workspace's mount did not answer. |
 | `429`  | Shares the rename's limit (`RATE_LIMITED`). |
 
+## Uploading a file in the Files panel (`POST /api/v1/sessions/:id/files/upload?path=`)
+
+`multipart/form-data` with ONE part named `file`; `path` (query, optional: absent or empty is
+the workspace) is the folder, spelled as the listing gives it. The file keeps its own name
+(the last segment of the part's filename), which follows the rename rules above, and only
+images (png, jpg, jpeg, gif, webp, bmp, heic, heif) and the documents prompt uploads take
+(pdf, docx, pptx, xlsx, zip, txt, md, csv, tsv, json, log, yaml, yml, xml, html, htm) are
+accepted, each checked against its bytes. Answers `{ path }`. Like `paste-image`, a request
+must carry an `Origin` or `Referer` naming the server's host, or, from a client that sends
+neither, an `X-Codeman-CSRF` header.
+
+| Status | When |
+| ------ | ---- |
+| `200`  | Saved. |
+| `400`  | A remote (SSH) or adopted session, a bad `path`, a `path` that is not a folder, a body that is not multipart, a part not named `file`, a bad file name, a type not on the list, or bytes that do not match the extension. |
+| `403`  | The CSRF check failed; a sensitive or blocked location or anything under `.git` (`FORBIDDEN`); or a folder that is not writable. |
+| `404`  | `path` does not exist or is outside the workspace, or a session the caller does not own. |
+| `409`  | Something already has that name, a dangling link included (`ALREADY_EXISTS`). Nothing is replaced. |
+| `413`  | The file is over the upload cap (50MB, `MAX_PASTE_IMAGE_BYTES`). |
+| `422`  | The workspace's mount did not answer. |
+| `429`  | Shares the rename and new-folder limit (`RATE_LIMITED`). |
+| `507`  | The disk filled while writing; the partial file is removed. |
+
 ## New folder in the path picker
 ## New folder in the path picker
 

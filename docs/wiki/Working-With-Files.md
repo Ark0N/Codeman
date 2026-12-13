@@ -63,6 +63,12 @@ nothing in Codeman's own data folder (`~/.codeman`) or Claude's configuration fo
 whose `.git` is a file), or a folder holding one, is not renamed either: use
 `git worktree move`, which keeps git's record of it up to date.
 
+The arrow on a folder row, or in the panel header for the top of the listing, uploads files
+there under their own names. It takes images and documents (PDF, Office files, zip, and text
+such as Markdown, CSV, JSON or YAML) up to 50 MB each, never scripts, and never replaces a file
+that is already there. To hand a file to the agent with your prompt instead, use the Attach
+button, which puts it in `.codeman-uploads/`.
+
 It renders what it can:
 
 | Kind                     | Behaviour                                                                 |
