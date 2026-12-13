@@ -7,7 +7,9 @@
  * (DELETE /api/sessions/:id/files?path=: one regular file, the edit route's
  * confinement and guards, symbolic links refused), rename and new folder
  * (POST /api/sessions/:id/files/rename and .../files/mkdir: one name in the same
- * folder, delete's guards on both ends, nothing ever replaced).
+ * folder, delete's guards on both ends, nothing ever replaced), upload
+ * (POST /api/sessions/:id/files/upload: one file into a workspace folder under the
+ * prompt-upload size cap and type list, never over an existing name).
  */
 
 import { FastifyInstance, type FastifyReply } from 'fastify';
@@ -98,13 +100,15 @@ import {
   remoteReadFile,
   type RemoteProbe,
 } from '../../remote-files.js';
-import { downloadTooLargeMessage, exceedsDownloadLimit } from '../../config/buffer-limits.js';
+import { MAX_PASTE_IMAGE_BYTES, downloadTooLargeMessage, exceedsDownloadLimit } from '../../config/buffer-limits.js';
+import { ALLOWED_DOCUMENT_EXTS, imageMagicMatchesExt, multipartUploadOriginOk } from './session-routes.js';
 import { parseByteRange } from '../http-range.js';
 import { isSensitivePath } from '../sensitive-path.js';
 import { SseEvent } from '../sse-events.js';
 import type { ConfigPort, EventPort, SessionPort } from '../ports/index.js';
 import {
   FilesystemBrowseQuerySchema,
+  FileEntryNameSchema,
   FileMkdirSchema,
   FileRenameSchema,
   FilesystemMkdirSchema,
@@ -1127,6 +1131,24 @@ const FILE_MANAGER_RATE_TOKENS = 30;
 const FILE_MANAGER_BUCKET_TTL_MS = 60 * 60 * 1000;
 const FILE_MANAGER_BUCKET_GC_THRESHOLD = 1000;
 const fileManagerRateBuckets = new Map<string, { tokens: number; lastRefill: number }>();
+
+/**
+ * What the Files panel's upload accepts: the prompt upload's images and its curated documents
+ * (ALLOWED_DOCUMENT_EXTS). The same scope choice as paste-image, for the same reason: a file a
+ * person hands an agent to READ, never sh/py/js or anything else an agent could run. Videos are
+ * left to the prompt upload, whose streamed path and 3-a-minute bucket exist for their size.
+ */
+const FILE_UPLOAD_EXTS: ReadonlySet<string> = new Set([
+  '.png',
+  '.jpg',
+  '.jpeg',
+  '.gif',
+  '.webp',
+  '.bmp',
+  '.heic',
+  '.heif',
+  ...ALLOWED_DOCUMENT_EXTS,
+]);
 
 function consumeFileManagerToken(key: string, now: number = Date.now()): boolean {
   if (fileManagerRateBuckets.size > FILE_MANAGER_BUCKET_GC_THRESHOLD) {
@@ -2798,6 +2820,129 @@ export function registerFileRoutes(app: FastifyInstance, ctx: SessionPort & Even
       throwRouteError(500, ApiErrorCode.OPERATION_FAILED, `Could not create the folder (${code ?? 'error'})`);
     }
     return { success: true, data: { path: rawParent ? pathPosix.join(rawParent, name) : name } };
+  });
+
+  // Upload one file into a workspace folder (the Files panel's upload). The same checks as a new
+  // folder, plus the prompt upload's: the multipart CSRF check, its 50MB cap (server.ts registers
+  // multipart with MAX_PASTE_IMAGE_BYTES and one file), its type list (images and the documents of
+  // ALLOWED_DOCUMENT_EXTS, never scripts or anything an agent could run) and its byte check. The
+  // file keeps its own name, which must pass the same one-segment rules as rename; nothing that
+  // exists is replaced (O_CREAT|O_EXCL|O_NOFOLLOW), and a failed write removes what it created.
+  // The body is buffered under the cap, as paste-image buffers documents: a text file is judged
+  // on all of its bytes (UTF-8, no NUL), and nothing is written before it passes.
+  app.post('/api/sessions/:id/files/upload', async (req, reply): Promise<ApiResponse<FileEntryWriteData>> => {
+    if (!multipartUploadOriginOk(req.headers)) {
+      throwRouteError(403, ApiErrorCode.INVALID_INPUT, 'CSRF check failed');
+    }
+    const { id } = req.params as { id: string };
+    const session = findSessionOrFail(ctx, id, req);
+    refuseNonLocalFileWrite(session, 'Uploading');
+    if (!consumeFileManagerToken(`${req.ip}:${id}`)) {
+      reply.header('Retry-After', '60');
+      throwRouteError(429, ApiErrorCode.RATE_LIMITED, 'Too many file operations; wait a minute and try again');
+    }
+    const rawParent = (req.query as { path?: unknown }).path;
+    if (
+      rawParent !== undefined &&
+      (typeof rawParent !== 'string' || rawParent.length > 4096 || rawParent.includes('\0'))
+    ) {
+      throwRouteError(400, ApiErrorCode.INVALID_INPUT, 'Invalid path');
+    }
+    const parentPath = (rawParent as string | undefined) || '.';
+    const scope = await probedFileWriteScope(session, parentPath);
+    const validated = validateLocalSessionFilePath(scope, parentPath);
+    if (!validated) {
+      throwRouteError(404, ApiErrorCode.NOT_FOUND, 'Folder not found');
+    }
+    const parentStat = await fs.stat(validated.resolvedPath).catch(() => undefined);
+    if (!parentStat?.isDirectory()) {
+      throwRouteError(400, ApiErrorCode.INVALID_INPUT, 'The folder to upload into must be a directory');
+    }
+    if (!req.isMultipart()) {
+      throwRouteError(400, ApiErrorCode.INVALID_INPUT, 'Expected multipart/form-data');
+    }
+    let data: Buffer;
+    let name: string;
+    try {
+      const part = await req.file();
+      if (!part) throwRouteError(400, ApiErrorCode.INVALID_INPUT, 'No file uploaded');
+      if (part.fieldname !== 'file') {
+        part.file.resume();
+        throwRouteError(400, ApiErrorCode.INVALID_INPUT, `Unexpected field "${part.fieldname}", expected "file"`);
+      }
+      const checked = FileEntryNameSchema.safeParse(part.filename ?? '');
+      if (!checked.success) {
+        part.file.resume();
+        throwRouteError(400, ApiErrorCode.INVALID_INPUT, checked.error.issues[0]?.message ?? 'Invalid file name');
+      }
+      name = checked.data;
+      if (!FILE_UPLOAD_EXTS.has(extname(name).toLowerCase())) {
+        part.file.resume();
+        throwRouteError(
+          400,
+          ApiErrorCode.INVALID_INPUT,
+          'This file type cannot be uploaded here (images and documents only)'
+        );
+      }
+      data = await part.toBuffer();
+    } catch (err) {
+      // One of ours (throwRouteError) goes out as it is; anything else came from the multipart reader.
+      if ((err as { body?: unknown }).body) throw err;
+      const maxMb = Math.round(MAX_PASTE_IMAGE_BYTES / (1024 * 1024));
+      const tooLarge = (err as { code?: string }).code === 'FST_REQ_FILE_TOO_LARGE';
+      throwRouteError(
+        413,
+        ApiErrorCode.INVALID_INPUT,
+        tooLarge ? `File too large (max ${maxMb}MB)` : getErrorMessage(err) || 'Invalid multipart payload'
+      );
+    }
+    if (!imageMagicMatchesExt(data, extname(name).toLowerCase())) {
+      throwRouteError(400, ApiErrorCode.INVALID_INPUT, 'The file content does not match its extension');
+    }
+    const target = {
+      resolvedPath: join(validated.resolvedPath, name),
+      namedPath: join(resolve(session.workingDir, parentPath), name),
+      relativePath: pathPosix.join(validated.relativePath.split(sep).join('/'), name),
+    };
+    refuseProtectedFilePath(session.workingDir, target, await loadAttachmentGuardConfig(), {
+      blocked: 'Uploading here is blocked',
+      git: 'Files cannot be uploaded under .git',
+    });
+    let fh: import('node:fs/promises').FileHandle;
+    try {
+      fh = await fs.open(
+        target.resolvedPath,
+        fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_NOFOLLOW,
+        0o644
+      );
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code;
+      if (code === 'EEXIST' || code === 'ELOOP') {
+        throwRouteError(409, ApiErrorCode.ALREADY_EXISTS, `"${name}" already exists in this folder`);
+      }
+      if (code === 'EACCES' || code === 'EPERM' || code === 'EROFS') {
+        throwRouteError(403, ApiErrorCode.FORBIDDEN, 'This folder is not writable');
+      }
+      if (code === 'ENOENT') throwRouteError(404, ApiErrorCode.NOT_FOUND, 'Folder not found');
+      if (code === 'ENAMETOOLONG') throwRouteError(400, ApiErrorCode.INVALID_INPUT, 'The name is too long');
+      throwRouteError(500, ApiErrorCode.OPERATION_FAILED, `Could not save the file (${code ?? 'error'})`);
+    }
+    try {
+      await fh.writeFile(data);
+      await fh.close();
+    } catch (err) {
+      await fh.close().catch(() => undefined);
+      // Ours: O_EXCL created it a moment ago.
+      await fs.unlink(target.resolvedPath).catch(() => undefined);
+      const code = (err as NodeJS.ErrnoException).code;
+      throwRouteError(
+        code === 'ENOSPC' || code === 'EDQUOT' ? 507 : 500,
+        ApiErrorCode.OPERATION_FAILED,
+        `Could not save the file (${code ?? 'error'})`
+      );
+    }
+    const raw = rawParent as string | undefined;
+    return { success: true, data: { path: raw ? pathPosix.join(raw, name) : name } };
   });
 
   // Get file content for preview (File Browser)

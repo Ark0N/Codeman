@@ -609,6 +609,39 @@ function sanitizeUploadStem(filename: string): string {
     .slice(0, 40);
 }
 
+/**
+ * The CSRF check of a multipart upload route. Cookies are SameSite=lax and
+ * multipart/form-data is a "simple" CORS request (no preflight), so a cross-origin
+ * `<form enctype="multipart/form-data">` submit carries the session cookie. Accept
+ * only an Origin (else Referer) whose host is the request's Host; a client that sends
+ * neither (curl, scripts) must send X-Codeman-CSRF, a header a browser cannot add
+ * cross-origin without a preflight our CORS config refuses. Shared by paste-image and
+ * the Files panel upload (file-routes.ts).
+ */
+export function multipartUploadOriginOk(headers: {
+  host?: string;
+  origin?: string;
+  referer?: string;
+  [key: string]: string | string[] | undefined;
+}): boolean {
+  const reqHost = headers.host;
+  if (headers.origin) {
+    try {
+      return new URL(headers.origin).host === reqHost;
+    } catch {
+      return false;
+    }
+  }
+  if (headers.referer) {
+    try {
+      return new URL(headers.referer).host === reqHost;
+    } catch {
+      return false;
+    }
+  }
+  return !!headers['x-codeman-csrf'];
+}
+
 /** Open a fresh, uniquely named paste file for writing. */
 async function openPasteFile(imageDir: string, ext: string, stem = '') {
   // Date.now() collides on same-ms uploads from two tabs (last-write wins
@@ -6016,26 +6049,7 @@ export function registerSessionRoutes(
     // matches req.host. Non-browser clients (no Origin AND no Referer) must
     // supply X-Codeman-CSRF — a header browsers cannot add cross-origin without
     // a preflight, which our CORS config does not allow from other origins.
-    const reqHost = req.headers.host;
-    const origin = req.headers.origin;
-    const referer = req.headers.referer;
-    let csrfOk = false;
-    if (origin) {
-      try {
-        csrfOk = new URL(origin).host === reqHost;
-      } catch {
-        /* invalid Origin → not ok */
-      }
-    } else if (referer) {
-      try {
-        csrfOk = new URL(referer).host === reqHost;
-      } catch {
-        /* invalid Referer → not ok */
-      }
-    } else {
-      csrfOk = !!req.headers['x-codeman-csrf'];
-    }
-    if (!csrfOk) {
+    if (!multipartUploadOriginOk(req.headers)) {
       reply.code(403);
       return createErrorResponse(ApiErrorCode.INVALID_INPUT, 'CSRF check failed');
     }
