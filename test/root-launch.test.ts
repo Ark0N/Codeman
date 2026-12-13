@@ -408,6 +408,15 @@ describe('claude processes the server starts directly (direct PTY fallback, one-
     expect(String(warn.mock.calls[0][0])).toMatch(/^\[Session\] .*runs as root \(uid 0\)/);
   });
 
+  it('keep the bypass flag under root when IS_SANDBOX=1', () => {
+    stubServerUidForTest(0);
+    vi.stubEnv('IS_SANDBOX', '1');
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    expect(buildInteractiveArgs(SID, 'dangerously-skip-permissions')).toEqual([BYPASS, '--session-id', SID]);
+    expect(buildPromptArgs('hello')).toEqual(['-p', '--verbose', BYPASS, '--output-format', 'stream-json', 'hello']);
+    expect(warn).not.toHaveBeenCalled();
+  });
+
   it('are unchanged under any other uid', () => {
     for (const uid of [1000, undefined, null]) {
       stubServerUidForTest(uid);
