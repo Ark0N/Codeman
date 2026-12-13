@@ -147,7 +147,9 @@ const CLAUDE: CliEntry = {
         // VPS, an LXC container) every local session was a dead pane, this being the default.
         // There it starts as `normal` and asks. The same refusal `overlays.docker.rootCommand`
         // below answers for a root container; the other three modes do not carry the flag
-        // and stay as they are. Never force the bypass back on with `IS_SANDBOX`.
+        // and stay as they are. Codeman never sets `IS_SANDBOX` to force the bypass back on;
+        // an admin-set `IS_SANDBOX=1` in the server's own env is honoured through
+        // `serverRootRefusesBypass()`.
         rootValue: { 'dangerously-skip-permissions': 'normal' },
       },
       allowedTools: { type: 'token', pattern: 'tool-list' },

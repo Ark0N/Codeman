@@ -139,7 +139,12 @@ refuses `--dangerously-skip-permissions` under root and exits, which on older ve
 every Claude tab with a dead pane (`--dangerously-skip-permissions cannot be used with
 root/sudo privileges for security reasons`). Codeman now leaves the flag out there and writes
 one line to the server log for each such launch; the other startup modes are passed through
-unchanged. Run Codeman as a normal user to get the default back. A session in a Docker case
+unchanged. Run Codeman as a normal user to get the default back, or, in a sandboxed root
+environment such as an LXC container, start the server with `IS_SANDBOX=1` in its environment
+(for instance `Environment=IS_SANDBOX=1` in the systemd unit): Claude Code accepts the flag
+there, so Codeman keeps your Startup Mode. Tmux panes take their environment from the tmux
+server, so if it was started before you added `IS_SANDBOX=1`, restart it (`tmux kill-server`,
+or a reboot) before you expect the flag to work. A session in a Docker case
 or on a remote host runs under the account on that side, so this does not apply to it.
 
 ### My settings were reset, or a CLI I enabled is gone
