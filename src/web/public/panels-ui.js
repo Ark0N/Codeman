@@ -3759,7 +3759,8 @@ Object.assign(CodemanApp.prototype, {
     if (!canWrite) return '';
     const name = escapeHtml(node.name);
     const mkdirBtn = node.type === 'directory'
-      ? `<button type="button" class="file-tree-mkdir" title="New folder" aria-label="New folder in ${name}">+</button>`
+      ? `<button type="button" class="file-tree-upload" title="Upload files" aria-label="Upload files to ${name}">&#x2191;</button>`
+        + `<button type="button" class="file-tree-mkdir" title="New folder" aria-label="New folder in ${name}">+</button>`
       : '';
     return `${mkdirBtn}<button type="button" class="file-tree-rename" title="Rename" aria-label="Rename ${name}">&#x270E;</button>`;
   },
@@ -3772,6 +3773,10 @@ Object.assign(CodemanApp.prototype, {
     item.querySelector('.file-tree-mkdir')?.addEventListener('click', (e) => {
       e.stopPropagation();
       this.createFolderInFileBrowser(sessionId, item.dataset.path);
+    });
+    item.querySelector('.file-tree-upload')?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.uploadFilesInFileBrowser(sessionId, item.dataset.path);
     });
   },
 
@@ -3853,6 +3858,63 @@ Object.assign(CodemanApp.prototype, {
     this.showToast(`Folder created: ${typeof data?.path === 'string' ? data.path : answer}`, 'success');
     const state = this._ensureFileBrowserState();
     if (state.ownerSessionId === owner) await this._reloadFileBrowserKeepingQuery();
+  },
+
+  // Upload: pick files and send each to POST .../files/upload (one file per request, the server
+  // takes one), into `parentPath` or the listing's root. The server keeps each file's own name,
+  // refuses an existing one, and takes only images and documents; each refusal is reported by name.
+  uploadFilesInFileBrowser(sessionId, parentPath) {
+    const owner = sessionId || this._ensureFileBrowserState().ownerSessionId || this.activeSessionId;
+    if (!owner) return undefined;
+    if (!this._fileBrowserCanDelete(owner)) {
+      this.showToast('Files cannot be uploaded here for this session', 'error');
+      return undefined;
+    }
+    const parent = typeof parentPath === 'string' ? parentPath : this._fileBrowserRootFolderPath(owner);
+    const input = document.createElement('input');
+    input.type = 'file';
+    input.multiple = true;
+    input.hidden = true;
+    document.body.appendChild(input);
+    return new Promise((resolveDone) => {
+      input.addEventListener('change', async () => {
+        const files = [...(input.files || [])];
+        input.remove();
+        resolveDone(await this._uploadFilesToFileBrowser(owner, parent, files));
+      }, { once: true });
+      input.addEventListener('cancel', () => {
+        input.remove();
+        resolveDone(undefined);
+      }, { once: true });
+      input.click();
+    });
+  },
+
+  async _uploadFilesToFileBrowser(sessionId, parent, files) {
+    if (!files.length) return undefined;
+    const query = parent ? `?path=${encodeURIComponent(parent)}` : '';
+    const url = `/api/sessions/${encodeURIComponent(sessionId)}/files/upload${query}`;
+    let saved = 0;
+    for (const file of files) {
+      const form = new FormData();
+      form.append('file', file, file.name);
+      try {
+        const response = await fetch(url, { method: 'POST', body: form });
+        const result = await response.json().catch(() => null);
+        if (!response.ok || result?.success !== true) throw new Error(result?.error || `HTTP ${response.status}`);
+        saved++;
+      } catch (error) {
+        console.error('File browser upload failed:', error);
+        this.showToast(`Upload failed: ${file.name}: ${error?.message || 'network error'}`, 'error');
+      }
+    }
+    if (saved) {
+      if (parent) this.fileBrowserExpandedDirs?.add?.(parent);
+      this.showToast(saved === 1 ? 'Uploaded 1 file' : `Uploaded ${saved} files`, 'success');
+      const state = this._ensureFileBrowserState();
+      if (state.ownerSessionId === sessionId) await this._reloadFileBrowserKeepingQuery();
+    }
+    return saved;
   },
 
   _findFileBrowserDirectory(nodes, targetPath, ancestors = []) {

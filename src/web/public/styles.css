@@ -11908,7 +11908,8 @@ html:is([data-skin="paper-gray"], [data-skin="solarized-light"], [data-skin="cat
   color: #ef5350;
 }
 .file-tree-rename,
-.file-tree-mkdir {
+.file-tree-mkdir,
+.file-tree-upload {
   display: none;
   margin-left: 2px;
   padding: 0 4px;
@@ -11921,16 +11922,19 @@ html:is([data-skin="paper-gray"], [data-skin="solarized-light"], [data-skin="cat
   flex-shrink: 0;
 }
 .file-tree-item:hover .file-tree-rename,
-.file-tree-item:hover .file-tree-mkdir {
+.file-tree-item:hover .file-tree-mkdir,
+.file-tree-item:hover .file-tree-upload {
   display: inline;
 }
 .file-tree-rename:hover,
-.file-tree-mkdir:hover {
+.file-tree-mkdir:hover,
+.file-tree-upload:hover {
   color: #4fc3f7;
 }
 /* A touch screen has no hover, so the row's buttons stay visible there: otherwise the first tap
    on a row opens the preview and the buttons never show. */
 @media (hover: none) {
+  .file-tree-upload,
   .file-tree-mkdir,
   .file-tree-rename,
   .file-tree-download,

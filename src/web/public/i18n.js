@@ -385,6 +385,9 @@
     Add: '添加',
     Delete: '删除',
     'New folder': '新建文件夹',
+    'Upload files': '上传文件',
+    'Uploaded 1 file': '已上传 1 个文件',
+    'Files cannot be uploaded here for this session': '此会话无法在这里上传文件',
     'New folder name:': '新文件夹名称：',
     'Folders cannot be created here for this session': '此会话无法在这里新建文件夹',
     Remove: '移除',
@@ -1817,6 +1820,8 @@
       [/^New folder in ([\s\S]+):$/, (_m, path) => `在 ${path} 中新建文件夹：`],
       [/^Folder created: ([\s\S]+)$/, (_m, path) => `已创建文件夹：${path}`],
       [/^New folder failed: ([\s\S]+)$/, (_m, why) => `新建文件夹失败：${why}`],
+      [/^Upload failed: ([\s\S]+)$/, (_m, why) => `上传失败：${why}`],
+      [/^Uploaded (\d+) files$/, (_m, n) => `已上传 ${n} 个文件`],
       // Group names are user text: they pass through untranslated.
       [/^Move to "(.+)"$/, (_m, group) => `移到“${group}”`],
       // Session names are user text too.
