@@ -22,7 +22,7 @@ function loadHomeApp(innerWidth = 1440) {
   const elements: Record<string, any> = {
     welcomeOverlay: { classList: new Set<string>(), hidden: false },
     mobileOverview: { classList: new Set<string>(), hidden: true },
-    homeSessions: { hidden: true },
+    homeSessions: { hidden: true, addEventListener: () => {} },
   };
   for (const el of Object.values(elements)) {
     if (el.classList) {
@@ -76,7 +76,7 @@ function loadHomeApp(innerWidth = 1440) {
 }
 
 const PHONE_QUERY = '(max-width: 599px)';
-const RAIL_QUERY = '(min-width: 1180px)';
+const SIDEBAR_DOCK_QUERY = '(min-width: 1024px)';
 
 describe('home-screen breakpoint listeners (#702)', () => {
   it('installs each listener once, with nothing shown yet', () => {
@@ -87,7 +87,22 @@ describe('home-screen breakpoint listeners (#702)', () => {
     app._wireMobileOverviewBreakpoint();
     app._wireHomeSessionsBreakpoint();
     expect(listeners.get(PHONE_QUERY)).toHaveLength(1);
-    expect(listeners.get(RAIL_QUERY)).toHaveLength(1);
+    expect(listeners.get(SIDEBAR_DOCK_QUERY)).toHaveLength(1);
+  });
+
+  it('crossing 1024px re-evaluates home sessions for sidebar-layout users', () => {
+    const { app, window, elements, fire } = loadHomeApp(1124);
+    app.isSessionSidebarActive = () => true;
+    app._isSessionSidebarOverlay = () => window.innerWidth < 1024;
+    app._wireHomeSessionsBreakpoint();
+    elements.welcomeOverlay.classList.add('visible');
+    window.innerWidth = 768;
+    fire(SIDEBAR_DOCK_QUERY);
+    expect(app.renderHomeSessionsCalls).toBe(1);
+    expect(elements.homeSessions.hidden).toBe(false);
+    window.innerWidth = 1124;
+    fire(SIDEBAR_DOCK_QUERY);
+    expect(elements.homeSessions.hidden).toBe(true);
   });
 
   it('a fold on a wide-loaded welcome screen re-decides the surface', () => {

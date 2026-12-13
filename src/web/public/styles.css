@@ -16772,11 +16772,74 @@ html[data-tab-orientation='vertical'] .home-sessions {
   display: none !important;
 }
 
-/* Belt and braces with shouldShowHomeSessions(): a resize that outruns the
-   matchMedia listener must never leave the column overlapping the content. */
-@media (max-width: 1179px) {
-  .home-sessions {
-    display: none !important;
+/* Below 1180px the left gutter is too narrow for an absolutely positioned rail
+   beside centered `.welcome-content`. Switch `.home-sessions` into normal flow
+   instead of hiding it, so unfolded foldables (e.g. Find N5, Galaxy Fold,
+   iPhone Duo), tablets, and half-screen desktop windows still see live
+   sessions on Home. Scoped to `:has(> .home-sessions:not([hidden]))` so an
+   empty Home screen keeps `.welcome-content` dead center. */
+@media (max-width: 1179px) and (min-width: 860px) {
+  .welcome-overlay:has(> .home-sessions:not([hidden])) {
+    justify-content: flex-start;
+    align-items: stretch;
+  }
+
+  .welcome-overlay:has(> .home-sessions:not([hidden])) > .home-sessions {
+    position: static;
+    box-sizing: border-box;
+    flex: 0 0 clamp(250px, 32vw, 360px);
+    width: clamp(250px, 32vw, 360px);
+    height: 100%;
+    border-right: 1px solid var(--border);
+    font-size: clamp(12.2px, calc(10px + 0.25vw), 14px);
+  }
+
+  .welcome-overlay:has(> .home-sessions:not([hidden])) > .welcome-content {
+    flex: 1 1 0;
+    min-width: 0;
+    margin: auto;
+  }
+}
+
+@media (max-width: 859px) {
+  .welcome-overlay:has(> .home-sessions:not([hidden])) {
+    flex-direction: column;
+    align-items: center;
+    justify-content: flex-start;
+    overflow-y: auto;
+    -webkit-overflow-scrolling: touch;
+    overscroll-behavior: contain;
+  }
+
+  .welcome-overlay:has(> .home-sessions:not([hidden])) > .home-sessions {
+    position: static;
+    box-sizing: border-box;
+    flex: 0 0 auto;
+    width: 100%;
+    max-width: 560px;
+    padding: 1.1em 1em 0.4em;
+    background: none;
+    font-size: 13.5px;
+  }
+
+  .welcome-overlay:has(> .home-sessions:not([hidden])) > .home-sessions .home-sessions-list {
+    flex: none;
+    overflow-y: visible;
+    padding-bottom: 0.25em;
+  }
+
+  .welcome-overlay:has(> .home-sessions:not([hidden])) > .home-sessions .home-sessions-row {
+    min-height: 44px;
+    padding: 0.65em 0.85em;
+  }
+
+  .welcome-overlay:has(> .home-sessions:not([hidden])) > .welcome-content {
+    flex: 0 0 auto;
+    width: 100%;
+    max-width: 560px;
+    max-height: none;
+    overflow-y: visible;
+    padding: 1rem 1.25rem calc(2rem + var(--safe-area-bottom));
   }
 }
 

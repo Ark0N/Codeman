@@ -84,22 +84,57 @@ describe('home surface follows a fold or unfold without a reload', () => {
   }
 
   const PHONE: Surface = { welcome: false, overview: true, rail: false };
-  const TABLET: Surface = { welcome: true, overview: false, rail: false };
-  const DESKTOP: Surface = { welcome: true, overview: false, rail: true };
+  // Unfolded foldables / tablets (600-1179px) show the welcome screen WITH the
+  // responsive Open Tabs list (stacked <=859px, 2-column 860-1179px) so live
+  // sessions never vanish across a fold/unfold.
+  const WIDE: Surface = { welcome: true, overview: false, rail: true };
 
-  it('loaded wide: folding to phone width shows the phone overview, unfolding brings the welcome back', async () => {
+  /** Verify #homeSessions is rendered with non-zero size and does not overlap .welcome-content. */
+  async function assertHomeSessionsNoOverlap(page: Page, label: string) {
+    const boxes = await page.evaluate(() => {
+      const rail = document.getElementById('homeSessions')!.getBoundingClientRect();
+      const content = document.querySelector('#welcomeOverlay .welcome-content')!.getBoundingClientRect();
+      return {
+        rail: { left: rail.left, right: rail.right, top: rail.top, bottom: rail.bottom, w: rail.width, h: rail.height },
+        content: {
+          left: content.left,
+          right: content.right,
+          top: content.top,
+          bottom: content.bottom,
+          w: content.width,
+          h: content.height,
+        },
+      };
+    });
+    expect(boxes.rail.w, `${label}: rail width`).toBeGreaterThan(200);
+    expect(boxes.rail.h, `${label}: rail height`).toBeGreaterThan(40);
+    const overlapsX = boxes.rail.left < boxes.content.right - 1 && boxes.rail.right > boxes.content.left + 1;
+    const overlapsY = boxes.rail.top < boxes.content.bottom - 1 && boxes.rail.bottom > boxes.content.top + 1;
+    expect(overlapsX && overlapsY, `${label}: rail overlaps welcome-content ${JSON.stringify(boxes)}`).toBe(false);
+  }
+
+  it('loaded wide: folding to phone width shows the phone overview, unfolding keeps live sessions visible at every width', async () => {
     const [context, page] = await open(1440, 900);
     try {
-      expect(await surface(page)).toEqual(DESKTOP);
-      await resizeTo(page, 768, 900, TABLET);
-      await resizeTo(page, 767, 900, TABLET);
-      await resizeTo(page, 600, 900, TABLET);
+      expect(await surface(page)).toEqual(WIDE);
+      await assertHomeSessionsNoOverlap(page, '1440px');
+      await resizeTo(page, 1124, 900, WIDE);
+      await assertHomeSessionsNoOverlap(page, '1124px (Find N5 unfolded)');
+      await resizeTo(page, 860, 900, WIDE);
+      await assertHomeSessionsNoOverlap(page, '860px (2-col floor)');
+      await resizeTo(page, 768, 900, WIDE);
+      await assertHomeSessionsNoOverlap(page, '768px (tablet stacked)');
+      await resizeTo(page, 626, 900, WIDE);
+      await assertHomeSessionsNoOverlap(page, '626px (Duo unfolded)');
+      await resizeTo(page, 600, 900, WIDE);
+      await assertHomeSessionsNoOverlap(page, '600px (stacked floor)');
       await resizeTo(page, 599, 900, PHONE);
       await resizeTo(page, 390, 844, PHONE);
-      await resizeTo(page, 600, 900, TABLET);
-      await resizeTo(page, 767, 900, TABLET);
-      await resizeTo(page, 768, 900, TABLET);
-      await resizeTo(page, 1440, 900, DESKTOP);
+      await resizeTo(page, 600, 900, WIDE);
+      await resizeTo(page, 767, 900, WIDE);
+      await resizeTo(page, 768, 900, WIDE);
+      await resizeTo(page, 1124, 900, WIDE);
+      await resizeTo(page, 1440, 900, WIDE);
       // A straight fold, the way a real device changes posture, in one step.
       await resizeTo(page, 390, 844, PHONE);
     } finally {
@@ -107,18 +142,21 @@ describe('home surface follows a fold or unfold without a reload', () => {
     }
   }, 60000);
 
-  it('loaded narrow: unfolding to desktop width shows the welcome and the rail, folding brings the overview back', async () => {
+  it('loaded narrow: unfolding keeps live sessions visible from 600px to desktop, folding brings the overview back', async () => {
     const [context, page] = await open(390, 844);
     try {
       expect(await surface(page)).toEqual(PHONE);
       await resizeTo(page, 599, 844, PHONE);
-      await resizeTo(page, 600, 844, TABLET);
-      await resizeTo(page, 767, 844, TABLET);
-      await resizeTo(page, 768, 844, TABLET);
-      await resizeTo(page, 1440, 900, DESKTOP);
-      await resizeTo(page, 768, 900, TABLET);
-      await resizeTo(page, 767, 900, TABLET);
-      await resizeTo(page, 600, 900, TABLET);
+      await resizeTo(page, 600, 844, WIDE);
+      await assertHomeSessionsNoOverlap(page, 'narrow->600px');
+      await resizeTo(page, 767, 844, WIDE);
+      await resizeTo(page, 768, 844, WIDE);
+      await resizeTo(page, 1124, 900, WIDE);
+      await assertHomeSessionsNoOverlap(page, 'narrow->1124px');
+      await resizeTo(page, 1440, 900, WIDE);
+      await resizeTo(page, 768, 900, WIDE);
+      await resizeTo(page, 767, 900, WIDE);
+      await resizeTo(page, 600, 900, WIDE);
       await resizeTo(page, 599, 900, PHONE);
     } finally {
       await context.close();

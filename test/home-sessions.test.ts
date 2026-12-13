@@ -212,12 +212,37 @@ describe('home sessions column: gate', () => {
     expect(loadHomeSessionsApp({}, 1512, 'horizontal').shouldShowHomeSessions()).toBe(true);
   });
 
-  it('stays out of a window too narrow to hold it beside the centered content', () => {
-    // Absolutely positioned: below the gate it would overlap the search panel
-    // rather than push it aside.
-    expect(loadHomeSessionsApp({}, 1100).shouldShowHomeSessions()).toBe(false);
-    expect(loadHomeSessionsApp({}, 1179).shouldShowHomeSessions()).toBe(false);
+  it('renders on unfolded foldables, tablets and narrow windows down to the phone handoff', () => {
+    // Below 1180px styles.css switches `.home-sessions` from the absolute left
+    // gutter into normal flow (2-column at 860-1179px, stacked at <=859px), so
+    // unfolded foldables (e.g. Find N5 at 1124px or iPhone Duo at 626px) keep
+    // live sessions visible on Home instead of hitting a dead zone.
+    expect(loadHomeSessionsApp({}, 600).shouldShowHomeSessions()).toBe(true);
+    expect(loadHomeSessionsApp({}, 626).shouldShowHomeSessions()).toBe(true);
+    expect(loadHomeSessionsApp({}, 768).shouldShowHomeSessions()).toBe(true);
+    expect(loadHomeSessionsApp({}, 1124).shouldShowHomeSessions()).toBe(true);
+    expect(loadHomeSessionsApp({}, 1179).shouldShowHomeSessions()).toBe(true);
     expect(loadHomeSessionsApp({}, 1180).shouldShowHomeSessions()).toBe(true);
+  });
+
+  it('yields to a docked desktop sidebar (>= 1024px) but stays visible when the sidebar is an off-canvas drawer (< 1024px)', () => {
+    const docked = loadHomeSessionsApp(
+      { isSessionSidebarActive: () => true, _isSessionSidebarOverlay: () => false },
+      1124
+    );
+    expect(docked.shouldShowHomeSessions()).toBe(false);
+
+    const overlay = loadHomeSessionsApp(
+      { isSessionSidebarActive: () => true, _isSessionSidebarOverlay: () => true },
+      768
+    );
+    expect(overlay.shouldShowHomeSessions()).toBe(true);
+  });
+
+  it('still renders below 600px when the phone overview is explicitly disabled', () => {
+    const app = loadHomeSessionsApp({ loadAppSettingsFromStorage: () => ({ mobileOverviewEnabled: false }) }, 390);
+    expect(app.shouldUseMobileOverview()).toBe(false);
+    expect(app.shouldShowHomeSessions()).toBe(true);
   });
 
   it('yields to the phone overview, which already lists the same sessions', () => {
@@ -236,14 +261,16 @@ describe('home sessions column: wiring', () => {
   const css = readFileSync(resolve(PUBLIC, 'styles.css'), 'utf8');
   const html = readFileSync(resolve(PUBLIC, 'index.html'), 'utf8');
 
-  it('keeps the JS width gate and the CSS media query in agreement', () => {
-    // Two gates for one decision: the JS one hides the element, the CSS one is
-    // the backstop for a resize that outruns the matchMedia listener. Drift
-    // means a column that overlaps the welcome content at some widths.
-    const jsMin = Number(/HOME_SESSIONS_MIN_WIDTH = (\d+)/.exec(js)?.[1]);
-    const cssMax = Number(/@media \(max-width: (\d+)px\) \{\s*\.home-sessions \{/.exec(css)?.[1]);
-    expect(jsMin).toBeGreaterThan(0);
-    expect(cssMax).toBe(jsMin - 1);
+  it('switches .home-sessions into normal flow below 1180px instead of hiding or overlapping', () => {
+    // Above 1180px the rail is absolutely positioned in the left gutter; below
+    // 1180px styles.css switches it to position:static (2-column at 860-1179px,
+    // stacked at <=859px), scoped to `:has(> .home-sessions:not([hidden]))` so
+    // an empty Home screen stays centered.
+    expect(css).toMatch(/@media \(max-width: 1179px\) and \(min-width: 860px\)/);
+    expect(css).toMatch(/@media \(max-width: 859px\)/);
+    expect(css).not.toMatch(/@media \(max-width: 1179px\) \{\s*\.home-sessions \{\s*display:\s*none/);
+    const dockWidth = Number(/HOME_SESSIONS_SIDEBAR_DOCK_WIDTH = (\d+)/.exec(js)?.[1]);
+    expect(dockWidth).toBe(1024);
   });
 
   it('re-asserts [hidden] over the flex display', () => {

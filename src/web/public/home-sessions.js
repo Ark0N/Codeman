@@ -13,13 +13,14 @@
  * index (Alt+1..9), so it is deliberately NOT sequential down a sorted rail:
  * it names a shortcut, not a row position.
  *
- * DESKTOP ONLY, and only in a wide enough window: the rail is absolutely
- * positioned so the centered welcome content never moves, which means it can
- * only exist where the gutter is genuinely wider than the rail. Below
- * `HOME_SESSIONS_MIN_WIDTH` nothing renders; on a phone the mobile overview owns
- * the home screen entirely and this surface stays out of its way. Width and type
- * both scale with the viewport (see the `.home-sessions` block in styles.css) —
- * a fixed 256px card looks abandoned on a 2560px display.
+ * Shown whenever the welcome overlay is active and no persistent vertical list
+ * (vertical tab rail or docked desktop sidebar) already displays the same
+ * sessions. At >= 1180px the rail is absolutely positioned in the left gutter so
+ * the centered welcome content never moves; between 860px and 1179px it sits in
+ * normal flow beside the welcome content; below 860px (unfolded foldables,
+ * portrait tablets, narrow desktop windows, or phones with the mobile overview
+ * disabled) it stacks cleanly above the welcome content. Width and type scale
+ * with the viewport (see the `.home-sessions` block in styles.css).
  *
  * Each row carries when the session was FIRST CREATED and how long it has been
  * in the state it is in ("created 3d ago · working 12m"), and that second stamp is
@@ -50,12 +51,12 @@
  */
 
 /**
- * Narrowest window that gets the rail. The welcome content is 560px wide and
- * centered, so at 1180px each gutter is 310px, enough for the rail at its
- * 250px floor and still a visible gap. Anything narrower would overlap the
- * search panel, which is why this is a width gate and not a device-type gate.
+ * Breakpoint where the session sidebar switches between an off-canvas overlay
+ * drawer (< 1024px) and a docked full-height column (>= 1024px). Mirrors
+ * `_isSessionSidebarOverlay()` in app.js so crossing it on Home re-decides
+ * whether the home session list should yield to a docked sidebar.
  */
-const HOME_SESSIONS_MIN_WIDTH = 1180;
+const HOME_SESSIONS_SIDEBAR_DOCK_WIDTH = 1024;
 
 /** How often the relative stamps are rewritten while the home screen is up. */
 const HOME_SESSIONS_CLOCK_MS = 20000;
@@ -85,20 +86,25 @@ Object.assign(CodemanApp.prototype, {
   // ═══════════════════════════════════════════════════════════════
 
   /**
-   * Width-driven, like every other layout decision in the app. Explicitly yields
-   * to the phone overview and persistent vertical tab rail: those surfaces already
-   * list the same sessions, and two lists of the same thing on one screen is worse
-   * than none.
+   * Shown whenever the welcome overlay owns Home and no persistent vertical
+   * session list already renders the same sessions: yields to the phone
+   * overview, the vertical tab rail, and the docked desktop sidebar (>= 1024px).
+   * Below 1024px the session sidebar is a collapsed off-canvas drawer, so Home
+   * keeps its live session list for unfolded foldables, tablets and narrow
+   * windows (styles.css switches `.home-sessions` from absolute gutter to
+   * in-flow 2-column / stacked layout below 1180px).
    */
   shouldShowHomeSessions() {
     if (this.isSoloWindow) return false;
     if (this.shouldUseMobileOverview?.()) return false;
     if (document.documentElement.getAttribute('data-tab-orientation') === 'vertical') return false;
-    // The sidebar layout already docks the full session list flush left at full
-    // height — the rail would render the same list right next to it (and z-wise
-    // UNDER it: sidebar 11, welcome overlay 10, rail inside the overlay).
-    if (this.isSessionSidebarActive?.()) return false;
-    return window.innerWidth >= HOME_SESSIONS_MIN_WIDTH;
+    // The docked desktop sidebar already puts the full session list flush left
+    // at full height — the rail would duplicate it (and z-wise sit UNDER it:
+    // sidebar 11, welcome overlay 10, rail inside the overlay). Below 1024px
+    // the sidebar is an off-canvas drawer that starts collapsed, so Home still
+    // needs its own live list.
+    if (this.isSessionSidebarActive?.() && !this._isSessionSidebarOverlay?.()) return false;
+    return true;
   },
 
   /** True while the column is the visible home surface. */
@@ -164,16 +170,16 @@ Object.assign(CodemanApp.prototype, {
   },
 
   /**
-   * Add or drop the column when the window crosses its width gate, so it never
-   * overlaps the content it was sized to clear. Installed ONCE at startup
-   * (`init()` in app.js) like the phone overview's breakpoint listener, so a
-   * page that loads on a phone and is unfolded to desktop width gets it too
-   * (#702). Idempotent.
+   * Re-evaluate when crossing the sidebar dock/overlay boundary (1024px), so a
+   * sidebar-layout user unfolding or resizing across it gains/yields the home
+   * list without a reload. Crossing 599/600px is handled by
+   * `_wireMobileOverviewBreakpoint()`, and crossing 860px / 1180px is pure CSS.
+   * Installed ONCE at startup (`init()` in app.js), idempotent (#702).
    */
   _wireHomeSessionsBreakpoint() {
     if (this._homeSessionsBreakpointWired || !window.matchMedia) return;
     this._homeSessionsBreakpointWired = true;
-    const mq = window.matchMedia(`(min-width: ${HOME_SESSIONS_MIN_WIDTH}px)`);
+    const mq = window.matchMedia(`(min-width: ${HOME_SESSIONS_SIDEBAR_DOCK_WIDTH}px)`);
     const onChange = () => {
       // Only relevant while the welcome screen is up; entering a session
       // re-decides through hideWelcome()/showWelcome() anyway.
