@@ -105,4 +105,51 @@ describe('codexRolloutPathFor (owned rollouts only)', () => {
     expect(await lookup(1_800_000_000 * 1000 + 1)).toBeNull();
     expect(await lookup(1_800_000_000 * 1000 - 1)).not.toBeNull();
   });
+
+  /** A history.jsonl line crediting thread `uuid` with an Enter at the session's lastSubmitAt. */
+  function historyEntry(uuid: string, submitMs: number): void {
+    const line = { session_id: uuid, ts: Math.floor(submitMs / 1000), text: 'synthetic' };
+    writeFileSync(join(home, '.codex', 'history.jsonl'), `${JSON.stringify(line)}\n`);
+  }
+
+  it('refuses a history-matched rollout that another codex owns', async () => {
+    // A codex Codeman did not start submitted at the same moment; its rollout is
+    // the newest in the folder and is what the history correlation names.
+    session.lastSubmitAt = 1_800_000_050_000;
+    const foreign = '66666666-6666-4666-8666-666666666666';
+    rollout(foreign, 'codex_cli_rs', 1_800_000_100);
+    historyEntry(foreign, session.lastSubmitAt);
+    expect(await lookup()).toBeNull();
+  });
+
+  it('takes a history-matched rollout stamped with this session', async () => {
+    session.lastSubmitAt = 1_800_000_050_000;
+    const own = '77777777-7777-4777-8777-777777777777';
+    const file = rollout(own, `codeman_${session.id}`, 1_800_000_100);
+    historyEntry(own, session.lastSubmitAt);
+    expect(await lookup()).toBe(file);
+  });
+
+  it('takes a history-matched rollout whose id is the resume id', async () => {
+    session.lastSubmitAt = 1_800_000_050_000;
+    const resumed = '88888888-8888-4888-8888-888888888888';
+    const file = rollout(resumed, 'codex_cli_rs', 1_800_000_100);
+    session.codexConfig = { resumeSessionId: resumed };
+    historyEntry(resumed, session.lastSubmitAt);
+    expect(await lookup()).toBe(file);
+  });
+
+  it('applies the time floor to a history-matched rollout', async () => {
+    session.lastSubmitAt = 1_800_000_050_000;
+    const own = '99999999-9999-4999-8999-999999999999';
+    rollout(own, `codeman_${session.id}`, 1_800_000_000);
+    historyEntry(own, session.lastSubmitAt);
+    expect(await lookup(1_800_000_000 * 1000 + 1)).toBeNull();
+  });
+
+  it('applies the time floor to a resume-id match', async () => {
+    rollout('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', 'codex_cli_rs', 1_800_000_000);
+    session.codexConfig = { resumeSessionId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa' };
+    expect(await lookup(1_800_000_000 * 1000 + 1)).toBeNull();
+  });
 });

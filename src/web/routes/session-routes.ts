@@ -3432,17 +3432,31 @@ export function registerSessionRoutes(
     await walk(sessionsDir);
     files.sort((a, b) => b.mtimeMs - a.mtimeMs);
 
-    const historyThreadId = await resolveCodexThreadFromHistory(session, codexHome);
-    if (historyThreadId) {
-      const hit = files.find((f) => basename(f.path).endsWith(`-${historyThreadId}.jsonl`));
-      if (hit) return hit.path;
-    }
-
     const rawResumeId = session.codexConfig?.resumeSessionId;
     const resumeId =
       rawResumeId && /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(rawResumeId)
         ? rawResumeId
         : undefined;
+    const originator = `codeman_${session.id}`;
+    const headBuf = Buffer.alloc(131072);
+    const tooOld = (f: { mtimeMs: number }): boolean =>
+      options.minMtimeMs !== undefined && f.mtimeMs < options.minMtimeMs;
+
+    const historyThreadId = await resolveCodexThreadFromHistory(session, codexHome);
+    if (historyThreadId) {
+      const hit = files.find((f) => basename(f.path).endsWith(`-${historyThreadId}.jsonl`));
+      // The history match is a timing correlation: an Enter in a codex that
+      // Codeman did not start can land closest to this pane's. A reader that
+      // WRITES what it finds takes it only when the rollout is provably this
+      // session's (its originator, or the resume id it was launched with).
+      if (hit && !options.ownedOnly) return hit.path;
+      if (hit && !tooOld(hit)) {
+        if (historyThreadId === resumeId) return hit.path;
+        const meta = await readCodexRolloutMetaCached(hit.path, headBuf);
+        if (meta?.originator === originator) return hit.path;
+      }
+    }
+
     const idMatch = resumeId ? files.find((f) => basename(f.path).endsWith(`-${resumeId}.jsonl`)) : undefined;
 
     // Scan newest-first for our originator; anything strictly older than the
@@ -3450,13 +3464,11 @@ export function registerSessionRoutes(
     // still scanned — a /new rollout may land in the same clock tick). The
     // 128 KiB head budget covers the session_meta line, which embeds full
     // base_instructions (observed max ~22 KiB on codex 0.144).
-    const originator = `codeman_${session.id}`;
     const wantCwd = session.workingDir.toLowerCase();
-    const headBuf = Buffer.alloc(131072);
     let cwdFallback: { path: string; mtimeMs: number } | undefined;
     for (const f of files) {
       if (idMatch && f.mtimeMs < idMatch.mtimeMs) break;
-      if (options.minMtimeMs !== undefined && f.mtimeMs < options.minMtimeMs) break;
+      if (tooOld(f)) break;
       const meta = await readCodexRolloutMetaCached(f.path, headBuf);
       if (!meta) continue;
       if (meta.originator === originator) return f.path; // newest-first → first hit wins
@@ -3472,6 +3484,7 @@ export function registerSessionRoutes(
       }
     }
 
+    if (idMatch && options.ownedOnly && tooOld(idMatch)) return null;
     return idMatch?.path ?? cwdFallback?.path ?? null;
   }
 
