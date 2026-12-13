@@ -16,6 +16,9 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { registerReadMyMindRoutes } from '../../src/web/routes/readmymind-routes.js';
 import { readMyMindPredictor, type PredictionResult } from '../../src/readmymind-predictor.js';
 import { createRouteTestHarness, type RouteTestHarness } from './_route-test-utils.js';
+import { mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
 const SESSION_ID = 'test-session-1';
 
@@ -212,6 +215,159 @@ describe('POST /api/sessions/:id/readmymind', () => {
     vi.spyOn(readMyMindPredictor, 'predict').mockResolvedValue(RESULT);
     const res = await harness.app.inject({ method: 'POST', url: '/api/sessions/nope/readmymind' });
     expect(res.statusCode).toBe(404);
+  });
+});
+
+describe('POST /api/sessions/:id/readmymind on a Codex session', () => {
+  const RESULT: PredictionResult = {
+    suggestions: [{ prompt: 'ship it', why: 'tests passed', kind: 'continue' }],
+    durationMs: 10,
+  };
+  const T0 = Date.UTC(2026, 11, 1, 12, 0, 0);
+  const iso = (ms: number) => new Date(ms).toISOString();
+
+  /** A rollout with the structure of a real one (synthetic text). */
+  function writeRollout(): string {
+    const dir = mkdtempSync(join(tmpdir(), 'rmm-route-codex-'));
+    const file = join(dir, 'rollout-2026-12-01T12-00-00-00000000-0000-4000-8000-000000000001.jsonl');
+    const lines = [
+      { timestamp: iso(T0), type: 'session_meta', payload: { cwd: '/work/case', originator: 'codeman_x' } },
+      {
+        timestamp: iso(T0 + 10),
+        type: 'response_item',
+        payload: {
+          type: 'message',
+          role: 'user',
+          content: [{ type: 'input_text', text: 'CODEX_PROMPT_MARKER fix it' }],
+        },
+      },
+      {
+        timestamp: iso(T0 + 10),
+        type: 'event_msg',
+        payload: { type: 'user_message', message: 'CODEX_PROMPT_MARKER fix it' },
+      },
+      {
+        timestamp: iso(T0 + 20),
+        type: 'response_item',
+        payload: { type: 'function_call', name: 'shell', arguments: JSON.stringify({ command: 'CODEX_TOOL_MARKER' }) },
+      },
+      {
+        timestamp: iso(T0 + 30),
+        type: 'response_item',
+        payload: {
+          type: 'message',
+          role: 'assistant',
+          content: [{ type: 'output_text', text: 'CODEX_ANSWER_MARKER want me to commit?' }],
+        },
+      },
+    ];
+    writeFileSync(file, lines.map((l) => `${JSON.stringify(l)}\n`).join(''));
+    return file;
+  }
+
+  function codexSession(): { mode: string; createdAt: number; remote?: unknown; docker?: unknown } {
+    const session = harness.ctx.sessions.get(SESSION_ID) as unknown as {
+      mode: string;
+      createdAt: number;
+      remote?: unknown;
+      docker?: unknown;
+    };
+    session.mode = 'codex';
+    session.createdAt = T0;
+    return session;
+  }
+
+  function setRolloutPath(path: string | null) {
+    const lookup = vi.fn(async () => path);
+    (harness.ctx as unknown as { codexRolloutPathFor?: unknown }).codexRolloutPathFor = lookup;
+    return lookup;
+  }
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('predicts from the rollout the session owns and captures its prompts', async () => {
+    const predict = vi.spyOn(readMyMindPredictor, 'predict').mockResolvedValue(RESULT);
+    codexSession();
+    const lookup = setRolloutPath(writeRollout());
+
+    const res = await harness.app.inject({ method: 'POST', url: `/api/sessions/${SESSION_ID}/readmymind` });
+    expect(res.statusCode).toBe(200);
+    expect(res.json().data.suggestions).toEqual(RESULT.suggestions);
+    expect(lookup).toHaveBeenCalledTimes(1);
+    // Bounded: the lookup stops at rollouts older than the session.
+    expect(lookup).toHaveBeenCalledWith(expect.objectContaining({ id: SESSION_ID }), T0);
+
+    const prompt = predict.mock.calls[0][0].prompt;
+    expect(prompt).toContain('CODEX_ANSWER_MARKER');
+    expect(prompt).toContain('CODEX_TOOL_MARKER');
+    expect(prompt).toContain('CODEX_PROMPT_MARKER');
+    // The Claude transcript is never consulted for a Codex session.
+    expect(harness.ctx.getTranscriptPath).not.toHaveBeenCalled();
+
+    const get = await harness.app.inject({ method: 'GET', url: `/api/sessions/${SESSION_ID}/intent` });
+    expect(get.json().data.intent.recentPrompts).toEqual([
+      { ts: T0 + 10, sessionId: SESSION_ID, text: 'CODEX_PROMPT_MARKER fix it' },
+    ]);
+  });
+
+  it('captures nothing with Read My Mind off, but still predicts', async () => {
+    const predict = vi.spyOn(readMyMindPredictor, 'predict').mockResolvedValue(RESULT);
+    codexSession();
+    setRolloutPath(writeRollout());
+    vi.mocked(harness.ctx.getReadMyMindEnabled).mockResolvedValue(false);
+
+    const res = await harness.app.inject({ method: 'POST', url: `/api/sessions/${SESSION_ID}/readmymind` });
+    expect(res.statusCode).toBe(200);
+    expect(predict.mock.calls[0][0].prompt).toContain('CODEX_ANSWER_MARKER');
+    const get = await harness.app.inject({ method: 'GET', url: `/api/sessions/${SESSION_ID}/intent` });
+    expect(get.json().data.intent.recentPrompts).toEqual([]);
+  });
+
+  it('reads no rollout for a remote or Docker Codex session, and predicts without it', async () => {
+    const predict = vi.spyOn(readMyMindPredictor, 'predict').mockResolvedValue(RESULT);
+    const session = codexSession();
+    const lookup = setRolloutPath(writeRollout());
+    session.remote = { hostId: 'h' };
+    expect(
+      (await harness.app.inject({ method: 'POST', url: `/api/sessions/${SESSION_ID}/readmymind` })).statusCode
+    ).toBe(200);
+    session.remote = undefined;
+    session.docker = { containerName: 'c' };
+    expect(
+      (await harness.app.inject({ method: 'POST', url: `/api/sessions/${SESSION_ID}/readmymind` })).statusCode
+    ).toBe(200);
+    expect(lookup).not.toHaveBeenCalled();
+    expect(predict.mock.calls[1][0].prompt).not.toContain('CODEX_ANSWER_MARKER');
+  });
+
+  it('predicts with no rollout found (none owned yet)', async () => {
+    vi.spyOn(readMyMindPredictor, 'predict').mockResolvedValue(RESULT);
+    codexSession();
+    setRolloutPath(null);
+    const res = await harness.app.inject({ method: 'POST', url: `/api/sessions/${SESSION_ID}/readmymind` });
+    expect(res.statusCode).toBe(200);
+  });
+
+  it('still 400s a CLI whose transcript has no reader here', async () => {
+    vi.spyOn(readMyMindPredictor, 'predict').mockResolvedValue(RESULT);
+    for (const mode of ['deepseek', 'opencode', 'omp']) {
+      (harness.ctx.sessions.get(SESSION_ID) as unknown as { mode: string }).mode = mode;
+      const res = await harness.app.inject({ method: 'POST', url: `/api/sessions/${SESSION_ID}/readmymind` });
+      expect(res.statusCode, mode).toBe(400);
+    }
+    expect(readMyMindPredictor.predict).not.toHaveBeenCalled();
+  });
+
+  it('leaves a Claude session on its transcript: no rollout lookup', async () => {
+    vi.spyOn(readMyMindPredictor, 'predict').mockResolvedValue(RESULT);
+    const lookup = setRolloutPath(writeRollout());
+    const res = await harness.app.inject({ method: 'POST', url: `/api/sessions/${SESSION_ID}/readmymind` });
+    expect(res.statusCode).toBe(200);
+    expect(lookup).not.toHaveBeenCalled();
+    expect(harness.ctx.getTranscriptPath).toHaveBeenCalledWith(SESSION_ID);
+    expect(harness.ctx.getReadMyMindEnabled).not.toHaveBeenCalled();
   });
 });
 

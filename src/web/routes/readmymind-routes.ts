@@ -21,7 +21,12 @@
  * approval dialog, transcript tail, git state, run-summary events, sibling
  * sessions), assembles a budgeted prompt via the pure
  * `buildPredictionContext()`, and runs the one-shot predictor. Claude-mode
- * only (400: capture and transcripts exist for nothing else), one prediction
+ * sessions and sessions whose CLI keeps a Codex rollout
+ * (`capabilities.transcript === 'codex-rollout'`) only (400: capture and
+ * transcripts exist for nothing else). For a Codex session the context comes
+ * from the rollout it owns, and the prompts appended to it since the last
+ * capture are folded into the profile first. The predictor itself is the same
+ * for both. One prediction
  * in flight per session (409 CONFLICT), and suggestions are only ever
  * RETURNED, never sent: the human click in the modal is the boundary, which
  * is also the prompt-injection mitigation for observed content.
@@ -39,14 +44,33 @@ import { parseBody, findSessionOrFail } from '../route-helpers.js';
 import { intentStore } from '../../intent-store.js';
 import { approvalInbox } from '../approval-inbox.js';
 import { buildPredictionContext, type PredictionContextInputs } from '../../readmymind-context.js';
-import { collectWorkspaceSignals, readTranscriptSignals } from '../../readmymind-collectors.js';
+import {
+  collectWorkspaceSignals,
+  readCodexRolloutSignals,
+  readTranscriptSignals,
+  type TranscriptSignals,
+} from '../../readmymind-collectors.js';
+import { captureCodexRolloutPrompts } from '../../readmymind-codex-capture.js';
+import { getCli } from '../../config/cli-registry/registry.js';
 import { readMyMindPredictor } from '../../readmymind-predictor.js';
 import type { ConfigPort, InfraPort, SessionPort } from '../ports/index.js';
+import type { Session } from '../../session.js';
 
 /** One prediction in flight per session; a second POST while running is a 409. */
 const predictionsInFlight = new Set<string>();
 
 export function registerReadMyMindRoutes(app: FastifyInstance, ctx: SessionPort & ConfigPort & InfraPort): void {
+  /** A Codex session's rollout signals, capturing its new prompts on the way; null when there is none here. */
+  const readOwnedCodexRollout = async (session: Session): Promise<TranscriptSignals | null> => {
+    if (session.remote || session.docker || session.isAdopted) return null;
+    // A rollout this session owns was written after it started (a resumed one is found by its id),
+    // so the lookup stops at older files instead of reading every head in the store.
+    const rolloutPath = (await ctx.codexRolloutPathFor?.(session, session.createdAt)) ?? null;
+    if (!rolloutPath) return null;
+    if (await ctx.getReadMyMindEnabled()) await captureCodexRolloutPrompts(session, rolloutPath);
+    return readCodexRolloutSignals(rolloutPath);
+  };
+
   app.get('/api/sessions/:id/intent', async (req) => {
     const { id } = req.params as { id: string };
     const session = findSessionOrFail(ctx, id, req);
@@ -74,10 +98,15 @@ export function registerReadMyMindRoutes(app: FastifyInstance, ctx: SessionPort 
     // `mode === 'claude'` directly, NOT hooksAvailableForMode(): that predicate
     // answers "can this session deliver stop/blocked", and once `deepseek` earned
     // a yes it silently widened this gate to a mode whose sessions have no Claude
-    // transcript for readTranscriptSignals() to read.
-    if (session.mode !== 'claude') {
+    // transcript for readTranscriptSignals() to read. A Codex rollout is the one
+    // other transcript there is a reader for, asked by its registry capability.
+    const readsCodexRollout = getCli(session.mode)?.capabilities.transcript === 'codex-rollout';
+    if (session.mode !== 'claude' && !readsCodexRollout) {
       reply.code(400);
-      return createErrorResponse(ApiErrorCode.INVALID_INPUT, 'Read My Mind predicts claude-mode sessions only');
+      return createErrorResponse(
+        ApiErrorCode.INVALID_INPUT,
+        'Read My Mind predicts claude-mode sessions and Codex-rollout sessions only'
+      );
     }
     if (predictionsInFlight.has(id)) {
       reply.code(409);
@@ -86,10 +115,15 @@ export function registerReadMyMindRoutes(app: FastifyInstance, ctx: SessionPort 
 
     predictionsInFlight.add(id);
     try {
+      // Codex: read the session's own rollout, and fold its new prompts into the
+      // profile BEFORE the profile is read, so the prediction sees the latest turn.
+      // A remote, Docker or adopted session's rollout is not on this disk.
+      const rollout = readsCodexRollout ? await readOwnedCodexRollout(session) : null;
       const profile = intentStore.getProfile(session.owner, session.workingDir);
       const pending = approvalInbox.getForSession(id);
-      const transcriptPath = ctx.getTranscriptPath(id);
-      const transcript = transcriptPath ? await readTranscriptSignals(transcriptPath) : null;
+      const transcriptPath = readsCodexRollout ? null : ctx.getTranscriptPath(id);
+      const transcript: TranscriptSignals | null =
+        rollout ?? (transcriptPath ? await readTranscriptSignals(transcriptPath) : null);
       // Remote-SSH cases skip git: workingDir is not local. Docker cases are
       // fine (the workspace is bind-mounted at the same host path). An adopted
       // session's workingDir is a neutral wrapper folder, so it skips git too.

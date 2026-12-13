@@ -3276,6 +3276,9 @@ export function registerSessionRoutes(
     }
   };
   ctx.lastResponseFor = lastResponseFor;
+  // Read My Mind reads a Codex session's rollout through the same lookup, owned rollouts only.
+  ctx.codexRolloutPathFor = (session, sinceMs) =>
+    findActiveCodexFile(session, { ownedOnly: true, minMtimeMs: sinceMs });
 
   app.get('/api/sessions/:id/last-response', async (req) => {
     const { id } = req.params as { id: string };
@@ -3389,12 +3392,20 @@ export function registerSessionRoutes(
   //      TUI-resumed threads before their first tracked submit. Case-blind
   //      cwd compare (codex records the launch-time case, /mnt paths vary)
   //      and rollouts claimed by OTHER codeman panes are excluded.
-  async function findActiveCodexFile(session: {
-    id: string;
-    workingDir: string;
-    lastSubmitAt?: number;
-    codexConfig?: { resumeSessionId?: string };
-  }): Promise<string | null> {
+  //
+  // `ownedOnly` drops step 3: a reader that WRITES what it finds (Read My Mind's
+  // intent capture) must not adopt an unstamped rollout from the same folder.
+  // `minMtimeMs` stops the originator scan at rollouts older than that, since
+  // nothing written after it can be in them.
+  async function findActiveCodexFile(
+    session: {
+      id: string;
+      workingDir: string;
+      lastSubmitAt?: number;
+      codexConfig?: { resumeSessionId?: string };
+    },
+    options: { ownedOnly?: boolean; minMtimeMs?: number } = {}
+  ): Promise<string | null> {
     const codexHome = process.env.CODEX_HOME || join(process.env.HOME || '/tmp', '.codex');
     const sessionsDir = join(codexHome, 'sessions');
 
@@ -3445,10 +3456,12 @@ export function registerSessionRoutes(
     let cwdFallback: { path: string; mtimeMs: number } | undefined;
     for (const f of files) {
       if (idMatch && f.mtimeMs < idMatch.mtimeMs) break;
+      if (options.minMtimeMs !== undefined && f.mtimeMs < options.minMtimeMs) break;
       const meta = await readCodexRolloutMetaCached(f.path, headBuf);
       if (!meta) continue;
       if (meta.originator === originator) return f.path; // newest-first → first hit wins
       if (
+        !options.ownedOnly &&
         !cwdFallback &&
         !idMatch &&
         meta.cwd?.toLowerCase() === wantCwd &&

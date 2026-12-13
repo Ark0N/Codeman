@@ -128,6 +128,7 @@ import {
 } from './session-listener-wiring.js';
 import { sessionWaits } from './session-wait-registry.js';
 import { intentStore } from '../intent-store.js';
+import { captureCodexRolloutPrompts, codexRolloutPromptReader } from '../readmymind-codex-capture.js';
 import { agentInbox } from './agent-inbox.js';
 import { agentInboxPersistence } from './agent-inbox-persistence.js';
 import { AI_CHECK_MODEL } from '../config/ai-defaults.js';
@@ -604,6 +605,10 @@ export class WebServer extends EventEmitter {
   /** Two-way Discord bridge (thread per tab); config in discord.json (0600). Idle until enabled in Settings. */
   /** Set by the session routes when they register (see SessionPort). */
   lastResponseFor?: (session: Session, context?: string) => Promise<{ text: string; timestamp?: string }>;
+  /** Set by the session routes when they register (see SessionPort): a codex-rollout session's own rollout. */
+  private codexRolloutPathFor?: (session: Session, sinceMs?: number) => Promise<string | null>;
+  /** Codex sessions whose turn-end intent capture is running, so an idle that flaps cannot stack reads. */
+  private readonly codexCaptureInFlight = new Set<string>();
   private discordBridge = new DiscordBridge({
     configDir: getDataDir(),
     fetchImpl: webviewFetch,
@@ -1035,6 +1040,7 @@ export class WebServer extends EventEmitter {
       stopTranscriptWatcher: this.stopTranscriptWatcher.bind(this),
       getTranscriptPath: (sessionId: string) => this.transcriptWatchers.get(sessionId)?.getPath() ?? null,
       getReadMyMindModel: this.getReadMyMindModel.bind(this),
+      getReadMyMindEnabled: async () => (await this.readSettings()).readMyMindEnabled === true,
       // InfraPort
       mux: this.mux,
       runSummaryTrackers: this.runSummaryTrackers,
@@ -1439,6 +1445,7 @@ export class WebServer extends EventEmitter {
     this.remoteWake = registerSessionRoutes(this.app, ctx);
     // The routes' ctx is a separate object: take the last-response reader they registered on it (Discord alerts).
     this.lastResponseFor = (ctx as { lastResponseFor?: WebServer['lastResponseFor'] }).lastResponseFor;
+    this.codexRolloutPathFor = (ctx as { codexRolloutPathFor?: WebServer['codexRolloutPathFor'] }).codexRolloutPathFor;
     registerAgentSessionRoutes(this.app, ctx);
     registerRespawnRoutes(this.app, ctx);
     registerRalphRoutes(this.app, ctx);
@@ -1566,6 +1573,34 @@ export class WebServer extends EventEmitter {
       intentStore.recordPrompt(session.owner, session.workingDir, sessionId, text);
     } catch (err) {
       console.warn(`[IntentStore] Capture failed for session ${sessionId}:`, err);
+    }
+  }
+
+  /**
+   * Read My Mind intent capture for a session whose CLI keeps a Codex rollout,
+   * run when its turn ends (the session went idle): the prompts appended to the
+   * rollout it owns since the last capture go into the case's profile. Codex has
+   * no transcript watcher and no prompt hook, so this is its counterpart of
+   * `captureIntentPrompt`. Same opt-in. Local sessions only: a remote or Docker
+   * session's rollout is not on this disk, and an adopted one has none of ours.
+   */
+  private async captureCodexIntentPrompts(sessionId: string): Promise<void> {
+    const session = this.sessions.get(sessionId);
+    if (!session || getCli(session.mode)?.capabilities.transcript !== 'codex-rollout') return;
+    if (session.remote || session.docker || session.isAdopted || !this.codexRolloutPathFor) return;
+    if (this.codexCaptureInFlight.has(sessionId)) return;
+    this.codexCaptureInFlight.add(sessionId);
+    try {
+      const settings = await this.readSettings();
+      if (settings.readMyMindEnabled !== true) return;
+      // Nothing older than the session can hold a prompt it captures, so the lookup stops there.
+      const rolloutPath = await this.codexRolloutPathFor(session, session.createdAt);
+      if (rolloutPath) await captureCodexRolloutPrompts(session, rolloutPath);
+    } catch {
+      // The session id only: an error here can carry the rollout's path.
+      console.warn(`[IntentStore] Codex capture failed for session ${sessionId}`);
+    } finally {
+      this.codexCaptureInFlight.delete(sessionId);
     }
   }
 
@@ -1766,6 +1801,7 @@ export class WebServer extends EventEmitter {
   ): Promise<void> {
     const session = this.sessions.get(sessionId);
     this.keepWarmService.remove(sessionId);
+    codexRolloutPromptReader.forget(sessionId);
     // A closed session takes its place in the fetch schedule with it: otherwise a detached-and-forgotten id
     // would still count as tracked, and its next run would land on a session that no longer exists.
     this.gitFetchScheduler.remove(sessionId);
@@ -2345,6 +2381,7 @@ export class WebServer extends EventEmitter {
     return {
       broadcast: this.broadcast.bind(this),
       keepWarmSchedule: (id: string) => void this.keepWarmService.schedule(id),
+      captureRolloutIntent: (id: string) => void this.captureCodexIntentPrompts(id),
       batchTerminalData: this.batchTerminalData.bind(this),
       batchTaskUpdate: this.batchTaskUpdate.bind(this),
       broadcastSessionStateDebounced: this.broadcastSessionStateDebounced.bind(this),

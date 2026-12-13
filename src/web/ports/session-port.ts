@@ -16,6 +16,12 @@ export interface SessionPort {
    */
   lastResponseFor?: (session: Session, context?: string) => Promise<{ text: string; timestamp?: string }>;
   /**
+   * The rollout a codex-rollout session owns (stamped with its originator, its resume id, or its
+   * last submit in codex's history), never a same-folder guess; null when none. `sinceMs` skips
+   * rollouts not written since then. Filled in when the session routes register.
+   */
+  codexRolloutPathFor?: (session: Session, sinceMs?: number) => Promise<string | null>;
+  /**
    * Register a created session with the owner's tab layout. `placement.tabGroupId`
    * puts it at the end of that group in the same layout write (ignored when the
    * group is not in the owner's layout); without one (and without a parent that

@@ -9,7 +9,9 @@
  *
  * Capture rides the session transcript (`transcript:user_prompt`), not the
  * input paths: `POST /input` sees only programmatic prompts and the WS channel
- * delivers raw keystrokes, so neither yields clean submitted prompts.
+ * delivers raw keystrokes, so neither yields clean submitted prompts. A Codex
+ * session has no transcript watcher, so its prompts come from its rollout
+ * (`recordRolloutPrompts`), timestamped by the rollout itself.
  *
  * Prompts can contain secrets, so the state file is written 0600 (same posture
  * as `users.json`) and the store is never fed into `/api/search`.
@@ -150,6 +152,46 @@ export class IntentStore {
     this.evictOverflow(profiles);
     this.persist();
     return true;
+  }
+
+  /**
+   * Capture prompts read from a session's own rollout. Only prompts newer than
+   * both `floorTs` (the session's start) and the newest prompt this session
+   * already recorded in the profile are taken, so re-reading overlapping
+   * windows, or two readers at once, never records a prompt twice. Returns how
+   * many were recorded.
+   */
+  recordRolloutPrompts(
+    owner: string | undefined,
+    workingDir: string,
+    sessionId: string,
+    prompts: ReadonlyArray<{ ts: number; text: string }>,
+    floorTs: number
+  ): number {
+    if (prompts.length === 0) return 0;
+    const dir = this.resolveDir(workingDir);
+    const key = deriveIntentKey(owner, dir);
+    const profiles = this.load();
+    let profile = profiles.get(key) ?? this.emptyProfile(key, dir);
+    let high = floorTs;
+    for (const entry of profile.recentPrompts) {
+      if (entry.sessionId === sessionId && entry.ts > high) high = entry.ts;
+    }
+
+    let recorded = 0;
+    for (const prompt of [...prompts].sort((a, b) => a.ts - b.ts)) {
+      if (!(prompt.ts > high) || !isCapturablePrompt(prompt.text)) continue;
+      const text = sanitizePromptText(prompt.text);
+      if (text === null) continue;
+      profile = appendPrompt(profile, { ts: prompt.ts, sessionId, text });
+      high = prompt.ts;
+      recorded++;
+    }
+    if (recorded === 0) return 0;
+    profiles.set(key, profile);
+    this.evictOverflow(profiles);
+    this.persist();
+    return recorded;
   }
 
   /** Replace the goals text (bounded). Returns the updated profile. */
