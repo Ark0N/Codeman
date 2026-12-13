@@ -1431,7 +1431,8 @@ program
   .option('--category <name>', 'Only check one category (core|office|other)')
   .action(async (options) => {
     const { createRealHost, checkAll } = await import('./utils/dependency-checker.js');
-    const { renderTable, renderJson, computeExitCode } = await import('./utils/dependency-report.js');
+    const { renderTable, renderJson, computeExitCode, applyOfficeConverterProbe } =
+      await import('./utils/dependency-report.js');
     const { dependencyRegistry, TOOL_CATEGORIES } = await import('./config/dependency-registry.js');
 
     if (options.category && !(TOOL_CATEGORIES as readonly string[]).includes(options.category)) {
@@ -1442,7 +1443,17 @@ program
     const host = createRealHost();
     const allTools = dependencyRegistry();
     const registry = options.category ? allTools.filter((t) => t.category === options.category) : allTools;
-    const results = checkAll(registry, host);
+    const checked = checkAll(registry, host);
+
+    // `--version` is not capability: LibreOffice prints a version on installs that
+    // cannot convert anything, and exits 0 when a conversion fails. So a green
+    // LibreOffice row is confirmed by a real test conversion (a PDF must appear).
+    let officeVerdict = null;
+    if (checked.some((r) => r.id === 'libreoffice' && r.status === 'ok')) {
+      const { probeOfficeConverter } = await import('./office-converter-runtime.js');
+      officeVerdict = await probeOfficeConverter();
+    }
+    const results = applyOfficeConverterProbe(checked, officeVerdict);
 
     if (options.json) {
       // Raw JSON, never styled: this output is parsed, not read.
