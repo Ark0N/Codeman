@@ -104,7 +104,7 @@ describe('GET /api/sessions/:id/last-response — external CLI panes', () => {
     return { res, body: JSON.parse(res.body) };
   }
 
-  for (const mode of ['opencode', 'gemini', 'antigravity', 'pi'] as const) {
+  for (const mode of ['opencode', 'gemini', 'pi'] as const) {
     it(`returns the last assistant response from the ${mode} pane buffer`, async () => {
       session.mode = mode;
       session.terminalBuffer = PANE;
@@ -120,6 +120,25 @@ describe('GET /api/sessions/:id/last-response — external CLI panes', () => {
       expect(body.data.messages).toBeUndefined();
     });
   }
+
+  it('reads the AGY pane and retained scrollback', async () => {
+    session.mode = 'antigravity';
+    session.terminalBuffer = 'raw repaint bytes';
+    const rule = '─'.repeat(40);
+    const capturePaneText = vi.fn(() => `> check\n● Explored 2 files\n\n  Done.\n${rule}\n>\n${rule}\n? for shortcuts`);
+    (harness.ctx.mux as unknown as { capturePaneText: typeof capturePaneText }).capturePaneText = capturePaneText;
+    const { body } = await lastResponse();
+    expect(capturePaneText).toHaveBeenCalledWith(session.muxName, undefined, { historyLimitLines: 10000 });
+    expect(body.data.text).toBe('Done.');
+  });
+
+  it('does not expose AGY repaint bytes when pane capture is unavailable', async () => {
+    session.mode = 'antigravity';
+    session.terminalBuffer = 'fused repaint bytes';
+    (harness.ctx.mux as unknown as { capturePaneText: () => null }).capturePaneText = () => null;
+    const { body } = await lastResponse();
+    expect(body.data.text).toBe('');
+  });
 
   it('carries the parsed blocks under ?context=full', async () => {
     session.mode = 'opencode';

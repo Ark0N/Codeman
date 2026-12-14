@@ -3169,9 +3169,14 @@ export function registerSessionRoutes(
       // buffer when there is no tmux pane to ask (direct PTY, tests).
       const screen =
         transcriptNeedsScreenCapture(session.mode) && session.muxName
-          ? (ctx.mux.capturePaneText?.(session.muxName) ?? null)
+          ? ((session.mode === 'antigravity'
+              ? ctx.mux.capturePaneText?.(session.muxName, undefined, { historyLimitLines: 10000 })
+              : ctx.mux.capturePaneText?.(session.muxName)) ?? null)
           : null;
-      const blocks = parseExternalCliTranscript(screen ?? session.terminalBuffer, session.mode);
+      const blocks = parseExternalCliTranscript(
+        screen ?? (session.mode === 'antigravity' ? '' : session.terminalBuffer),
+        session.mode
+      );
       return {
         text: getLastTranscriptResponse(blocks),
         timestamp: '',
