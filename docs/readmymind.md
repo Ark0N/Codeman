@@ -39,7 +39,7 @@ A prediction takes 5-90 seconds and costs real tokens; one runs per session at a
 Capture reads the session's own record of the conversation, not your keystrokes: in a Claude session, when a user turn lands in the transcript its text is folded into the case's profile; in a Codex session, the prompts in the session's own rollout (`~/.codex/sessions`) are folded in when a turn ends and right before a prediction. Filters applied on the way in:
 
 - **Claude and Codex sessions only.** Shell, OpenCode, Gemini, Antigravity, Pi and the other CLIs are never captured (Codeman has no reader for their transcripts).
-- **Codex: only the rollout that session owns** (the one Codex stamped with the session, its resume id, or its last submitted prompt), never another conversation in the same folder, and only prompts written after the session started (a resumed conversation's earlier prompts stay out). Local Codex sessions only: a remote or Docker session's rollout is not on the server's disk.
+- **Codex: only the rollout that session owns** (the one Codex stamped with the session, its resume id, or its last submitted prompt), never another conversation in the same folder, and only prompts written after the session started (a resumed conversation's earlier prompts stay out) and after `readMyMindEnabled` was last switched on. Each prompt is taken once: Codeman remembers, per session, the newest prompt it took (kept in `intents.json`, removed when the session is deleted). Local Codex sessions only: a remote or Docker session's rollout is not on the server's disk.
 - Tool results, local slash-command echo (`/model` and friends), system wrappers, and interrupt markers are skipped.
 - Entries shorter than 3 characters are skipped (menu digits, Esc artifacts).
 - Consecutive duplicates collapse (auto-resume's "continue" spam counts once per run).
@@ -49,7 +49,7 @@ For Claude, because the transcript path arrives via Claude Code hooks, capture n
 
 ## What is never captured
 
-- Anything while `readMyMindEnabled` is OFF (capture is not retroactive).
+- Anything while `readMyMindEnabled` is OFF (capture is not retroactive). A Claude session's capture checks the setting as each prompt arrives. A Codex session's capture reads its rollout when a turn ends, so it skips every prompt older than the moment the setting was last switched on (stamped by `PUT /api/settings`, cleared when it is switched off, kept in `intents.json` across restarts, and stamped at startup for an install that already had the setting on).
 - Terminal output, keystrokes, passwords typed into shells: only submitted Claude and Codex prompts are read.
 - Nothing leaves the machine beyond the model call you explicitly trigger, and profiles are never fed into `/api/search`.
 
