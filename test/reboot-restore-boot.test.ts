@@ -12,7 +12,11 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 
-import { probeRebootWorkspaces, resolveRebootConversationIds } from '../src/web/reboot-restore-boot.js';
+import {
+  probeRebootWorkspaces,
+  REBOOT_CONVERSATION_DEADLINE_MS,
+  resolveRebootConversationIds,
+} from '../src/web/reboot-restore-boot.js';
 import type { CodexPaneThreadRequest } from '../src/codex-transcript.js';
 import type { SessionState } from '../src/types.js';
 
@@ -88,6 +92,75 @@ describe('resolveRebootConversationIds', () => {
       ])
     );
     err.mockRestore();
+  });
+});
+
+describe('resolveRebootConversationIds: only panes the plan could still offer', () => {
+  it('never asks about a record the plan refuses on its own', async () => {
+    const persisted: Record<string, SessionState> = {
+      ok: record('ok'),
+      stopped: record('stopped', { status: 'stopped' }),
+      nopid: record('nopid', { pid: null }),
+      exited: record('exited', { paneExit: { status: 0 } as SessionState['paneExit'] }),
+      looping: record('looping', { respawnBlocked: true }),
+    };
+    const { asked, reader } = recordingReader();
+
+    await resolveRebootConversationIds(Object.keys(persisted), persisted, reader);
+
+    expect(asked[0].map((r) => r.sessionId)).toEqual(['ok']);
+  });
+
+  it('never asks about a pane whose workspace is gone', async () => {
+    const persisted = { here: record('here'), gone: record('gone') };
+    const { asked, reader } = recordingReader();
+
+    await resolveRebootConversationIds(['here', 'gone'], persisted, reader, {
+      workspaceOk: (dir) => dir === '/work/here',
+    });
+
+    expect(asked[0].map((r) => r.sessionId)).toEqual(['here']);
+  });
+
+  it("passes the pane's last Enter, so a thread left with /resume is not named", async () => {
+    const persisted = { a: record('a', { lastSubmitAt: 1_760_000_123_000 }) };
+    const { asked, reader } = recordingReader();
+
+    await resolveRebootConversationIds(['a'], persisted, reader);
+
+    expect(asked[0][0].lastSubmitAt).toBe(1_760_000_123_000);
+  });
+});
+
+describe('resolveRebootConversationIds: the deadline', () => {
+  it('answers null for every pane when the store walk does not finish in time, and stops it', async () => {
+    const persisted = { a: record('a'), b: record('b') };
+    let signal: AbortSignal | undefined;
+    // A walk stuck on a mount that stopped answering: it never settles.
+    const reader = vi.fn(
+      (_requests: readonly CodexPaneThreadRequest[], _budget?: unknown, opts?: { signal?: AbortSignal }) => {
+        signal = opts?.signal;
+        return new Promise<Map<string, string | null>>(() => {});
+      }
+    );
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+    const started = Date.now();
+    const out = await resolveRebootConversationIds(['a', 'b'], persisted, reader, { deadlineMs: 50 });
+
+    expect(Date.now() - started).toBeLessThan(5_000);
+    expect(out).toEqual(
+      new Map([
+        ['a', null],
+        ['b', null],
+      ])
+    );
+    expect(signal?.aborted).toBe(true);
+    warn.mockRestore();
+  });
+
+  it('defaults to a deadline of ten seconds', () => {
+    expect(REBOOT_CONVERSATION_DEADLINE_MS).toBe(10_000);
   });
 });
 
