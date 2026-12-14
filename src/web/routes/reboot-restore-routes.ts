@@ -24,7 +24,6 @@
  */
 
 import { FastifyInstance } from 'fastify';
-import { existsSync } from 'node:fs';
 import { ApiErrorCode, createErrorResponse, getErrorMessage } from '../../types.js';
 import { RebootRestoreRequestSchema } from '../schemas.js';
 import {
@@ -44,6 +43,7 @@ import {
   type RebootRestoreRejection,
 } from '../../reboot-restore.js';
 import { clampEnvOverridesForOwner, clampExternalCliBypassForOwner } from '../../session-env-clamp.js';
+import { probePathKind } from '../../utils/bounded-path-probe.js';
 import { Session } from '../../session.js';
 import { resolveClaudeModeForUsername } from '../../user-store.js';
 import { getCli } from '../../config/cli-registry/registry.js';
@@ -151,7 +151,11 @@ export function registerRebootRestoreRoutes(app: FastifyInstance, ctx: RebootRes
           continue;
         }
         // A repo can be deleted between the boot that planned this and the click.
-        if (!existsSync(entry.workingDir)) {
+        // Probed bounded (#516), never `existsSync`: a workspace on a mount that
+        // stopped answering would freeze the whole server on this click. One path
+        // the user asked for, so `pastCap`. Anything but a directory that answered
+        // is not rebuilt, and the entry stays on offer either way.
+        if ((await probePathKind(entry.workingDir, { pastCap: true })) !== 'directory') {
           failures.push({ sessionId: entry.sessionId, reason: 'workspace-missing' });
           continue;
         }

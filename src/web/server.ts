@@ -42,13 +42,8 @@ import { existsSync, mkdirSync, readFileSync, chmodSync, statSync } from 'node:f
 import fs from 'node:fs/promises';
 import { execSync } from 'node:child_process';
 import { hostname as getHostname, uptime as osUptime } from 'node:os';
-import {
-  legacyResumeIdFor,
-  looksLikeHostReboot,
-  newestPersistedActivity,
-  planRebootRestore,
-} from '../reboot-restore.js';
-import { resolveCodexPaneThreads, type CodexPaneThreadRequest } from '../codex-transcript.js';
+import { looksLikeHostReboot, newestPersistedActivity, planRebootRestore } from '../reboot-restore.js';
+import { probeRebootWorkspaces, resolveRebootConversationIds } from './reboot-restore-boot.js';
 import { rebootRestoreRegistry } from './reboot-restore-registry.js';
 import { dataPath, getDataDir, CODEMAN_INSTANCE } from '../config/instance.js';
 import { WebhookNotifier, readWebhookConfig } from '../webhook-notify.js';
@@ -4007,11 +4002,17 @@ export class WebServer extends EventEmitter {
       return 0;
     }
 
-    const nativeConversationIds = await this.resolveRebootConversationIds(dead, persisted);
+    // Both reads touch user-chosen paths before the server listens, so both are bounded
+    // (#516): a workspace on a mount that stopped answering is not offered, rather than
+    // holding up the boot. See reboot-restore-boot.ts.
+    const [nativeConversationIds, presentWorkspaces] = await Promise.all([
+      resolveRebootConversationIds(dead, persisted),
+      probeRebootWorkspaces(dead, persisted),
+    ]);
     const { restore, skipped } = planRebootRestore(
       dead,
       persisted,
-      (workingDir) => existsSync(workingDir),
+      (workingDir) => presentWorkspaces.has(workingDir),
       nativeConversationIds
     );
     if (skipped.length > 0) {
@@ -4025,37 +4026,6 @@ export class WebServer extends EventEmitter {
       console.log(`[Server] Host reboot detected; offering ${restore.length} session(s) for restore`);
     }
     return restore.length;
-  }
-
-  /**
-   * The conversation each dead pane was holding, for the CLIs whose store the
-   * server can read (`codex-rollout`), keyed by session id. Local panes only:
-   * the plan refuses remote, Docker and adopted sessions before it reads this.
-   * A failed read answers `null` for every pane, so none of them is offered.
-   */
-  private async resolveRebootConversationIds(
-    dead: readonly string[],
-    persisted: Readonly<Record<string, SessionState>>
-  ): Promise<Map<string, string | null>> {
-    const requests: CodexPaneThreadRequest[] = [];
-    for (const sessionId of dead) {
-      const state = persisted[sessionId];
-      if (!state?.workingDir || state.remote || state.docker || state.adopt) continue;
-      if (getCli(state.mode ?? 'claude')?.capabilities.transcript !== 'codex-rollout') continue;
-      requests.push({
-        sessionId,
-        workingDir: state.workingDir,
-        createdAt: state.createdAt,
-        resumeId: legacyResumeIdFor(state),
-      });
-    }
-    if (requests.length === 0) return new Map();
-    try {
-      return await resolveCodexPaneThreads(requests);
-    } catch (err) {
-      console.error('[Server] Reading the codex store for reboot restore failed:', err);
-      return new Map(requests.map((r) => [r.sessionId, null]));
-    }
   }
 
   /**

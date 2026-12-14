@@ -18,8 +18,9 @@
  * route is actually willing to build something.
  */
 import { describe, it, expect, afterEach, vi, beforeEach, beforeAll, afterAll } from 'vitest';
-import { mkdirSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { tmpdir } from 'node:os';
 import Fastify, { type FastifyInstance } from 'fastify';
 import fastifyCookie from '@fastify/cookie';
 
@@ -37,6 +38,19 @@ vi.mock('../../src/session-env-clamp.js', async (importOriginal) => {
   const fn = vi.fn(real.clampExternalCliBypassForOwner);
   clampSpy.fn = fn;
   return { ...real, clampExternalCliBypassForOwner: fn };
+});
+
+/** The bounded workspace probe, observable: a test can make it answer what a dead mount answers. */
+const probe = vi.hoisted(() => ({ override: undefined as undefined | ((path: string) => string | undefined) }));
+vi.mock('../../src/utils/bounded-path-probe.js', async (importOriginal) => {
+  const real = await importOriginal<typeof import('../../src/utils/bounded-path-probe.js')>();
+  return {
+    ...real,
+    probePathKind: vi.fn(async (path: string, options?: Parameters<typeof real.probePathKind>[1]) => {
+      const forced = probe.override?.(path);
+      return forced ?? real.probePathKind(path, options);
+    }),
+  };
 });
 
 vi.mock('../../src/session.js', () => ({
@@ -85,6 +99,7 @@ const { httpStatusForErrorCode } = await import('../../src/types.js');
 const { createMockRouteContext } = await import('../mocks/index.js');
 const { createUser, invalidateUsersCache } = await import('../../src/user-store.js');
 const { userCasesDir } = await import('../../src/config/multiuser.js');
+const { probePathKind } = await import('../../src/utils/bounded-path-probe.js');
 type ApiErrorCode = import('../../src/types.js').ApiErrorCode;
 type RebootRestoreEntry = import('../../src/reboot-restore.js').RebootRestoreEntry;
 type SessionState = import('../../src/types.js').SessionState;
@@ -136,6 +151,7 @@ async function createHarness(ctx: ReturnType<typeof createMockRouteContext>): Pr
 }
 
 beforeEach(() => {
+  probe.override = undefined;
   startShouldThrow = false;
   callOrder.length = 0;
   constructed.length = 0;
@@ -331,6 +347,44 @@ describe('how the rebuilt pane is told which conversation to resume', () => {
     expect(constructed[0].id).toBe('c');
     expect(constructed[0].workingDir).toBe(WORKSPACE);
     await app.close();
+  });
+});
+
+describe('the workspace check at click time is bounded (#516)', () => {
+  it('builds nothing for a workspace on a mount that stopped answering, and leaves it on offer', async () => {
+    rebootRestoreRegistry.set([offerEntry('a')]);
+    probe.override = (path) => (path === WORKSPACE ? 'unknown' : undefined);
+    const ctx = createMockRouteContext({ workspaceHooksEnabled: false });
+    const app = await createHarness(ctx);
+
+    const res = (await app.inject({ method: 'POST', url: '/api/reboot-restore/restore', payload: {} })).json().data;
+    expect(res.restored).toEqual([]);
+    expect(res.skipped).toEqual([{ sessionId: 'a', reason: 'workspace-missing' }]);
+    expect(constructed).toHaveLength(0);
+    // One path the user asked for: probed past the bulk cap, still bounded.
+    expect(vi.mocked(probePathKind)).toHaveBeenCalledWith(WORKSPACE, { pastCap: true });
+    expect(rebootRestoreRegistry.list(() => true).map((e) => e.sessionId)).toEqual(['a']);
+    await app.close();
+  });
+
+  it('builds nothing for a workspace that is now a file', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'reboot-restore-file-'));
+    const file = join(dir, 'not-a-dir');
+    writeFileSync(file, 'x');
+    try {
+      const entry = offerEntry('f');
+      entry.workingDir = file;
+      rebootRestoreRegistry.set([entry]);
+      const ctx = createMockRouteContext({ workspaceHooksEnabled: false });
+      const app = await createHarness(ctx);
+
+      const res = (await app.inject({ method: 'POST', url: '/api/reboot-restore/restore', payload: {} })).json().data;
+      expect(res.skipped).toEqual([{ sessionId: 'f', reason: 'workspace-missing' }]);
+      expect(constructed).toHaveLength(0);
+      await app.close();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
 
