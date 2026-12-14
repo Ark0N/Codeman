@@ -359,8 +359,11 @@ Only when the ordinary check refuses, the workspace is under `/mnt/<one letter>/
 candidate is on the same drive and its prefix differs from the workspace path in letter
 case alone, the validator `lstat`s both spellings and accepts the path only when they are
 the same directory (equal, non-zero inode and device numbers). The answer is re-spelled
-under the workspace path and checked again, so it always lies inside the workspace. Both
-paths were already resolved by the `realpath` calls, so the extra `lstat`s touch nothing new.
+under the workspace path, resolved with `realpath` once more and checked again, so the
+inode match is only a pre-filter: a filesystem that reported one inode for two different
+directories still cannot carry a symlink in the rest of the path out of the workspace. A
+custom `wsl.conf` automount root (drives at `/c/` instead of `/mnt/c/`) is not covered,
+and such a path is refused as before.
 
 A local session has one more root while its agent works in a git worktree of the
 same repository OUTSIDE its folder (published as `outsideWorktree`). An absolute path inside

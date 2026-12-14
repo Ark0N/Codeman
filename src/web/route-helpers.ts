@@ -109,7 +109,7 @@ export function validateSessionFilePath(
 }
 
 /** A workspace on a WSL Windows drive mount: `/mnt/<one letter>/...`. */
-const WSL_DRIVE_ROOT = /^\/mnt\/[a-z]\//i;
+const WSL_DRIVE_ROOT = /^\/mnt\/[a-z]\//;
 
 /**
  * Whether `candidate` (a realpath) starts with a spelling of `root` (a realpath) that differs from
@@ -131,31 +131,36 @@ export function isWslDriveCaseVariant(root: string, candidate: string): boolean 
 /**
  * Accept `candidate` as inside `root` when its first `root.length` characters name the very same
  * directory as `root`: both `lstat` as directories (never through a symlink) with equal, non-zero
- * inode and device numbers (bigint, since drvfs inode numbers exceed 2^53). The answer is the
- * candidate re-spelled under `root`, and the final {@link confineToRoot} refuses anything that does
- * not then lie inside the workspace (a prefix that ran on into `appx/`).
- * Both paths were already resolved by `realpathSync` in the same call, so this touches nothing
- * the caller had not. Any error or doubt refuses.
+ * inode and device numbers (bigint, since drvfs inode numbers exceed 2^53). The candidate is then
+ * re-spelled under `root` and RESOLVED AGAIN with `realpathSync`, and the final
+ * {@link confineToRoot} judges that real path, so the inode match is only a pre-filter and never
+ * the gate: a filesystem that reported one inode for two different directories (possible on an
+ * arbitrary FUSE or SMB mount) cannot carry a symlink in the re-spelled tail out of the workspace,
+ * and a prefix that ran on into `appx/` is refused as before. On WSL realpath keeps the casing it
+ * was given, so the accepted answer stays in the workspace spelling. Any error or doubt refuses.
  *
  * Only for the refusal branch of {@link validateSessionFilePath}, behind
- * {@link isWslDriveCaseVariant}. `lstat` is injectable for tests only.
+ * {@link isWslDriveCaseVariant}. `lstat` and `realpath` are injectable for tests only.
  */
 export function confineToCaseAlias(
   root: string,
   candidate: string,
   lstat: (path: string) => { isDirectory(): boolean; ino: bigint; dev: bigint } = (path) =>
-    lstatSync(path, { bigint: true })
+    lstatSync(path, { bigint: true }),
+  realpath: (path: string) => string = realpathSync
 ): { resolvedPath: string; relativePath: string } | null {
   const alias = candidate.slice(0, root.length);
+  let real: string;
   try {
     const original = lstat(root);
     const other = lstat(alias);
     if (!original.isDirectory() || !other.isDirectory()) return null;
     if (!original.ino || original.ino !== other.ino || original.dev !== other.dev) return null;
+    real = realpath(root + candidate.slice(root.length));
   } catch {
     return null;
   }
-  return confineToRoot(root, root + candidate.slice(root.length));
+  return confineToRoot(root, real);
 }
 
 /**

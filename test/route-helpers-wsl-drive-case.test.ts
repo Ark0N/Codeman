@@ -67,14 +67,32 @@ describe('isWslDriveCaseVariant', () => {
 describe('confineToCaseAlias', () => {
   const ws = '/mnt/c/Users/Me/app';
   const alias = '/mnt/c/users/me/app';
+  /** WSL's realpath: keeps the casing it was given, follows nothing on these fake paths. */
+  const identity = (path: string) => path;
 
   it('accepts when both spellings are the same directory, answering in the workspace spelling', () => {
     const lstat = fakeLstat({ [ws]: dir(2814749768149897n), [alias]: dir(2814749768149897n) });
-    expect(confineToCaseAlias(ws, `${alias}/img/shot.png`, lstat)).toEqual({
+    expect(confineToCaseAlias(ws, `${alias}/img/shot.png`, lstat, identity)).toEqual({
       resolvedPath: `${ws}/img/shot.png`,
       relativePath: join('img', 'shot.png'),
     });
-    expect(confineToCaseAlias(ws, alias, lstat)).toEqual({ resolvedPath: ws, relativePath: '' });
+    expect(confineToCaseAlias(ws, alias, lstat, identity)).toEqual({ resolvedPath: ws, relativePath: '' });
+  });
+
+  it('resolves the re-spelled path again: a symlink in its tail cannot leave the workspace', () => {
+    // A filesystem that reports one inode for two different directories, with Ws/link -> /outside.
+    const lstat = fakeLstat({ [ws]: dir(5n), [alias]: dir(5n) });
+    const realpath = (path: string) =>
+      path.startsWith(`${ws}/link/`) ? `/outside/${path.slice(ws.length + 6)}` : path;
+    expect(confineToCaseAlias(ws, `${alias}/link/secret.txt`, lstat, realpath)).toBeNull();
+  });
+
+  it('refuses when the re-spelled path does not resolve', () => {
+    const lstat = fakeLstat({ [ws]: dir(5n), [alias]: dir(5n) });
+    const missing = () => {
+      throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+    };
+    expect(confineToCaseAlias(ws, `${alias}/gone.txt`, lstat, missing)).toBeNull();
   });
 
   it('refuses two directories with different inodes', () => {
