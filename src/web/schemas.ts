@@ -142,6 +142,11 @@ export const FileRenameSchema = z.object({
   name: FileEntryNameSchema,
 });
 
+/** Query of `POST /api/sessions/:id/files/upload`: the folder to save in (absent or empty = the workspace). */
+export const FileUploadQuerySchema = z.object({
+  path: workspaceFilePathSchema.optional(),
+});
+
 /** Body of `POST /api/sessions/:id/files/mkdir`: a folder `name` directly inside `path` (empty = the workspace). */
 export const FileMkdirSchema = z.object({
   path: workspaceFilePathSchema.optional(),

@@ -311,6 +311,92 @@ describe('Files panel upload (real fs)', () => {
     });
   });
 
+  describe("Codeman's data dir and Claude's config dir (409)", () => {
+    let prevDataDir: string | undefined;
+    beforeEach(() => {
+      prevDataDir = process.env.CODEMAN_DATA_DIR;
+    });
+    afterEach(() => {
+      if (prevDataDir === undefined) delete process.env.CODEMAN_DATA_DIR;
+      else process.env.CODEMAN_DATA_DIR = prevDataDir;
+    });
+
+    it('refuses a target folder at or inside the data dir, also through a linked spelling', async () => {
+      mkdirSync(join(workDir, '.codeman', 'sub'), { recursive: true });
+      // The settings file stays where the harness reads it; only the dir under test moves.
+      process.env.CODEMAN_DATA_DIR = join(workDir, '.codeman');
+      for (const path of ['.codeman', '.codeman/sub']) {
+        const res = await upload(path, 'clis.json', Buffer.from('{}'));
+        expect(res.statusCode, path).toBe(409);
+        expect(res.json().errorCode).toBe('CONFLICT');
+      }
+      symlinkSync(join(workDir, '.codeman'), join(base, 'data-link'));
+      process.env.CODEMAN_DATA_DIR = join(base, 'data-link');
+      expect((await upload('.codeman', 'linked-cases.json', Buffer.from('{}'))).statusCode).toBe(409);
+      expect(readdirSync(join(workDir, '.codeman'))).toEqual(['sub']);
+      expect(readdirSync(join(workDir, '.codeman', 'sub'))).toEqual([]);
+    });
+
+    it('refuses before reading the body: an oversized file into the data dir is 409, not 413', async () => {
+      mkdirSync(join(workDir, '.codeman'));
+      process.env.CODEMAN_DATA_DIR = join(workDir, '.codeman');
+      const res = await upload('.codeman', 'big.txt', Buffer.alloc(FILE_CAP + 10, 'a'));
+      expect(res.statusCode).toBe(409);
+      expect(readdirSync(join(workDir, '.codeman'))).toEqual([]);
+    });
+
+    it('keeps uploading into a workspace that lies inside the data dir (~/.codeman/app)', async () => {
+      process.env.CODEMAN_DATA_DIR = base;
+      expect((await upload(undefined, 'a.txt', Buffer.from('x'))).statusCode).toBe(200);
+    });
+
+    it("refuses a session's relocated Claude config dir", async () => {
+      mkdirSync(join(workDir, 'client-a'));
+      (harness.ctx._session as unknown as { claudeConfigDirOverride?: string }).claudeConfigDirOverride = join(
+        workDir,
+        'client-a'
+      );
+      expect((await upload('client-a', 'settings.json', Buffer.from('{}'))).statusCode).toBe(409);
+      expect(readdirSync(join(workDir, 'client-a'))).toEqual([]);
+    });
+  });
+
+  it('refuses a protected name in any letter case (.ENV.md is a dotenv file on macOS)', async () => {
+    for (const name of ['.ENV.md', '.Env.local.txt']) {
+      const res = await upload(undefined, name, Buffer.from('x'));
+      expect(res.statusCode, name).toBe(403);
+    }
+    expect(readdirSync(workDir)).toEqual([]);
+  });
+
+  it('answers "Empty file" for 0 bytes, like the prompt upload', async () => {
+    const res = await upload(undefined, 'notes.md', Buffer.alloc(0));
+    expect(res.statusCode).toBe(400);
+    expect(res.json().error).toBe('Empty file');
+    expect(readdirSync(workDir)).toEqual([]);
+  });
+
+  it('takes the folder and the name as the user gives them: a dot-named config file is a document', async () => {
+    mkdirSync(join(workDir, '.github', 'workflows'), { recursive: true });
+    expect((await upload(undefined, '.gitlab-ci.yml', Buffer.from('stages: []\n'))).statusCode).toBe(200);
+    expect((await upload('.github/workflows', 'ci.yml', Buffer.from('on: push\n'))).statusCode).toBe(200);
+  });
+
+  it('refuses a repeated path query with 400', async () => {
+    const res = await harness.app.inject({
+      method: 'POST',
+      url: `/api/sessions/${harness.ctx._sessionId}/files/upload?path=a&path=b`,
+      headers: {
+        host: 'codeman.test',
+        origin: 'http://codeman.test',
+        'content-type': `multipart/form-data; boundary=${BOUNDARY}`,
+      },
+      payload: body('a.txt', Buffer.from('x')),
+    });
+    expect(res.statusCode).toBe(400);
+    expect(readdirSync(workDir)).toEqual([]);
+  });
+
   describe('a worktree outside the session folder', () => {
     let sibling: string;
     beforeEach(() => {
