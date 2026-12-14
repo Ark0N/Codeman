@@ -44,11 +44,8 @@ Object.assign(CodemanApp.prototype, {
       this.showToast('Select a session first', 'warning');
       return;
     }
-    // Claude, or a CLI that keeps a Codex rollout (registry data, never an id list).
-    const readsCodexRollout =
-      Array.isArray(window.__codemanCliCatalog) &&
-      window.__codemanCliCatalog.some((entry) => entry.id === session.mode && entry.transcript === 'codex-rollout');
-    if (session.mode && session.mode !== 'claude' && !readsCodexRollout) {
+    // Claude, or a CLI that keeps a Codex rollout (registry data, never an id list; app.js owns the check).
+    if (session.mode && session.mode !== 'claude' && !this._supportsCodexResponseFiles(sessionId)) {
       this.showToast('Read My Mind works on Claude and Codex sessions only', 'warning');
       return;
     }
