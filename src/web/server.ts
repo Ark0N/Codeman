@@ -4331,6 +4331,7 @@ export class WebServer extends EventEmitter {
       if (!session.pid || this.sessions.get(id) !== session || this.cleaningUp.has(id)) {
         throw new Error('The original tmux pane closed during reattachment.');
       }
+      if (saved) this.rearmReattachedAutomation(session, saved, muxSession);
       this._persistSessionStateNow(session);
       getLifecycleLog().log({ event: 'recovered', sessionId: id, name: session.name, mode: session.mode });
       this.broadcast(SseEvent.SessionCreated, this.getSessionStateWithRespawn(session));
@@ -4342,6 +4343,41 @@ export class WebServer extends EventEmitter {
         await this.discardPartiallyBuiltSession(id, false);
       }
       throw err;
+    }
+  }
+
+  /**
+   * A reattached Docker pane is the same pane boot restore picks up after a server
+   * restart, so it gets back the same automation: Ralph from the saved record (else the
+   * inner store) and the respawn controller from the saved config (else
+   * mux-sessions.json), as `restoreMuxSessions()` does. Without this the persist right
+   * after a reattach wrote `ralphEnabled: false` while keeping `respawnEnabled: true`,
+   * so Ralph's setting was lost for good and respawn switched itself back on at the next
+   * restart (#884 review). Not for a reboot rebuild, which comes back disarmed on purpose.
+   */
+  private rearmReattachedAutomation(session: Session, saved: SessionState, muxSession: MuxSession): void {
+    if (isExternalCliMode(session.mode)) return;
+    if (saved.ralphAutoEnableDisabled) session.ralphTracker.disableAutoEnable();
+    else if (saved.ralphEnabled) session.ralphTracker.enableAutoEnable();
+    if (saved.ralphEnabled) {
+      session.ralphTracker.enable();
+      if (saved.ralphCompletionPhrase) session.ralphTracker.startLoop(saved.ralphCompletionPhrase);
+    } else if (!session.ralphTracker.autoEnableDisabled) {
+      const ralphState = this.store.getRalphState(muxSession.sessionId);
+      if (ralphState?.loop?.enabled) session.ralphTracker.restoreState(ralphState.loop, ralphState.todos);
+    }
+    const respawnConfig =
+      saved.respawnEnabled && saved.respawnConfig
+        ? saved.respawnConfig
+        : muxSession.respawnConfig?.enabled
+          ? muxSession.respawnConfig
+          : undefined;
+    if (respawnConfig && !this.respawnControllers.has(session.id)) {
+      try {
+        this.restoreRespawnController(session, respawnConfig, 'reattach');
+      } catch (err) {
+        console.error(`[Server] Failed to restore respawn for reattached session ${session.id}:`, err);
+      }
     }
   }
 

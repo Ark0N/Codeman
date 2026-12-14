@@ -210,6 +210,7 @@ import {
   DEFAULT_AGENT_IMAGE,
   persistDockerCaseClaudeSessionId,
   readDockerCases,
+  readDockerCasesOrThrow,
   readDockerHosts,
   toSessionDocker,
 } from '../../docker-hosts.js';
@@ -2118,7 +2119,18 @@ export function registerSessionRoutes(
       // A scanner can return a transcript without Codeman's original session ID.
       // A shared workspace path alone cannot identify the original container.
       const path = resolvePath(workingDir);
-      const dockerCases = await readDockerCases(CODEMAN_CONFIG_DIR);
+      // Fail closed: the writer rewrites docker-cases.json in place, and a read that lands
+      // mid-write must not look like "no Docker cases", or the browser falls through to a
+      // host launch, which is the outcome #878 reported.
+      let dockerCases: Awaited<ReturnType<typeof readDockerCasesOrThrow>>;
+      try {
+        dockerCases = await readDockerCasesOrThrow(CODEMAN_CONFIG_DIR);
+      } catch {
+        return createErrorResponse(
+          ApiErrorCode.OPERATION_FAILED,
+          'The Docker case list could not be read, so this conversation was not resumed. Try again in a moment.'
+        );
+      }
       if (
         dockerCases.some(
           (c) =>

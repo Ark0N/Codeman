@@ -210,25 +210,30 @@ describe('resuming a detached Docker row', () => {
     await app.resumeHistorySession('original-codeman-id', '/repo', 'w1-repo', 'codex');
 
     expect(fetchMock).toHaveBeenCalledTimes(1);
-    expect(app.showToast).toHaveBeenCalledExactlyOnceWith(error, 'error');
+    expect(app.showToast).toHaveBeenCalledExactlyOnceWith(error, 'error', { duration: 0 });
     expect(app.selectSession).not.toHaveBeenCalled();
   });
 });
 
-it('shows a toast when creating a session from history fails', async () => {
-  const app = { ...makeApp(), showToast: vi.fn() };
-  const error = 'Codex CLI not found. Install with: npm install -g @openai/codex';
-  const fetchMock = vi.fn(async (url: string) => {
-    if (url === '/api/sessions') {
-      return { status: 422, json: async () => ({ success: false, error, errorCode: 'OPERATION_FAILED' }) };
-    }
-    return { status: 200, json: async () => ({ success: true, data: {} }) };
+describe('resuming a row whose create request fails', () => {
+  it('shows a toast when creating a session from history fails', async () => {
+    const app = { ...makeApp(), showToast: vi.fn() };
+    const error = 'Codex CLI not found. Install with: npm install -g @openai/codex';
+    const fetchMock = vi.fn(async (url: string) => {
+      if (url === '/api/sessions') {
+        return { status: 422, json: async () => ({ success: false, error, errorCode: 'OPERATION_FAILED' }) };
+      }
+      return { status: 200, json: async () => ({ success: true, data: {} }) };
+    });
+    currentFetch = fetchMock;
+
+    await app.resumeHistorySession('codex-thread-id', '/repo', 'w1-repo', 'codex');
+
+    expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
+      '/api/sessions/codex-thread-id/reattach',
+      '/api/sessions',
+    ]);
+    expect(app.showToast).toHaveBeenCalledExactlyOnceWith(error, 'error', { duration: 0 });
+    expect(app.selectSession).not.toHaveBeenCalled();
   });
-  currentFetch = fetchMock;
-
-  await app.resumeHistorySession('codex-thread-id', '/repo', 'w1-repo', 'codex');
-
-  expect(fetchMock.mock.calls.map(([url]) => url)).toEqual(['/api/sessions/codex-thread-id/reattach', '/api/sessions']);
-  expect(app.showToast).toHaveBeenCalledExactlyOnceWith(error, 'error');
-  expect(app.selectSession).not.toHaveBeenCalled();
 });

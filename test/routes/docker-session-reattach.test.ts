@@ -33,6 +33,11 @@ let internals: {
   setupRoutes(): Promise<void>;
   registerSessionWithLayout(session: Session): Promise<void>;
   cleanupSession(id: string, killMux: boolean): Promise<void>;
+  store: {
+    getSession(id: string): Record<string, unknown> | undefined;
+    setSession(id: string, state: Record<string, unknown>): void;
+  };
+  respawnControllers: Map<string, unknown>;
 };
 const testSessions = new Set<string>();
 
@@ -162,6 +167,48 @@ describe('reattaching a detached Docker session', () => {
     expect(create).not.toHaveBeenCalled();
     expect(respawn).not.toHaveBeenCalled();
     expect(kill).not.toHaveBeenCalled();
+  });
+
+  it('brings back the Ralph tracker and respawn controller a boot restore would', async () => {
+    // Without the re-arm the persist after a reattach wrote ralphEnabled: false and kept
+    // respawnEnabled: true, so Ralph's setting was lost and respawn came back by itself
+    // at the next server restart.
+    const pane = await detachSession('claude');
+    const saved = internals.store.getSession(pane.sessionId)!;
+    internals.store.setSession(pane.sessionId, {
+      ...saved,
+      ralphEnabled: true,
+      ralphCompletionPhrase: 'ALL DONE',
+      respawnEnabled: true,
+      respawnConfig: {
+        enabled: true,
+        idleTimeoutMs: 10_000,
+        updatePrompt: 'update the docs',
+        interStepDelayMs: 1_000,
+        sendClear: false,
+        sendInit: false,
+      },
+    });
+    vi.spyOn(internals.mux, 'muxSessionExists').mockReturnValue(true);
+
+    const res = await reattach(pane.sessionId);
+
+    expect(res.statusCode, res.body).toBe(200);
+    const session = internals.sessions.get(pane.sessionId)!;
+    expect(session.ralphTracker.enabled).toBe(true);
+    expect(session.ralphTracker.loopState.completionPhrase).toBe('ALL DONE');
+    expect(internals.respawnControllers.has(pane.sessionId)).toBe(true);
+    expect(internals.store.getSession(pane.sessionId)).toMatchObject({ ralphEnabled: true, respawnEnabled: true });
+  });
+
+  it('refuses rather than allowing a host launch when docker-cases.json cannot be read', async () => {
+    // The writer rewrites the file in place; a read mid-write must not read as "no cases".
+    await writeFile(join(getDataDir(), 'docker-cases.json'), '[{"name": "docker-pro');
+
+    const res = await reattach('docker-transcript', join(docker.hostWorkspacePath, 'subfolder'));
+
+    expect(res.statusCode, res.body).toBe(422);
+    expect(res.json().error).toContain('could not be read');
   });
 
   it('refuses a transcript in a Docker workspace without an original session record', async () => {

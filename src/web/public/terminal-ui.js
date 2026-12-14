@@ -4035,7 +4035,8 @@ Object.assign(CodemanApp.prototype, {
         return;
       }
     } catch (err) {
-      this.showToast(err.message, 'error');
+      // Stays until closed: the message can be a multi-line diagnostic.
+      this.showToast(err.message, 'error', { duration: 0 });
       return;
     }
 
@@ -4143,7 +4144,9 @@ Object.assign(CodemanApp.prototype, {
       this.terminal.focus();
     } catch (err) {
       this.terminal.writeln(`\x1b[1;31m Error: ${err.message}\x1b[0m`);
-      this.showToast(err.message, 'error');
+      // Stays until closed: a missing CLI answers with the install hint plus the PATHs
+      // that were searched, which a 3 s toast hides before it can be read.
+      this.showToast(err.message, 'error', { duration: 0 });
     }
   },
 

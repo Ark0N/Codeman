@@ -1267,7 +1267,9 @@ case forgets the value; existing sessions never move.
 `POST /api/v1/sessions/:id/reattach` reopens a Codeman-managed Docker session
 after a detach while its original tmux pane is still running. Use the original
 Codeman session ID, such as `sessionId` from `GET /api/v1/sessions/unified`.
-The endpoint attaches to the existing pane without launching an agent.
+The endpoint attaches to the existing pane without launching an agent. A
+reattached session gets back its respawn controller and Ralph tracker, as it would
+after a server restart.
 
 The optional JSON body is `{ workingDir?: string }`. If the caller has only a
 transcript and the server has no session record for the ID, `workingDir` lets the
@@ -1278,7 +1280,8 @@ the original session.
 | ---- | ------ | ------- |
 | 200 | `data: { session }` | The Docker session was reattached or was already live. The returned session has the original ID. |
 | 200 | `data: {}` | There is no Docker session to reattach. A client may continue its normal history-resume flow. |
-| 422 | `OPERATION_FAILED` | Reattachment was refused, for example because the original pane is unavailable or the history path matches a Docker case without an identifiable session. |
+| 400 | `INVALID_INPUT` | `workingDir` is not a valid path. |
+| 422 | `OPERATION_FAILED` | Reattachment was refused, for example because the original pane is unavailable, the history path matches a Docker case without an identifiable session, or the Docker case list could not be read (a client must not fall back to a host launch then). |
 | 404 | `NOT_FOUND` | The caller cannot access the session under the multi-user ownership rules. |
 
 These results use the standard [response envelope](#response-envelope).
