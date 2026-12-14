@@ -9,7 +9,7 @@
  * Port: N/A (app.inject doesn't open ports)
  */
 
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { FastifyInstance } from 'fastify';
 import fastifyMultipart from '@fastify/multipart';
 import {
@@ -25,6 +25,7 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
+import fsp from 'node:fs/promises';
 import { createRouteTestHarness, type RouteTestHarness } from './_route-test-utils.js';
 import {
   FILES_PANEL_UPLOAD_DISABLED_MESSAGE,
@@ -101,6 +102,7 @@ describe('Files panel upload (real fs)', () => {
   });
 
   afterEach(async () => {
+    vi.restoreAllMocks();
     await harness.app.close();
     rmSync(base, { recursive: true, force: true });
     rmSync(SETTINGS_PATH, { force: true });
@@ -395,6 +397,27 @@ describe('Files panel upload (real fs)', () => {
     });
     expect(res.statusCode).toBe(400);
     expect(readdirSync(workDir)).toEqual([]);
+  });
+
+  it('removes the half-written file and answers 507 when the disk is full', async () => {
+    const realOpen = fsp.open.bind(fsp);
+    vi.spyOn(fsp, 'open').mockImplementation(async (...args: Parameters<typeof fsp.open>) => {
+      const handle = await realOpen(...args);
+      const realWrite = handle.writeFile.bind(handle);
+      handle.writeFile = (async (...writeArgs: Parameters<typeof handle.writeFile>) => {
+        await realWrite(...writeArgs);
+        throw Object.assign(new Error('no space left on device'), { code: 'ENOSPC' });
+      }) as typeof handle.writeFile;
+      return handle;
+    });
+
+    const res = await upload(undefined, 'notes.md', Buffer.from('# full\n'));
+
+    expect(fsp.open).toHaveBeenCalled();
+    expect(res.statusCode).toBe(507);
+    expect(res.json()).toMatchObject({ success: false, errorCode: 'OPERATION_FAILED' });
+    expect(res.json().error).toContain('ENOSPC');
+    expect(existsSync(join(workDir, 'notes.md'))).toBe(false);
   });
 
   describe('a worktree outside the session folder', () => {
