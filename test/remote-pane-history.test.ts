@@ -576,6 +576,46 @@ describe('fetchRemoteScrollback', () => {
       expect(await healthyRead('other-session')).toEqual(READ);
     });
 
+    it('a probe whose command cannot be built does not wedge the host', async () => {
+      // Before, the build ran outside the read's try: the probe's promise rejected,
+      // never cleared `state.probe`, and every later read for that host returned null.
+      await expireBackoff();
+      const broken = { ...remote, extraSshOptions: 'not-an-array' } as unknown as typeof remote;
+      const never = vi.fn(OK);
+      expect(await fetchRemoteScrollback(broken, SESSION_ID, 100, 1024, never)).toBeNull();
+      expect(never).not.toHaveBeenCalled();
+      // Not wedged: the next read probes, finds the host up, and clears it.
+      const next = vi.fn(OK);
+      expect(await fetchRemoteScrollback(remote, SESSION_ID, 100, 1024, next)).toEqual(READ);
+      expect(next).toHaveBeenCalledOnce();
+      expect(await healthyRead('other-session')).toEqual(READ);
+    });
+
+    it('a probe that finds the ssh pool busy leaves the host to the next read', async () => {
+      await expireBackoff();
+      const gates = Array.from({ length: getRemoteSshLimit() }, () => {
+        let release!: () => void;
+        const promise = new Promise<void>((r) => {
+          release = r;
+        });
+        return { promise, release };
+      });
+      const holders = gates.map((gate) => runWithRemoteSshLimit(() => gate.promise));
+      await Promise.resolve();
+      const run = vi.fn(OK);
+      const pending = fetchRemoteScrollback(remote, SESSION_ID, 100, 1024, run);
+      await vi.advanceTimersByTimeAsync(1500);
+      expect(await pending).toBeNull();
+      expect(run).not.toHaveBeenCalled();
+      for (const gate of gates) gate.release();
+      await Promise.all(holders);
+      // Not backed off again: the next read probes, finds the host up, and clears it.
+      const next = vi.fn(OK);
+      expect(await fetchRemoteScrollback(remote, SESSION_ID, 100, 1024, next)).toEqual(READ);
+      expect(next).toHaveBeenCalledOnce();
+      expect(await healthyRead('other-session')).toEqual(READ);
+    });
+
     it('a healthy host is never cut short by the probe wait', async () => {
       vi.useFakeTimers();
       expect(await healthyRead(SESSION_ID)).toEqual(READ);

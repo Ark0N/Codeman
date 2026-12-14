@@ -49,6 +49,7 @@
 import { exec } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { promisify } from 'node:util';
+import { getErrorMessage } from './types/api.js';
 import type { SessionRemote } from './types/session.js';
 import {
   buildSshConnectionArgs,
@@ -260,7 +261,16 @@ async function readRemoteScrollback(
 ): Promise<ReadOutcome> {
   const marker = newScrollbackMarker();
   const tailBytes = remoteTailBytes(maxBytes);
-  const command = buildRemoteScrollbackCommand(remote, sessionId, historyLines, tailBytes, marker);
+  let command: string;
+  try {
+    command = buildRemoteScrollbackCommand(remote, sessionId, historyLines, tailBytes, marker);
+  } catch (err) {
+    // A command that cannot be built says nothing about the host, and must not
+    // reject: a probe's promise that rejects would never clear `state.probe` and
+    // would end remote history for that host until a restart.
+    console.warn(`[remote-history] ${remote.label}: could not build the read: ${getErrorMessage(err)}`);
+    return { value: null, host: 'unknown' };
+  }
   try {
     const stdout = await runWithRemoteSshLimit(
       () =>
@@ -331,7 +341,8 @@ function delay(ms: number): { promise: Promise<null>; clear: () => void } {
  * `REMOTE_HISTORY_PROBE_WAIT_MS`): the request waits for it at most 1.5 s, other
  * reads for that host keep the local capture while it is in flight, and its
  * result decides the host: back to normal if the script ran there, another
- * back-off if the transport failed again. A healthy host never takes this path.
+ * back-off if the transport failed again, and a busy ssh pool leaves it to the
+ * next read. A healthy host never takes this path.
  *
  * `run` is a test seam: without it nothing runs under vitest, as in
  * remote-files.ts / remote-hosts.ts.
