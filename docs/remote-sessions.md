@@ -321,6 +321,14 @@ for a slot in the shared ssh limiter) and fail-soft: any failure keeps the
 local capture, and a transport failure (ssh exit 255, a timeout, output that is
 not the script's) also skips that host for 30 s; a failure of the remote
 command itself (a remote tmux session that is gone) affects that session only.
+When the 30 s run out, the next read is a probe: the load waits for it at most
+1.5 s before using the local capture, other loads for that host keep the local
+capture while it is in flight, and its result decides the host (back to normal
+if the script ran there, another 30 s if the transport failed again). A host
+whose NEW ssh sessions hang (seen with a wedged systemd or dbus on the remote,
+where each new session took minutes while established ones still worked) would
+otherwise cost the full 5 s again on the first load after every back-off, which
+for a remote shell tab is every tab switch after a pause.
 How much history exists is the remote tmux's own `history-limit`, which the
 launch command does not set (tmux's default is 2000 lines).
 

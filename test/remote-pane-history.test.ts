@@ -481,6 +481,107 @@ describe('fetchRemoteScrollback', () => {
     expect(await fetchRemoteScrollback(remote, SESSION_ID, 100, 1024, next)).toEqual(READ);
   });
 
+  describe('after the back-off runs out: one bounded probe per host', () => {
+    /** Back the host off, then step past the 30 s window. */
+    async function expireBackoff(): Promise<void> {
+      vi.useFakeTimers();
+      await fetchRemoteScrollback(remote, SESSION_ID, 100, 1024, async () => Promise.reject(execError({ code: 255 })));
+      vi.advanceTimersByTime(30_000);
+    }
+    /** A runner that hangs until released (a host whose new ssh sessions never open). */
+    function hangingRunner(): { run: ReturnType<typeof vi.fn>; settle: (outcome: () => Promise<string>) => void } {
+      let release!: (outcome: () => Promise<string>) => void;
+      const gate = new Promise<() => Promise<string>>((resolve) => {
+        release = resolve;
+      });
+      const run = vi.fn(async () => (await gate)());
+      return { run, settle: (outcome) => release(outcome) };
+    }
+    /**
+     * A read that succeeds after 3 s: longer than the probe wait, so it comes
+     * back only if the host is treated as healthy (not probed).
+     */
+    async function healthyRead(sessionId: string): Promise<unknown> {
+      const slow = vi.fn(async (command: string) => {
+        await new Promise((r) => setTimeout(r, 3000));
+        return OK(command);
+      });
+      const pending = fetchRemoteScrollback(remote, sessionId, 100, 1024, slow);
+      await vi.advanceTimersByTimeAsync(3000);
+      expect(slow).toHaveBeenCalledOnce();
+      return pending;
+    }
+
+    it('waits at most 1.5 s for a hanging probe, then keeps the local capture', async () => {
+      await expireBackoff();
+      const { run, settle } = hangingRunner();
+      let done = false;
+      const pending = fetchRemoteScrollback(remote, SESSION_ID, 100, 1024, run).then((v) => {
+        done = true;
+        return v;
+      });
+      await vi.advanceTimersByTimeAsync(1499);
+      expect(done).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(await pending).toBeNull();
+      expect(run).toHaveBeenCalledOnce();
+      settle(async () => Promise.reject(execError({ killed: true })));
+      await vi.advanceTimersByTimeAsync(0);
+    });
+
+    it('while the probe is in flight, other reads for that host never start a round trip', async () => {
+      await expireBackoff();
+      const { run, settle } = hangingRunner();
+      const pending = fetchRemoteScrollback(remote, SESSION_ID, 100, 1024, run);
+      await vi.advanceTimersByTimeAsync(1500);
+      expect(await pending).toBeNull();
+      const other = vi.fn(OK);
+      expect(await fetchRemoteScrollback(remote, 'other-session', 100, 1024, other)).toBeNull();
+      expect(other).not.toHaveBeenCalled();
+      settle(async () => Promise.reject(execError({ killed: true })));
+      await vi.advanceTimersByTimeAsync(0);
+    });
+
+    it('a probe that fails on the transport backs the host off for another 30 s', async () => {
+      await expireBackoff();
+      const { run, settle } = hangingRunner();
+      const pending = fetchRemoteScrollback(remote, SESSION_ID, 100, 1024, run);
+      await vi.advanceTimersByTimeAsync(1500);
+      expect(await pending).toBeNull();
+      settle(async () => Promise.reject(execError({ killed: true })));
+      await vi.advanceTimersByTimeAsync(0);
+      const next = vi.fn(OK);
+      await vi.advanceTimersByTimeAsync(29_999);
+      expect(await fetchRemoteScrollback(remote, SESSION_ID, 100, 1024, next)).toBeNull();
+      expect(next).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(await fetchRemoteScrollback(remote, SESSION_ID, 100, 1024, next)).toEqual(READ);
+    });
+
+    it('a probe that lands late still clears the host: the next read runs normally', async () => {
+      await expireBackoff();
+      const { run, settle } = hangingRunner();
+      const pending = fetchRemoteScrollback(remote, SESSION_ID, 100, 1024, run);
+      await vi.advanceTimersByTimeAsync(1500);
+      expect(await pending).toBeNull();
+      settle(() => OK(run.mock.calls[0][0] as string));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(await healthyRead('other-session')).toEqual(READ);
+    });
+
+    it('a probe that reaches the host but finds no session clears the host (not a transport failure)', async () => {
+      await expireBackoff();
+      const gone = vi.fn(async () => Promise.reject(execError({ code: 1 })));
+      expect(await fetchRemoteScrollback(remote, SESSION_ID, 100, 1024, gone)).toBeNull();
+      expect(await healthyRead('other-session')).toEqual(READ);
+    });
+
+    it('a healthy host is never cut short by the probe wait', async () => {
+      vi.useFakeTimers();
+      expect(await healthyRead(SESSION_ID)).toEqual(READ);
+    });
+  });
+
   it('gives up after 1.5 s queued behind a busy ssh pool: never runs, no slot leaked, no back-off', async () => {
     vi.useFakeTimers();
     const gates = Array.from({ length: getRemoteSshLimit() }, () => {
