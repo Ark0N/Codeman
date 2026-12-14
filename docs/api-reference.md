@@ -1433,7 +1433,8 @@ Resume list. A plan nobody spends expires after 24 hours.
 - `POST /api/v1/reboot-restore/restore` with `{ sessionIds?: string[] }` (omit
   to restore everything the caller can see) → `{ restored: RestorableSession[],
   skipped: { sessionId, reason }[] }`. `reason` is one of `workspace-missing`
-  (the directory is gone), `workspace-forbidden` (in multi-user mode it is
+  (the directory is gone, is no longer a directory, or sits on a mount that did
+  not answer a bounded probe; the entry stays on offer), `workspace-forbidden` (in multi-user mode it is
   outside the workspace of the user the session belongs to, re-checked against
   that owner's current grant rather than the caller's), `already-live` (the conversation is already
   open, typically resumed by hand from the Resume list), `capacity-reached`

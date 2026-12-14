@@ -17,9 +17,11 @@
  * It also covers the session caps, because those too are only reachable once the
  * route is actually willing to build something.
  */
-import { describe, it, expect, afterEach, vi, beforeEach } from 'vitest';
-import Fastify, { type FastifyInstance } from 'fastify';
+import { describe, it, expect, afterEach, vi, beforeEach, beforeAll, afterAll } from 'vitest';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import Fastify, { type FastifyInstance } from 'fastify';
 import fastifyCookie from '@fastify/cookie';
 
 /** Set per test: whether the mocked `startInteractive()` rejects. */
@@ -38,6 +40,19 @@ vi.mock('../../src/session-env-clamp.js', async (importOriginal) => {
   return { ...real, clampExternalCliBypassForOwner: fn };
 });
 
+/** The bounded workspace probe, observable: a test can make it answer what a dead mount answers. */
+const probe = vi.hoisted(() => ({ override: undefined as undefined | ((path: string) => string | undefined) }));
+vi.mock('../../src/utils/bounded-path-probe.js', async (importOriginal) => {
+  const real = await importOriginal<typeof import('../../src/utils/bounded-path-probe.js')>();
+  return {
+    ...real,
+    probePathKind: vi.fn(async (path: string, options?: Parameters<typeof real.probePathKind>[1]) => {
+      const forced = probe.override?.(path);
+      return forced ?? real.probePathKind(path, options);
+    }),
+  };
+});
+
 vi.mock('../../src/session.js', () => ({
   Session: class {
     id: string;
@@ -46,6 +61,8 @@ vi.mock('../../src/session.js', () => ({
     workingDir: string;
     owner?: string;
     claudeSessionId: string | null = null;
+    /** Every `<cli>Config` object it was built with, which the real `toState()` writes out too. */
+    cliConfigs: Record<string, unknown> = {};
     constructor(config: { id: string; mode?: string; name?: string; workingDir: string; owner?: string }) {
       constructed.push(config as unknown as Record<string, unknown>);
       this.id = config.id;
@@ -53,6 +70,9 @@ vi.mock('../../src/session.js', () => ({
       this.name = config.name;
       this.workingDir = config.workingDir;
       this.owner = config.owner;
+      for (const [key, value] of Object.entries(config)) {
+        if (key.endsWith('Config') && value !== undefined) this.cliConfigs[key] = value;
+      }
     }
     async startInteractive() {
       callOrder.push('startInteractive');
@@ -60,7 +80,14 @@ vi.mock('../../src/session.js', () => ({
     }
     /** The mock route context projects a session through this on broadcast. */
     toState() {
-      return { id: this.id, mode: this.mode, name: this.name, workingDir: this.workingDir, owner: this.owner };
+      return {
+        id: this.id,
+        mode: this.mode,
+        name: this.name,
+        workingDir: this.workingDir,
+        owner: this.owner,
+        ...this.cliConfigs,
+      };
     }
   },
 }));
@@ -70,6 +97,9 @@ const { rebootRestoreRegistry } = await import('../../src/web/reboot-restore-reg
 const { installRouteErrorHandler } = await import('../../src/web/route-error-handler.js');
 const { httpStatusForErrorCode } = await import('../../src/types.js');
 const { createMockRouteContext } = await import('../mocks/index.js');
+const { createUser, invalidateUsersCache } = await import('../../src/user-store.js');
+const { userCasesDir } = await import('../../src/config/multiuser.js');
+const { probePathKind } = await import('../../src/utils/bounded-path-probe.js');
 type ApiErrorCode = import('../../src/types.js').ApiErrorCode;
 type RebootRestoreEntry = import('../../src/reboot-restore.js').RebootRestoreEntry;
 type SessionState = import('../../src/types.js').SessionState;
@@ -98,17 +128,9 @@ function offerEntry(sessionId: string, owner?: string): RebootRestoreEntry {
   };
 }
 
-async function createHarness(
-  ctx: ReturnType<typeof createMockRouteContext>,
-  authUser?: { username: string; role: 'admin' | 'user' }
-): Promise<FastifyInstance> {
+async function createHarness(ctx: ReturnType<typeof createMockRouteContext>): Promise<FastifyInstance> {
   const app = Fastify({ logger: false });
   await app.register(fastifyCookie);
-  if (authUser) {
-    app.addHook('onRequest', async (req) => {
-      (req as unknown as { authUser: typeof authUser }).authUser = authUser;
-    });
-  }
   registerRebootRestoreRoutes(app, ctx as never);
   app.addHook('preSerialization', (req, reply, payload: unknown, done) => {
     if (!req.url.startsWith('/api')) return done(null, payload);
@@ -129,6 +151,7 @@ async function createHarness(
 }
 
 beforeEach(() => {
+  probe.override = undefined;
   startShouldThrow = false;
   callOrder.length = 0;
   constructed.length = 0;
@@ -314,43 +337,6 @@ describe('how the rebuilt pane is told which conversation to resume', () => {
     await app.close();
   });
 
-  it('keeps only the launch fields of the session CLI for a non-granted owner (real clamp)', async () => {
-    // For a non-granted owner the clamp also MATERIALIZES safe configs for gemini and pi.
-    // Spread whole, those landed on a claude or codex record and were persisted there.
-    const { createUser, invalidateUsersCache } = await import('../../src/user-store.js');
-    vi.stubEnv('CODEMAN_MULTIUSER', '1');
-    invalidateUsersCache();
-    await createUser({ username: 'peon', role: 'user', password: 'correct horse battery staple 42' }).catch(() => {});
-    // A non-admin may only rebuild inside their own user space.
-    const { userCasesDir } = await import('../../src/config/multiuser.js');
-    const { mkdirSync } = await import('node:fs');
-    const space = join(userCasesDir('peon'), 'proj');
-    mkdirSync(space, { recursive: true });
-    const inSpace = (entry: RebootRestoreEntry): RebootRestoreEntry => ({
-      ...entry,
-      workingDir: space,
-      state: { ...entry.state, workingDir: space } as SessionState,
-    });
-    rebootRestoreRegistry.set([inSpace(codexEntry('c', 'peon')), inSpace(offerEntry('a', 'peon'))]);
-    const ctx = createMockRouteContext({ workspaceHooksEnabled: false });
-    const app = await createHarness(ctx, { username: 'peon', role: 'user' });
-
-    const res = await app.inject({ method: 'POST', url: '/api/reboot-restore/restore', payload: {} });
-    vi.unstubAllEnvs();
-    expect(res.statusCode, res.body).toBe(200);
-    invalidateUsersCache();
-    const codex = constructed.find((c) => c.id === 'c')!;
-    const claude = constructed.find((c) => c.id === 'a')!;
-    expect((codex.codexConfig as { dangerouslyBypassApprovals?: boolean }).dangerouslyBypassApprovals).toBe(false);
-    expect((codex.codexConfig as { resumeSessionId?: string }).resumeSessionId).toBe(THREAD);
-    for (const config of [codex, claude]) {
-      expect(config.geminiConfig).toBeUndefined();
-      expect(config.piConfig).toBeUndefined();
-    }
-    expect(claude.resumeSessionId).toBe('conv-a');
-    await app.close();
-  });
-
   it('never lets a registry field replace the session id or workspace', async () => {
     rebootRestoreRegistry.set([codexEntry('c')]);
     const ctx = createMockRouteContext({ workspaceHooksEnabled: false });
@@ -360,6 +346,130 @@ describe('how the rebuilt pane is told which conversation to resume', () => {
     await app.inject({ method: 'POST', url: '/api/reboot-restore/restore', payload: {} });
     expect(constructed[0].id).toBe('c');
     expect(constructed[0].workingDir).toBe(WORKSPACE);
+    await app.close();
+  });
+});
+
+describe('the workspace check at click time is bounded (#516)', () => {
+  it('builds nothing for a workspace on a mount that stopped answering, and leaves it on offer', async () => {
+    rebootRestoreRegistry.set([offerEntry('a')]);
+    probe.override = (path) => (path === WORKSPACE ? 'unknown' : undefined);
+    const ctx = createMockRouteContext({ workspaceHooksEnabled: false });
+    const app = await createHarness(ctx);
+
+    const res = (await app.inject({ method: 'POST', url: '/api/reboot-restore/restore', payload: {} })).json().data;
+    expect(res.restored).toEqual([]);
+    expect(res.skipped).toEqual([{ sessionId: 'a', reason: 'workspace-missing' }]);
+    expect(constructed).toHaveLength(0);
+    // One path the user asked for: probed past the bulk cap, still bounded.
+    expect(vi.mocked(probePathKind)).toHaveBeenCalledWith(WORKSPACE, { pastCap: true });
+    expect(rebootRestoreRegistry.list(() => true).map((e) => e.sessionId)).toEqual(['a']);
+    await app.close();
+  });
+
+  it('builds nothing for a workspace that is now a file', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'reboot-restore-file-'));
+    const file = join(dir, 'not-a-dir');
+    writeFileSync(file, 'x');
+    try {
+      const entry = offerEntry('f');
+      entry.workingDir = file;
+      rebootRestoreRegistry.set([entry]);
+      const ctx = createMockRouteContext({ workspaceHooksEnabled: false });
+      const app = await createHarness(ctx);
+
+      const res = (await app.inject({ method: 'POST', url: '/api/reboot-restore/restore', payload: {} })).json().data;
+      expect(res.skipped).toEqual([{ sessionId: 'f', reason: 'workspace-missing' }]);
+      expect(constructed).toHaveLength(0);
+      await app.close();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('the owner clamp, run for real for an owner without the bypass grant', () => {
+  // The clamp walks every enabled CLI and, for such an owner, MATERIALIZES a config for
+  // the CLIs whose absent default is unsafe (gemini, pi) even when nothing was sent.
+  // The rebuilt session must take only the field its own resume names.
+  const THREAD = '019a0004-0361-7f91-abde-b283020db0d7';
+  let workspace: string;
+
+  beforeAll(async () => {
+    process.env.CODEMAN_MULTIUSER = '1';
+    invalidateUsersCache();
+    await createUser({ username: 'peon', role: 'user', password: 'reboot-restore-clamp-pw' });
+    // Inside the owner's case space, so the confinement re-check lets the entry through.
+    workspace = join(userCasesDir('peon'), 'proj');
+    mkdirSync(workspace, { recursive: true });
+  });
+
+  afterAll(() => {
+    delete process.env.CODEMAN_MULTIUSER;
+    invalidateUsersCache();
+  });
+
+  function peonEntry(sessionId: string, mode: 'claude' | 'codex'): RebootRestoreEntry {
+    const entry = offerEntry(sessionId, 'peon');
+    return {
+      ...entry,
+      workingDir: workspace,
+      mode,
+      resumeConversationId: THREAD,
+      state: {
+        ...entry.state,
+        workingDir: workspace,
+        mode,
+        ...(mode === 'codex' ? { codexConfig: { model: 'gpt-5', dangerouslyBypassApprovals: true } } : {}),
+      } as SessionState,
+    };
+  }
+
+  /** The record the route wrote for the rebuilt session, as `toState()` projects it. */
+  function persistedState(ctx: ReturnType<typeof createMockRouteContext>): Record<string, unknown> {
+    const calls = (ctx.persistSessionState as ReturnType<typeof vi.fn>).mock.calls;
+    expect(calls.length).toBeGreaterThan(0);
+    return (calls[calls.length - 1][0] as { toState(): Record<string, unknown> }).toState();
+  }
+
+  it('rebuilds a claude session with no gemini or pi config, in the session or its record', async () => {
+    rebootRestoreRegistry.set([peonEntry('pc', 'claude')]);
+    const ctx = createMockRouteContext({ workspaceHooksEnabled: false });
+    const app = await createHarness(ctx);
+
+    const res = (await app.inject({ method: 'POST', url: '/api/reboot-restore/restore', payload: {} })).json().data;
+    expect(res.restored.map((s: { id: string }) => s.id)).toEqual(['pc']);
+    // The clamp really ran and really materialized them: this is what must not leak.
+    const answer = await clampSpy.fn!.mock.results[0].value;
+    expect(answer.geminiConfig).toBeDefined();
+    expect(answer.piConfig).toBeDefined();
+
+    expect(constructed[0].resumeSessionId).toBe(THREAD);
+    expect(constructed[0]).not.toHaveProperty('geminiConfig');
+    expect(constructed[0]).not.toHaveProperty('piConfig');
+    const state = persistedState(ctx);
+    expect(state).not.toHaveProperty('geminiConfig');
+    expect(state).not.toHaveProperty('piConfig');
+    await app.close();
+  });
+
+  it('rebuilds a codex session with its own clamped config and nothing else', async () => {
+    rebootRestoreRegistry.set([peonEntry('px', 'codex')]);
+    const ctx = createMockRouteContext({ workspaceHooksEnabled: false });
+    const app = await createHarness(ctx);
+
+    const res = (await app.inject({ method: 'POST', url: '/api/reboot-restore/restore', payload: {} })).json().data;
+    expect(res.restored.map((s: { id: string }) => s.id)).toEqual(['px']);
+    expect(constructed[0].codexConfig).toEqual({
+      model: 'gpt-5',
+      dangerouslyBypassApprovals: false,
+      networkAccess: false,
+      resumeSessionId: THREAD,
+    });
+    expect(constructed[0]).not.toHaveProperty('geminiConfig');
+    expect(constructed[0]).not.toHaveProperty('piConfig');
+    const state = persistedState(ctx);
+    expect(Object.keys(state).filter((k) => k.endsWith('Config'))).toEqual(['codexConfig']);
     await app.close();
   });
 });
