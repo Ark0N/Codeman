@@ -192,9 +192,13 @@ export function registerRebootRestoreRoutes(app: FastifyInstance, ctx: RebootRes
           // the record's object back with its resume param set. That object can carry a
           // bypass switch, so it is re-clamped against the owner's CURRENT grant like the
           // env overrides below, never replayed from the record.
-          const resumeFields = await clampExternalCliBypassForOwner(
-            saved.owner,
-            resumeLaunchFields(saved, entry.resumeConversationId)
+          // Only the keys `resumeLaunchFields()` named are kept: for a non-granted owner the
+          // clamp also MATERIALIZES safe configs for every other CLI (`geminiConfig`,
+          // `piConfig`), which would otherwise be persisted on a claude or codex record.
+          const launch = resumeLaunchFields(saved, entry.resumeConversationId);
+          const clamped = await clampExternalCliBypassForOwner(saved.owner, launch);
+          const resumeFields = Object.fromEntries(
+            Object.keys(launch).map((key) => [key, (clamped as Record<string, unknown>)[key]])
           );
           const session = new Session({
             // First, so no field named below can be replaced by what the registry names.

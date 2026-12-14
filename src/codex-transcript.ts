@@ -57,6 +57,7 @@ import {
   codexSessionsRoot,
   isCodexInjectedContext as isInjectedContext,
 } from './codex-rollout-format.js';
+import { probePathKind } from './utils/bounded-path-probe.js';
 import { LRUMap } from './utils/lru-map.js';
 
 /** Covers `session_meta` (~19 KiB) plus the first user message (~69 KiB behind it). */
@@ -464,6 +465,11 @@ const CODEX_THREAD_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-
 /** Same directory: the exact spelling, or two spellings that resolve to one real path. */
 async function sameDirectory(a: string, b: string): Promise<boolean> {
   if (a === b) return true;
+  // Probed bounded first (#516): this runs at boot before the server listens, and a
+  // workspace on a mount that stopped answering must not hold it in an unbounded
+  // realpath. Anything but a directory that answered is no match.
+  const kinds = await Promise.all([probePathKind(a), probePathKind(b)]);
+  if (kinds[0] !== 'directory' || kinds[1] !== 'directory') return false;
   const [ra, rb] = await Promise.all([realpath(a).catch(() => null), realpath(b).catch(() => null)]);
   return ra !== null && ra === rb;
 }

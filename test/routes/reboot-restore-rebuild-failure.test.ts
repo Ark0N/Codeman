@@ -19,6 +19,7 @@
  */
 import { describe, it, expect, afterEach, vi, beforeEach } from 'vitest';
 import Fastify, { type FastifyInstance } from 'fastify';
+import { join } from 'node:path';
 import fastifyCookie from '@fastify/cookie';
 
 /** Set per test: whether the mocked `startInteractive()` rejects. */
@@ -97,9 +98,17 @@ function offerEntry(sessionId: string, owner?: string): RebootRestoreEntry {
   };
 }
 
-async function createHarness(ctx: ReturnType<typeof createMockRouteContext>): Promise<FastifyInstance> {
+async function createHarness(
+  ctx: ReturnType<typeof createMockRouteContext>,
+  authUser?: { username: string; role: 'admin' | 'user' }
+): Promise<FastifyInstance> {
   const app = Fastify({ logger: false });
   await app.register(fastifyCookie);
+  if (authUser) {
+    app.addHook('onRequest', async (req) => {
+      (req as unknown as { authUser: typeof authUser }).authUser = authUser;
+    });
+  }
   registerRebootRestoreRoutes(app, ctx as never);
   app.addHook('preSerialization', (req, reply, payload: unknown, done) => {
     if (!req.url.startsWith('/api')) return done(null, payload);
@@ -302,6 +311,43 @@ describe('how the rebuilt pane is told which conversation to resume', () => {
     expect((constructed[0].codexConfig as { dangerouslyBypassApprovals?: boolean }).dangerouslyBypassApprovals).toBe(
       false
     );
+    await app.close();
+  });
+
+  it('keeps only the launch fields of the session CLI for a non-granted owner (real clamp)', async () => {
+    // For a non-granted owner the clamp also MATERIALIZES safe configs for gemini and pi.
+    // Spread whole, those landed on a claude or codex record and were persisted there.
+    const { createUser, invalidateUsersCache } = await import('../../src/user-store.js');
+    vi.stubEnv('CODEMAN_MULTIUSER', '1');
+    invalidateUsersCache();
+    await createUser({ username: 'peon', role: 'user', password: 'correct horse battery staple 42' }).catch(() => {});
+    // A non-admin may only rebuild inside their own user space.
+    const { userCasesDir } = await import('../../src/config/multiuser.js');
+    const { mkdirSync } = await import('node:fs');
+    const space = join(userCasesDir('peon'), 'proj');
+    mkdirSync(space, { recursive: true });
+    const inSpace = (entry: RebootRestoreEntry): RebootRestoreEntry => ({
+      ...entry,
+      workingDir: space,
+      state: { ...entry.state, workingDir: space } as SessionState,
+    });
+    rebootRestoreRegistry.set([inSpace(codexEntry('c', 'peon')), inSpace(offerEntry('a', 'peon'))]);
+    const ctx = createMockRouteContext({ workspaceHooksEnabled: false });
+    const app = await createHarness(ctx, { username: 'peon', role: 'user' });
+
+    const res = await app.inject({ method: 'POST', url: '/api/reboot-restore/restore', payload: {} });
+    vi.unstubAllEnvs();
+    expect(res.statusCode, res.body).toBe(200);
+    invalidateUsersCache();
+    const codex = constructed.find((c) => c.id === 'c')!;
+    const claude = constructed.find((c) => c.id === 'a')!;
+    expect((codex.codexConfig as { dangerouslyBypassApprovals?: boolean }).dangerouslyBypassApprovals).toBe(false);
+    expect((codex.codexConfig as { resumeSessionId?: string }).resumeSessionId).toBe(THREAD);
+    for (const config of [codex, claude]) {
+      expect(config.geminiConfig).toBeUndefined();
+      expect(config.piConfig).toBeUndefined();
+    }
+    expect(claude.resumeSessionId).toBe('conv-a');
     await app.close();
   });
 
