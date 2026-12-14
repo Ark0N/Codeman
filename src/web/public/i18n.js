@@ -822,6 +822,8 @@
     "Adds an upload button to the Files panel header and to each folder row. Each picked image or document is saved under its own name in the chosen folder of the session's workspace, never over an existing file. Off by default; while off the upload is refused for every request.":
       '在文件面板标题栏和每个文件夹行上添加上传按钮。选中的每张图片或每份文档以原文件名保存到会话工作区中所选的文件夹，绝不覆盖已有文件。默认关闭；关闭时所有上传请求都会被拒绝。',
     'Upload is off. Turn it on in Settings, under Files panel.': '上传已关闭。请先在设置的“文件面板”中打开它。',
+    'Too many file operations; 1 file was not sent. Wait a minute and try again.':
+      '文件操作过多；有 1 个文件未发送。请等一分钟后再试。',
     'Pin tab names on the CLI': '在 CLI 上固定标签名',
     "Launch every Claude session with its tab name, so the CLI's prompt label and /resume list match your tabs. Claude then stops generating its own titles for those sessions, and a rename in Codeman holds only until the next turn. Applies from the next session start or respawn, no server restart needed.":
       '以标签名启动每个 Claude 会话，让 CLI 的提示框标签和 /resume 列表与你的标签一致。Claude 随后不再为这些会话生成自己的标题，在 Codeman 中的重命名也只保留到下一轮。从下一次会话启动或重新生成时生效，无需重启服务器。',
@@ -1827,6 +1829,10 @@
       [/^New folder failed: ([\s\S]+)$/, (_m, why) => `新建文件夹失败：${why}`],
       [/^Upload failed: ([\s\S]+)$/, (_m, why) => `上传失败：${why}`],
       [/^Uploaded (\d+) files$/, (_m, n) => `已上传 ${n} 个文件`],
+      [
+        /^Too many file operations; (\d+) files were not sent\. Wait a minute and try again\.$/,
+        (_m, n) => `文件操作过多；有 ${n} 个文件未发送。请等一分钟后再试。`,
+      ],
       // Group names are user text: they pass through untranslated.
       [/^Move to "(.+)"$/, (_m, group) => `移到“${group}”`],
       // Session names are user text too.

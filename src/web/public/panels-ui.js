@@ -3919,12 +3919,21 @@ Object.assign(CodemanApp.prototype, {
     const query = parent ? `?path=${encodeURIComponent(parent)}` : '';
     const url = `/api/sessions/${encodeURIComponent(sessionId)}/files/upload${query}`;
     let saved = 0;
-    for (const file of files) {
+    for (const [index, file] of files.entries()) {
       const form = new FormData();
       form.append('file', file, file.name);
       try {
         const response = await fetch(url, { method: 'POST', body: form });
         const result = await response.json().catch(() => null);
+        // The shared 30-a-minute bucket is spent: the rest would each get the same 429, so stop
+        // here and report once how many were not sent (this one included).
+        if (response.status === 429) {
+          const left = files.length - index;
+          this.showToast(left === 1
+            ? 'Too many file operations; 1 file was not sent. Wait a minute and try again.'
+            : `Too many file operations; ${left} files were not sent. Wait a minute and try again.`, 'error');
+          break;
+        }
         if (!response.ok || result?.success !== true) throw new Error(result?.error || `HTTP ${response.status}`);
         saved++;
       } catch (error) {

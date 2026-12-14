@@ -355,6 +355,34 @@ describe('Files panel upload', () => {
     expect(buttonFor('src', 'upload')).not.toBeNull();
   });
 
+  it('stops at the first 429 and says once how many files were not sent', async () => {
+    let calls = 0;
+    const { app, context } = loadPanel({
+      fetch: async () => {
+        calls++;
+        return calls === 1
+          ? reply({ success: true, data: { path: 'a.png' } })
+          : reply({ success: false, error: 'Too many file operations; wait a minute and try again' }, 429);
+      },
+    });
+    app._reloadFileBrowserKeepingQuery = vi.fn(async () => {});
+
+    const saved = await app._uploadFilesToFileBrowser(SESSION, '', [
+      file('a.png'),
+      file('b.md'),
+      file('c.md'),
+      file('d.md'),
+    ]);
+
+    expect(saved).toBe(1);
+    expect(context.fetch).toHaveBeenCalledTimes(2);
+    const errors = app.showToast.mock.calls.filter((c: unknown[]) => c[1] === 'error');
+    expect(errors).toEqual([
+      ['Too many file operations; 3 files were not sent. Wait a minute and try again.', 'error'],
+    ]);
+    expect(app.showToast).toHaveBeenCalledWith('Uploaded 1 file', 'success');
+  });
+
   it('offers none for a remote session, and the header action asks for no file there', () => {
     const { app } = loadPanel({ session: { id: SESSION, remote: { host: 'h' } } });
     renderTree(app, ['a.txt']);
