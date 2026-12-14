@@ -17,7 +17,9 @@
  * It also covers the session caps, because those too are only reachable once the
  * route is actually willing to build something.
  */
-import { describe, it, expect, afterEach, vi, beforeEach } from 'vitest';
+import { describe, it, expect, afterEach, vi, beforeEach, beforeAll, afterAll } from 'vitest';
+import { mkdirSync } from 'node:fs';
+import { join } from 'node:path';
 import Fastify, { type FastifyInstance } from 'fastify';
 import fastifyCookie from '@fastify/cookie';
 
@@ -45,6 +47,8 @@ vi.mock('../../src/session.js', () => ({
     workingDir: string;
     owner?: string;
     claudeSessionId: string | null = null;
+    /** Every `<cli>Config` object it was built with, which the real `toState()` writes out too. */
+    cliConfigs: Record<string, unknown> = {};
     constructor(config: { id: string; mode?: string; name?: string; workingDir: string; owner?: string }) {
       constructed.push(config as unknown as Record<string, unknown>);
       this.id = config.id;
@@ -52,6 +56,9 @@ vi.mock('../../src/session.js', () => ({
       this.name = config.name;
       this.workingDir = config.workingDir;
       this.owner = config.owner;
+      for (const [key, value] of Object.entries(config)) {
+        if (key.endsWith('Config') && value !== undefined) this.cliConfigs[key] = value;
+      }
     }
     async startInteractive() {
       callOrder.push('startInteractive');
@@ -59,7 +66,14 @@ vi.mock('../../src/session.js', () => ({
     }
     /** The mock route context projects a session through this on broadcast. */
     toState() {
-      return { id: this.id, mode: this.mode, name: this.name, workingDir: this.workingDir, owner: this.owner };
+      return {
+        id: this.id,
+        mode: this.mode,
+        name: this.name,
+        workingDir: this.workingDir,
+        owner: this.owner,
+        ...this.cliConfigs,
+      };
     }
   },
 }));
@@ -69,6 +83,8 @@ const { rebootRestoreRegistry } = await import('../../src/web/reboot-restore-reg
 const { installRouteErrorHandler } = await import('../../src/web/route-error-handler.js');
 const { httpStatusForErrorCode } = await import('../../src/types.js');
 const { createMockRouteContext } = await import('../mocks/index.js');
+const { createUser, invalidateUsersCache } = await import('../../src/user-store.js');
+const { userCasesDir } = await import('../../src/config/multiuser.js');
 type ApiErrorCode = import('../../src/types.js').ApiErrorCode;
 type RebootRestoreEntry = import('../../src/reboot-restore.js').RebootRestoreEntry;
 type SessionState = import('../../src/types.js').SessionState;
@@ -314,6 +330,92 @@ describe('how the rebuilt pane is told which conversation to resume', () => {
     await app.inject({ method: 'POST', url: '/api/reboot-restore/restore', payload: {} });
     expect(constructed[0].id).toBe('c');
     expect(constructed[0].workingDir).toBe(WORKSPACE);
+    await app.close();
+  });
+});
+
+describe('the owner clamp, run for real for an owner without the bypass grant', () => {
+  // The clamp walks every enabled CLI and, for such an owner, MATERIALIZES a config for
+  // the CLIs whose absent default is unsafe (gemini, pi) even when nothing was sent.
+  // The rebuilt session must take only the field its own resume names.
+  const THREAD = '019a0004-0361-7f91-abde-b283020db0d7';
+  let workspace: string;
+
+  beforeAll(async () => {
+    process.env.CODEMAN_MULTIUSER = '1';
+    invalidateUsersCache();
+    await createUser({ username: 'peon', role: 'user', password: 'reboot-restore-clamp-pw' });
+    // Inside the owner's case space, so the confinement re-check lets the entry through.
+    workspace = join(userCasesDir('peon'), 'proj');
+    mkdirSync(workspace, { recursive: true });
+  });
+
+  afterAll(() => {
+    delete process.env.CODEMAN_MULTIUSER;
+    invalidateUsersCache();
+  });
+
+  function peonEntry(sessionId: string, mode: 'claude' | 'codex'): RebootRestoreEntry {
+    const entry = offerEntry(sessionId, 'peon');
+    return {
+      ...entry,
+      workingDir: workspace,
+      mode,
+      resumeConversationId: THREAD,
+      state: {
+        ...entry.state,
+        workingDir: workspace,
+        mode,
+        ...(mode === 'codex' ? { codexConfig: { model: 'gpt-5', dangerouslyBypassApprovals: true } } : {}),
+      } as SessionState,
+    };
+  }
+
+  /** The record the route wrote for the rebuilt session, as `toState()` projects it. */
+  function persistedState(ctx: ReturnType<typeof createMockRouteContext>): Record<string, unknown> {
+    const calls = (ctx.persistSessionState as ReturnType<typeof vi.fn>).mock.calls;
+    expect(calls.length).toBeGreaterThan(0);
+    return (calls[calls.length - 1][0] as { toState(): Record<string, unknown> }).toState();
+  }
+
+  it('rebuilds a claude session with no gemini or pi config, in the session or its record', async () => {
+    rebootRestoreRegistry.set([peonEntry('pc', 'claude')]);
+    const ctx = createMockRouteContext({ workspaceHooksEnabled: false });
+    const app = await createHarness(ctx);
+
+    const res = (await app.inject({ method: 'POST', url: '/api/reboot-restore/restore', payload: {} })).json().data;
+    expect(res.restored.map((s: { id: string }) => s.id)).toEqual(['pc']);
+    // The clamp really ran and really materialized them: this is what must not leak.
+    const answer = await clampSpy.fn!.mock.results[0].value;
+    expect(answer.geminiConfig).toBeDefined();
+    expect(answer.piConfig).toBeDefined();
+
+    expect(constructed[0].resumeSessionId).toBe(THREAD);
+    expect(constructed[0]).not.toHaveProperty('geminiConfig');
+    expect(constructed[0]).not.toHaveProperty('piConfig');
+    const state = persistedState(ctx);
+    expect(state).not.toHaveProperty('geminiConfig');
+    expect(state).not.toHaveProperty('piConfig');
+    await app.close();
+  });
+
+  it('rebuilds a codex session with its own clamped config and nothing else', async () => {
+    rebootRestoreRegistry.set([peonEntry('px', 'codex')]);
+    const ctx = createMockRouteContext({ workspaceHooksEnabled: false });
+    const app = await createHarness(ctx);
+
+    const res = (await app.inject({ method: 'POST', url: '/api/reboot-restore/restore', payload: {} })).json().data;
+    expect(res.restored.map((s: { id: string }) => s.id)).toEqual(['px']);
+    expect(constructed[0].codexConfig).toEqual({
+      model: 'gpt-5',
+      dangerouslyBypassApprovals: false,
+      networkAccess: false,
+      resumeSessionId: THREAD,
+    });
+    expect(constructed[0]).not.toHaveProperty('geminiConfig');
+    expect(constructed[0]).not.toHaveProperty('piConfig');
+    const state = persistedState(ctx);
+    expect(Object.keys(state).filter((k) => k.endsWith('Config'))).toEqual(['codexConfig']);
     await app.close();
   });
 });
