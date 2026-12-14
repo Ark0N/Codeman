@@ -201,6 +201,59 @@ export interface RebootRestorePlan {
 }
 
 /**
+ * Why the record ALONE rules a dead session out, before anything is read from
+ * disk or from a CLI's own store; `null` when it does not. `planRebootRestore()`
+ * applies it first, and the boot pass applies it before it reads a codex store,
+ * so a stopped, crash-looping, remote or adopted record never costs a store read.
+ */
+export function recordRejection(state: SessionState): RebootRestoreRejection['reason'] | null {
+  if (!RESTORABLE_STATUSES.has(state.status)) {
+    // A pinned kill was demoted to `stopped`. Reviving it would undo the kill.
+    return 'intentionally-ended';
+  }
+  if (state.pid === null || state.pid === undefined) {
+    // No attach process when the record was last written: the session never
+    // started, or its pane died outright rather than its agent exiting inside a
+    // surviving pane. Either way there was nothing running to bring back.
+    //
+    // ⚠️ This does NOT catch a session the user ended with `/exit`. See the
+    // module header: that leaves the pid in place, because the pid is the tmux
+    // attach process and `remain-on-exit` keeps it alive. The `paneExit` check
+    // below catches it instead.
+    //
+    // Conservative on purpose. A session that somehow persisted no pid while
+    // genuinely running is not offered, and its conversation stays reachable
+    // from the Resume list, which is where every session would be without this
+    // feature.
+    return 'not-running';
+  }
+  if (isCleanPaneExit(state.paneExit)) {
+    // The user ended the agent, and the clean-exit sweep would have closed the
+    // session had the power not gone first (Ark0N/Codeman#446). The same
+    // explicit-0 rule applies: an absent status is unknown, not clean.
+    return 'agent-exited';
+  }
+  if (state.respawnBlocked === true) {
+    // The crash-loop breaker tripped on this pane. Re-creating it restarts the loop.
+    return 'respawn-blocked';
+  }
+  if (state.remote || state.docker) {
+    // Both need another host or a container to be up, which a just-booted machine
+    // cannot promise. The remote reconnect watcher owns the remote case already.
+    return 'remote-or-docker';
+  }
+  if (state.adopt) {
+    // ⚠️ Same family as the rule above, different reason. Codeman never started the
+    // process this session wrapped: all it ever had was an attach command. Replaying
+    // that builds a connection to a foreign session that a reboot has almost certainly
+    // taken with it, and, worse, the rebuilt tab would present whatever the attach
+    // lands on as a session we restored, passing someone else's work off as ours.
+    return 'adopted';
+  }
+  return null;
+}
+
+/**
  * Split the sessions reconciliation just killed into the ones a reboot restore
  * may offer and the ones it must leave alone.
  *
@@ -234,53 +287,9 @@ export function planRebootRestore(
       skipped.push({ sessionId, reason: 'no-persisted-record' });
       continue;
     }
-    if (!RESTORABLE_STATUSES.has(state.status)) {
-      // A pinned kill was demoted to `stopped`. Reviving it would undo the kill.
-      skipped.push({ sessionId, reason: 'intentionally-ended' });
-      continue;
-    }
-    if (state.pid === null || state.pid === undefined) {
-      // No attach process when the record was last written: the session never
-      // started, or its pane died outright rather than its agent exiting inside a
-      // surviving pane. Either way there was nothing running to bring back.
-      //
-      // ⚠️ This does NOT catch a session the user ended with `/exit`. See the
-      // module header: that leaves the pid in place, because the pid is the tmux
-      // attach process and `remain-on-exit` keeps it alive. The `paneExit` check
-      // below catches it instead.
-      //
-      // Conservative on purpose. A session that somehow persisted no pid while
-      // genuinely running is not offered, and its conversation stays reachable
-      // from the Resume list, which is where every session would be without this
-      // feature.
-      skipped.push({ sessionId, reason: 'not-running' });
-      continue;
-    }
-    if (isCleanPaneExit(state.paneExit)) {
-      // The user ended the agent, and the clean-exit sweep would have closed the
-      // session had the power not gone first (Ark0N/Codeman#446). The same
-      // explicit-0 rule applies: an absent status is unknown, not clean.
-      skipped.push({ sessionId, reason: 'agent-exited' });
-      continue;
-    }
-    if (state.respawnBlocked === true) {
-      // The crash-loop breaker tripped on this pane. Re-creating it restarts the loop.
-      skipped.push({ sessionId, reason: 'respawn-blocked' });
-      continue;
-    }
-    if (state.remote || state.docker) {
-      // Both need another host or a container to be up, which a just-booted machine
-      // cannot promise. The remote reconnect watcher owns the remote case already.
-      skipped.push({ sessionId, reason: 'remote-or-docker' });
-      continue;
-    }
-    if (state.adopt) {
-      // ⚠️ Same family as the rule above, different reason. Codeman never started the
-      // process this session wrapped: all it ever had was an attach command. Replaying
-      // that builds a connection to a foreign session that a reboot has almost certainly
-      // taken with it, and, worse, the rebuilt tab would present whatever the attach
-      // lands on as a session we restored, passing someone else's work off as ours.
-      skipped.push({ sessionId, reason: 'adopted' });
+    const recordReason = recordRejection(state);
+    if (recordReason) {
+      skipped.push({ sessionId, reason: recordReason });
       continue;
     }
     // Capability, not a CLI id. A claude-jsonl CLI resumes from the record alone
@@ -295,19 +304,22 @@ export function planRebootRestore(
       skipped.push({ sessionId, reason: 'unsupported-mode' });
       continue;
     }
-    if (nativeConversationId === null) {
-      // The store had no exact answer: no rollout, two that tie, one in another
-      // directory. Resuming the wrong conversation is worse than not offering one,
-      // and the conversation stays reachable from the Resume list.
-      skipped.push({ sessionId, reason: 'conversation-unknown' });
-      continue;
-    }
+    // The workspace before the store's answer: a codex session whose folder is gone
+    // is reported as `workspace-missing`, the reason the user can act on, rather
+    // than as `conversation-unknown` (the boot pass does not walk the store for it).
     if (!state.workingDir) {
       skipped.push({ sessionId, reason: 'no-working-dir' });
       continue;
     }
     if (!workspaceExists(state.workingDir)) {
       skipped.push({ sessionId, reason: 'workspace-missing' });
+      continue;
+    }
+    if (nativeConversationId === null) {
+      // The store had no exact answer: no rollout, two that tie, one in another
+      // directory. Resuming the wrong conversation is worse than not offering one,
+      // and the conversation stays reachable from the Resume list.
+      skipped.push({ sessionId, reason: 'conversation-unknown' });
       continue;
     }
     restore.push({

@@ -4063,12 +4063,13 @@ export class WebServer extends EventEmitter {
     }
 
     // Both reads touch user-chosen paths before the server listens, so both are bounded
-    // (#516): a workspace on a mount that stopped answering is not offered, rather than
-    // holding up the boot. See reboot-restore-boot.ts.
-    const [nativeConversationIds, presentWorkspaces] = await Promise.all([
-      resolveRebootConversationIds(dead, persisted),
-      probeRebootWorkspaces(dead, persisted),
-    ]);
+    // (#516): a workspace on a mount that stopped answering is not offered, and the
+    // codex store walk has a deadline, rather than holding up the boot. The store is
+    // read only for panes whose workspace is there. See reboot-restore-boot.ts.
+    const presentWorkspaces = await probeRebootWorkspaces(dead, persisted);
+    const nativeConversationIds = await resolveRebootConversationIds(dead, persisted, undefined, {
+      workspaceOk: (workingDir) => presentWorkspaces.has(workingDir),
+    });
     const { restore, skipped } = planRebootRestore(
       dead,
       persisted,

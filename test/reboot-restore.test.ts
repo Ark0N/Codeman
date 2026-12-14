@@ -189,6 +189,14 @@ describe('a CLI whose conversation lives in its own store (codex)', () => {
     expect(plan.skipped).toEqual([{ sessionId: 'c', reason: 'conversation-unknown' }]);
   });
 
+  it('reports a gone workspace as workspace-missing, not as conversation-unknown', () => {
+    // The boot pass does not walk the store for a pane whose folder is gone, so its
+    // answer is null; the reason the user can act on is the folder.
+    const persisted = { c: persistedSession({ id: 'c', mode: 'codex' }) };
+    const plan = planRebootRestore(['c'], persisted, () => false, new Map([['c', null]]));
+    expect(plan.skipped).toEqual([{ sessionId: 'c', reason: 'workspace-missing' }]);
+  });
+
   it('still leaves a remote or docker codex session alone, even with a conversation named', () => {
     const persisted = {
       r: persistedSession({ id: 'r', mode: 'codex', remote: { hostId: 'h' } as SessionState['remote'] }),
