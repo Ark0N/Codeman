@@ -74,6 +74,8 @@ import {
   loadAttachmentGuardConfig,
 } from '../../config/attachment-guard.js';
 import { isMultiUserMode, userSpacePath } from '../../config/multiuser.js';
+import { getDataDir } from '../../config/instance.js';
+import { isCaseLockInside, isCasePathLocked, isCaseSessionStarting } from '../../case-rename.js';
 import {
   CASES_DIR,
   canAccessOwned,
@@ -884,6 +886,117 @@ function differsByCaseOnly(from: string, to: string): boolean {
 function siblingClientPath(filePath: string, name: string): string {
   const parent = pathPosix.dirname(filePath.replace(/\/+$/, ''));
   return parent === '.' ? name : pathPosix.join(parent, name);
+}
+
+/** `child` is `parent` or lies inside it (absolute paths). */
+function isAtOrUnder(child: string, parent: string): boolean {
+  return child === parent || child.startsWith(parent.endsWith(sep) ? parent : parent + sep);
+}
+
+/** realpath when the folder answers, else the path as given (a missing data dir holds nothing to move). */
+async function realOrSelf(path: string): Promise<string> {
+  return fs.realpath(path).catch(() => resolve(path));
+}
+
+/**
+ * Claude's config dirs on this host: the server's own (`CLAUDE_CONFIG_DIR`, else `~/.claude`, as
+ * `claudeCredentialsPath()` reads it) and every live session's relocated one (#255). Read at call
+ * time, never captured at module load.
+ */
+function claudeConfigDirs(sessions: Iterable<{ claudeConfigDir?: () => string | undefined }>): string[] {
+  const configured = typeof process.env.CLAUDE_CONFIG_DIR === 'string' && process.env.CLAUDE_CONFIG_DIR.trim();
+  const dirs = new Set<string>([resolve(configured || join(homedir(), '.claude'))]);
+  for (const s of sessions) {
+    const dir = typeof s.claudeConfigDir === 'function' ? s.claudeConfigDir() : undefined;
+    if (dir && isAbsolute(dir)) dirs.add(resolve(dir));
+  }
+  return [...dirs];
+}
+
+/**
+ * The ONE check every Files panel write makes on the host side of its target (rename, new
+ * folder). `paths` are the target's real path and the path as the client named it;
+ * `workspaceRoots` are the session folder and the outside worktree's root, real.
+ *
+ * - Codeman's data dir (`getDataDir()`) and Claude's config dirs are refused at or under the
+ *   target: a session whose folder is the home directory would otherwise move or write
+ *   `~/.codeman` (a running server then writes a fresh one, which reads as a settings reset),
+ *   `clis.json` past `mutateRegistryFile()`, or `~/.claude`. Compared on real paths, the way
+ *   `uploadDirs()` (paste-image-gc.ts) compares them. A workspace that lies strictly INSIDE one
+ *   of them (`~/.codeman/app`, a skill folder under `~/.claude/skills`) keeps working inside
+ *   itself: only the rest of the protected folder is refused.
+ * - `movesFolder` (a folder rename) also refuses a target that CONTAINS one of them, a folder
+ *   that a non-remote session works in (`workingDir` or its recorded `liveWorktree.path`, the
+ *   filter case rename uses in case-routes.ts), and one a case rename holds or a session is
+ *   being created in (`isCasePathLocked()`, `isCaseLockInside()`, `isCaseSessionStarting()`).
+ * - Any write refuses a target inside a folder a case rename is moving right now.
+ *
+ * Every refusal is 409 CONFLICT; session names are given only when the caller may see them.
+ */
+async function refuseOccupiedFileTarget(
+  ctx: SessionPort,
+  req: FastifyRequest,
+  target: { paths: readonly string[]; workspaceRoots: readonly string[] },
+  messages: { verb: string },
+  options: { movesFolder?: boolean } = {}
+): Promise<void> {
+  const paths = [...new Set(target.paths.map((p) => resolve(p)))];
+  if (paths.some((p) => isCasePathLocked(p))) {
+    throwRouteError(409, ApiErrorCode.CONFLICT, 'A case rename is moving this folder; try again in a moment');
+  }
+  const sessions = Array.from(ctx.sessions.values());
+  const protectedDirs = await Promise.all(
+    [getDataDir(), ...claudeConfigDirs(sessions as Iterable<{ claudeConfigDir?: () => string | undefined }>)].map(
+      async (dir) => ({ named: resolve(dir), real: await realOrSelf(dir) })
+    )
+  );
+  for (const dir of protectedDirs) {
+    for (const spelling of new Set([dir.real, dir.named])) {
+      // A workspace strictly inside the protected folder is the user's own project there.
+      const roots = target.workspaceRoots.filter((r) => r !== spelling && isAtOrUnder(r, spelling));
+      const inside = paths.some((p) => isAtOrUnder(p, spelling) && !roots.some((r) => isAtOrUnder(p, r)));
+      const contains = options.movesFolder && paths.some((p) => isAtOrUnder(spelling, p));
+      if (inside || contains) {
+        throwRouteError(
+          409,
+          ApiErrorCode.CONFLICT,
+          `${messages.verb} is refused here: this folder holds Codeman's data or Claude's configuration`
+        );
+      }
+    }
+  }
+  if (!options.movesFolder) return;
+  if (paths.some((p) => isCaseLockInside(p) || isCaseSessionStarting(p))) {
+    throwRouteError(
+      409,
+      ApiErrorCode.CONFLICT,
+      'A session is starting or a case is moving in this folder; try again in a moment'
+    );
+  }
+  const open = sessions.filter((s) => {
+    if (s.remote) return false;
+    const dirs = [s.workingDir, s.liveWorktree?.path].filter((d): d is string => typeof d === 'string' && !!d);
+    return dirs.some((d) => paths.some((p) => isAtOrUnder(resolve(d), p)));
+  });
+  if (open.length === 0) return;
+  const user = getAuthUser(req);
+  if (open.some((s) => !canAccessOwned(user, s.owner))) {
+    throwRouteError(409, ApiErrorCode.CONFLICT, "Another user's session works in this folder");
+  }
+  const names = open.map((s) => `"${s.name || s.id}"`).join(', ');
+  throwRouteError(
+    409,
+    ApiErrorCode.CONFLICT,
+    `${open.length} live session${open.length === 1 ? ' works' : 's work'} in this folder (${names}). Stop ${
+      open.length === 1 ? 'it' : 'them'
+    } first.`
+  );
+}
+
+/** The real roots a Files panel write is confined to: the session folder, and the outside worktree. */
+async function realWorkspaceRoots(scope: { workingDir: string; liveWorktree?: LiveWorktree }): Promise<string[]> {
+  const roots = [scope.workingDir, ...(scope.liveWorktree?.outside ? [scope.liveWorktree.path] : [])];
+  return Promise.all(roots.map(realOrSelf));
 }
 
 // Per-(IP, session) token bucket for the Files panel's rename and new-folder verbs: 30 a minute,
@@ -2457,6 +2570,23 @@ export function registerFileRoutes(app: FastifyInstance, ctx: SessionPort & Even
     if (target.resolvedPath === resolvedPath) {
       throwRouteError(400, ApiErrorCode.INVALID_INPUT, 'The new name is the same as the old one');
     }
+    // Host state and folders in use: the source (for a folder, also what is under it) and the
+    // new name, so nothing moves out of or into Codeman's data dir or Claude's config dir.
+    const workspaceRoots = await realWorkspaceRoots(scope);
+    await refuseOccupiedFileTarget(
+      ctx,
+      req,
+      { paths: [resolvedPath, namedPath], workspaceRoots },
+      { verb: 'Renaming' },
+      { movesFolder: folder }
+    );
+    await refuseOccupiedFileTarget(
+      ctx,
+      req,
+      { paths: [target.resolvedPath, target.namedPath], workspaceRoots },
+      { verb: 'Renaming' },
+      { movesFolder: folder }
+    );
     let outcome: 'renamed' | 'exists';
     try {
       outcome = await renameNoReplace(resolvedPath, target.resolvedPath, source);
@@ -2513,6 +2643,12 @@ export function registerFileRoutes(app: FastifyInstance, ctx: SessionPort & Even
       await loadAttachmentGuardConfig(),
       { blocked: 'Creating a folder here is blocked', git: 'Folders cannot be created under .git' },
       { folder: true, foldCase: true }
+    );
+    await refuseOccupiedFileTarget(
+      ctx,
+      req,
+      { paths: [target.resolvedPath, target.namedPath], workspaceRoots: await realWorkspaceRoots(scope) },
+      { verb: 'Creating a folder' }
     );
     try {
       await fs.mkdir(target.resolvedPath);

@@ -25,11 +25,13 @@ import {
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createRouteTestHarness, type RouteTestHarness } from './_route-test-utils.js';
 import { registerFileRoutes, _resetFileManagerRateBuckets } from '../../src/web/routes/file-routes.js';
 import { SETTINGS_PATH } from '../../src/web/route-helpers.js';
+import { caseSessionSettled, noteCaseSessionStarting, withCaseLock } from '../../src/case-rename.js';
+import { createMockSession } from '../mocks/index.js';
 
 describe('Files panel rename and new folder (real fs)', () => {
   let harness: RouteTestHarness;
@@ -379,6 +381,215 @@ describe('Files panel rename and new folder (real fs)', () => {
         expect((await rename('keys', name)).statusCode, `rename folder to ${name}`).toBe(403);
       }
       expect(readdirSync(workDir).sort()).toEqual(['keys', 'notes.txt']);
+    });
+  });
+
+  describe('folders in use and host state (409)', () => {
+    let prevDataDir: string | undefined;
+    let prevClaudeDir: string | undefined;
+
+    beforeEach(() => {
+      prevDataDir = process.env.CODEMAN_DATA_DIR;
+      prevClaudeDir = process.env.CLAUDE_CONFIG_DIR;
+    });
+
+    afterEach(() => {
+      if (prevDataDir === undefined) delete process.env.CODEMAN_DATA_DIR;
+      else process.env.CODEMAN_DATA_DIR = prevDataDir;
+      if (prevClaudeDir === undefined) delete process.env.CLAUDE_CONFIG_DIR;
+      else process.env.CLAUDE_CONFIG_DIR = prevClaudeDir;
+    });
+
+    const addSession = (id: string, fields: Record<string, unknown>) => {
+      const s = createMockSession(id);
+      Object.assign(s, fields);
+      harness.ctx.sessions.set(id, s);
+      return s;
+    };
+
+    it('refuses a folder another live session works in, naming it, and moves nothing', async () => {
+      mkdirSync(join(workDir, '.claude', 'worktrees', 'feat'), { recursive: true });
+      addSession('other-1', { name: 'feature-tab', workingDir: join(workDir, '.claude', 'worktrees', 'feat') });
+
+      for (const path of ['.claude', '.claude/worktrees', '.claude/worktrees/feat']) {
+        const res = await rename(path, 'moved');
+        expect(res.statusCode, path).toBe(409);
+        expect(res.json().errorCode).toBe('CONFLICT');
+        expect(res.json().error).toContain('feature-tab');
+      }
+      expect(existsSync(join(workDir, '.claude', 'worktrees', 'feat'))).toBe(true);
+    });
+
+    it("refuses a folder holding a session's recorded worktree, its own included", async () => {
+      mkdirSync(join(workDir, 'trees', 'wt'), { recursive: true });
+      Object.assign(harness.ctx._session, {
+        name: 'own-tab',
+        liveWorktree: { name: 'wt', path: join(workDir, 'trees', 'wt'), outside: false },
+      });
+
+      const res = await rename('trees', 'moved');
+
+      expect(res.statusCode).toBe(409);
+      expect(res.json().error).toContain('own-tab');
+      expect(existsSync(join(workDir, 'trees', 'wt'))).toBe(true);
+    });
+
+    it('refuses renaming a folder onto the missing folder of a live session', async () => {
+      mkdirSync(join(workDir, 'notes'));
+      addSession('gone-1', { name: 'gone-tab', workingDir: join(workDir, 'gone', 'sub') });
+
+      const res = await rename('notes', 'gone');
+
+      expect(res.statusCode).toBe(409);
+      expect(res.json().error).toContain('gone-tab');
+      expect(readdirSync(workDir)).toEqual(['notes']);
+    });
+
+    it('ignores a remote session whose remote path has the same spelling, and a sibling folder', async () => {
+      mkdirSync(join(workDir, 'proj', 'sub'), { recursive: true });
+      mkdirSync(join(workDir, 'project'));
+      addSession('remote-1', {
+        workingDir: join(workDir, 'proj', 'sub'),
+        remote: { hostId: 'h', label: 'h', host: '192.0.2.1', username: 'u', remotePath: '/x' },
+      });
+      addSession('sibling-1', { workingDir: join(workDir, 'project') });
+
+      expect((await rename('proj', 'renamed')).statusCode).toBe(200);
+      expect(existsSync(join(workDir, 'renamed', 'sub'))).toBe(true);
+    });
+
+    it('still renames a FILE in a folder a session works in', async () => {
+      mkdirSync(join(workDir, 'proj'));
+      writeFileSync(join(workDir, 'proj', 'a.txt'), 'a');
+      addSession('other-2', { workingDir: join(workDir, 'proj') });
+
+      expect((await rename('proj/a.txt', 'b.txt')).statusCode).toBe(200);
+    });
+
+    it("withholds the names of another user's sessions", async () => {
+      const prevMultiUser = process.env.CODEMAN_MULTIUSER;
+      process.env.CODEMAN_MULTIUSER = '1';
+      const alice = await createRouteTestHarness(registerFileRoutes, {
+        authUser: { username: 'alice', role: 'user' },
+      });
+      try {
+        alice.ctx._session.workingDir = workDir;
+        (alice.ctx._session as unknown as { owner?: string }).owner = 'alice';
+        mkdirSync(join(workDir, 'shared', 'bob-work'), { recursive: true });
+        const bob = createMockSession('bob-1');
+        Object.assign(bob, { name: 'bob-secret-tab', owner: 'bob', workingDir: join(workDir, 'shared', 'bob-work') });
+        alice.ctx.sessions.set('bob-1', bob);
+
+        const res = await rename('shared', 'moved', alice);
+
+        expect(res.statusCode).toBe(409);
+        expect(res.json().error).not.toContain('bob-secret-tab');
+        expect(existsSync(join(workDir, 'shared', 'bob-work'))).toBe(true);
+      } finally {
+        await alice.app.close();
+        if (prevMultiUser === undefined) delete process.env.CODEMAN_MULTIUSER;
+        else process.env.CODEMAN_MULTIUSER = prevMultiUser;
+      }
+    });
+
+    it('refuses a folder a case rename holds, around it or inside it', async () => {
+      mkdirSync(join(workDir, 'outer', 'inner'), { recursive: true });
+      writeFileSync(join(workDir, 'outer', 'inner', 'f.txt'), 'f');
+
+      await withCaseLock(join(workDir, 'outer'), join(workDir, 'outer-new'), async () => {
+        expect((await rename('outer/inner', 'x')).statusCode).toBe(409);
+        expect((await rename('outer/inner/f.txt', 'g.txt')).statusCode).toBe(409);
+        expect((await mkdir('outer', 'made')).statusCode).toBe(409);
+      });
+      await withCaseLock(join(workDir, 'outer', 'inner'), join(workDir, 'outer', 'inner2'), async () => {
+        expect((await rename('outer', 'x')).statusCode).toBe(409);
+      });
+      expect(readdirSync(join(workDir, 'outer'))).toEqual(['inner']);
+      expect(readdirSync(join(workDir, 'outer', 'inner'))).toEqual(['f.txt']);
+    });
+
+    it('refuses a folder a session is being created in', async () => {
+      mkdirSync(join(workDir, 'proj', 'sub'), { recursive: true });
+      const marker = {};
+      noteCaseSessionStarting(marker, join(workDir, 'proj', 'sub'));
+      try {
+        expect((await rename('proj', 'moved')).statusCode).toBe(409);
+      } finally {
+        caseSessionSettled(marker);
+      }
+      expect((await rename('proj', 'moved')).statusCode).toBe(200);
+    });
+
+    it("refuses Codeman's data dir: moving it, a folder around it, a file in it, a folder made in it", async () => {
+      mkdirSync(join(workDir, 'state', '.codeman'), { recursive: true });
+      writeFileSync(join(workDir, 'state', '.codeman', 'clis.json'), '{}');
+      process.env.CODEMAN_DATA_DIR = join(workDir, 'state', '.codeman');
+
+      expect((await rename('state/.codeman', 'old-codeman')).statusCode).toBe(409);
+      expect((await rename('state', 'elsewhere')).statusCode).toBe(409);
+      expect((await rename('state/.codeman/clis.json', 'x.json')).statusCode).toBe(409);
+      expect((await mkdir('state/.codeman', 'made')).statusCode).toBe(409);
+      expect(readdirSync(join(workDir, 'state', '.codeman'))).toEqual(['clis.json']);
+      expect(readdirSync(workDir)).toEqual(['state']);
+    });
+
+    it('compares the data dir on real paths, so a linked spelling of it is caught', async () => {
+      mkdirSync(join(workDir, '.codeman'));
+      symlinkSync(join(workDir, '.codeman'), join(base, 'data-link'));
+      process.env.CODEMAN_DATA_DIR = join(base, 'data-link');
+
+      expect((await rename('.codeman', 'gone')).statusCode).toBe(409);
+      expect(existsSync(join(workDir, '.codeman'))).toBe(true);
+    });
+
+    it('keeps working inside a workspace that lies inside the data dir (~/.codeman/app)', async () => {
+      process.env.CODEMAN_DATA_DIR = base;
+      writeFileSync(join(workDir, 'a.txt'), 'a');
+
+      expect((await rename('a.txt', 'b.txt')).statusCode).toBe(200);
+      expect((await mkdir(undefined, 'made')).statusCode).toBe(200);
+      expect(readdirSync(workDir).sort()).toEqual(['b.txt', 'made']);
+    });
+
+    it("refuses Claude's config dir: CLAUDE_CONFIG_DIR, and a session's relocated one", async () => {
+      mkdirSync(join(workDir, 'claude-home'));
+      mkdirSync(join(workDir, 'client-a'));
+      process.env.CLAUDE_CONFIG_DIR = join(workDir, 'claude-home');
+      (harness.ctx._session as unknown as { claudeConfigDirOverride?: string }).claudeConfigDirOverride = join(
+        workDir,
+        'client-a'
+      );
+
+      expect((await rename('claude-home', 'x')).statusCode).toBe(409);
+      expect((await mkdir('claude-home', 'made')).statusCode).toBe(409);
+      expect((await rename('client-a', 'x')).statusCode).toBe(409);
+      expect(readdirSync(workDir).sort()).toEqual(['claude-home', 'client-a']);
+    });
+
+    it('refuses making or renaming into the name of a config dir that does not exist yet', async () => {
+      mkdirSync(join(workDir, 'notes'));
+      (harness.ctx._session as unknown as { claudeConfigDirOverride?: string }).claudeConfigDirOverride = join(
+        workDir,
+        'client-b'
+      );
+
+      expect((await rename('notes', 'client-b')).statusCode).toBe(409);
+      expect((await mkdir(undefined, 'client-b')).statusCode).toBe(409);
+      expect(readdirSync(workDir)).toEqual(['notes']);
+    });
+
+    it('refuses ~/.claude and ~/.codeman by default for a session whose folder is the home directory', async () => {
+      delete process.env.CLAUDE_CONFIG_DIR;
+      delete process.env.CODEMAN_DATA_DIR;
+      const home = homedir();
+      mkdirSync(join(home, '.claude'), { recursive: true });
+      mkdirSync(join(home, '.codeman'), { recursive: true });
+      harness.ctx._session.workingDir = home;
+
+      expect((await rename('.claude', 'claude-old')).statusCode).toBe(409);
+      expect((await rename('.codeman', 'codeman-old')).statusCode).toBe(409);
+      expect(existsSync(join(home, '.claude'))).toBe(true);
+      expect(existsSync(join(home, '.codeman'))).toBe(true);
     });
   });
 
