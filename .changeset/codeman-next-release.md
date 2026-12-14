@@ -14,6 +14,7 @@
 **Fixes.**
 - **The chat view follows /rewind (#879).** After a rewind, or Esc and an edited resend, the chat view and the response viewer kept showing the branch Claude Code had left. They now show the branch Claude is on, from the next prompt on.
 - **Read My Mind fails at once without tmux (#877).** A prediction on a machine where tmux cannot be started left an unhandled error behind and waited out its 90-second timeout. It now ends with the spawn error.
+- **`CLAUDE_CODE_BUBBLEWRAP` is admin-only in multi-user mode.** The variable switches off Claude Code's own refusal to run in bypass mode as root, and per-session environment overrides let any session creator set it. In multi-user mode a user without the bypass grant can no longer set it, and a saved one is dropped when the session is restored after a reboot. Found in the security review of #897.
 
 **Fixes applied while landing.** The chat view refuses a send while the session's agent has exited, re-measures its box when it shows again, and says "may not have been sent" when a send timed out (#872). In the classic header at the narrowest densities the Antigravity label column shrinks back to fit its two-letter form (#870).
 

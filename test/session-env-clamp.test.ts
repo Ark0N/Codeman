@@ -33,3 +33,31 @@ describe('clampEnvOverridesForOwner: a disabled CLI', () => {
     expect(await clampEnvOverridesForOwner('nobody', { DSH_HOME: '/own' })).toEqual({});
   });
 });
+
+describe('clampEnvOverridesForOwner: Claude Code root guard', () => {
+  const ORIGINAL = process.env.CODEMAN_MULTIUSER;
+
+  afterEach(() => {
+    if (ORIGINAL === undefined) delete process.env.CODEMAN_MULTIUSER;
+    else process.env.CODEMAN_MULTIUSER = ORIGINAL;
+  });
+
+  // CLAUDE_CODE_BUBBLEWRAP lifts Claude Code's refusal of the bypass flag under root, and
+  // the CLAUDE_CODE_* prefix admits it, so a non-granted owner could switch the guard off
+  // for their own session.
+  it('strips CLAUDE_CODE_BUBBLEWRAP for a non-granted owner and keeps the rest', async () => {
+    process.env.CODEMAN_MULTIUSER = '1';
+    expect(
+      await clampEnvOverridesForOwner('nobody', {
+        CLAUDE_CODE_BUBBLEWRAP: '1',
+        CLAUDE_CODE_DISABLE_TERMINAL_TITLE: '1',
+      })
+    ).toEqual({ CLAUDE_CODE_DISABLE_TERMINAL_TITLE: '1' });
+  });
+
+  it('leaves it alone in single-user mode', async () => {
+    delete process.env.CODEMAN_MULTIUSER;
+    const input = { CLAUDE_CODE_BUBBLEWRAP: '1' };
+    expect(await clampEnvOverridesForOwner(undefined, input)).toBe(input);
+  });
+});

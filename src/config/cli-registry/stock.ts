@@ -360,6 +360,13 @@ const CLAUDE: CliEntry = {
       // session-env-clamp.ts's own fileoverview.
       'CLAUDE_CODE_MAX_CONTEXT_TOKENS',
       'CLAUDE_CONFIG_DIR',
+      // Not traffic: Claude Code's own ROOT guard. Like IS_SANDBOX=1, it makes claude accept
+      // --dangerously-skip-permissions (and a bypassPermissions default mode) under uid 0
+      // (measured on 2.1.346 in a fake root, 2026-12-14), and the CLAUDE_CODE_* prefix
+      // admits it. Codeman's own root launch still drops the flag, but a nested `claude`
+      // an agent starts, or a user-level bypass default, would run as root without asking.
+      // So it is admin-only in multi-user mode, like the bypass grant it amounts to.
+      'CLAUDE_CODE_BUBBLEWRAP',
     ],
     // idleCompactionSetting: the `idleCompaction` settings key first ships in 2.1.290 (2.1.289
     // already idle-compacts with no opt-out); see TmuxManager._resolveIdleCompactionOptOut.
