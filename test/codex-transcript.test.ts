@@ -30,7 +30,14 @@ let home: string;
 let prevCodexHome: string | undefined;
 
 /** A rollout's opening line, as codex writes it. */
-const sessionMeta = (opts: { id: string; cwd?: string; threadSource?: string; originator?: string }) =>
+const sessionMeta = (opts: {
+  id: string;
+  cwd?: string;
+  threadSource?: string;
+  originator?: string;
+  /** `session_meta.source`: a string (`'cli'`, `'vscode'`, `'exec'`) or a `{ subagent: ... }` object. */
+  source?: unknown;
+}) =>
   JSON.stringify({
     timestamp: '2026-09-02T07:05:37.421Z',
     type: 'session_meta',
@@ -39,6 +46,7 @@ const sessionMeta = (opts: { id: string; cwd?: string; threadSource?: string; or
       session_id: opts.id,
       ...(opts.cwd ? { cwd: opts.cwd } : {}),
       originator: opts.originator ?? 'codex-tui',
+      ...(opts.source !== undefined ? { source: opts.source } : {}),
       ...(opts.threadSource ? { thread_source: opts.threadSource } : {}),
       // The real thing embeds full base instructions here; padded so the file
       // clears the size floor and exercises the head window.
@@ -148,6 +156,149 @@ describe('scanCodexSessionsHistory', () => {
 
     const rows = await scanCodexSessionsHistory();
     expect(rows.map((r) => r.sessionId)).toEqual(['44444444-4444-7444-8444-444444444444']);
+  });
+
+  it('leaves out guardian review threads, which carry the pane originator', async () => {
+    // Real codex 0.15x guardian reviews stamp BOTH a `{ subagent: { other: 'guardian' } }`
+    // source and `thread_source: 'guardian_review'`, and inherit the originator of
+    // the Codeman pane that asked for the review. Reading `thread_source` alone let
+    // them through as resumable rows.
+    await writeRollout(
+      '12121212-1212-7121-8121-121212121212',
+      [
+        sessionMeta({
+          id: '12121212-1212-7121-8121-121212121212',
+          cwd: '/repo/g',
+          source: 'cli',
+          threadSource: 'user',
+          originator: 'codeman_sess-g',
+        }),
+        itemCompletedUser('the conversation the pane is on'),
+      ],
+      new Date('2026-09-04T00:00:00Z')
+    );
+    await writeRollout(
+      '13131313-1313-7131-8131-131313131313',
+      [
+        sessionMeta({
+          id: '13131313-1313-7131-8131-131313131313',
+          cwd: '/repo/g',
+          source: { subagent: { other: 'guardian' } },
+          threadSource: 'guardian_review',
+          originator: 'codeman_sess-g',
+        }),
+        itemCompletedUser('review this command before it runs'),
+      ],
+      new Date('2026-09-05T00:00:00Z')
+    );
+
+    const rows = await scanCodexSessionsHistory();
+    expect(rows.map((r) => r.sessionId)).toEqual(['12121212-1212-7121-8121-121212121212']);
+    // The newer guardian thread must not take over the pane's fold either.
+    expect(codexThreadBySessionId(rows).get('sess-g')).toBe('12121212-1212-7121-8121-121212121212');
+  });
+
+  it('leaves out a thread whose source is a sub-agent object even when thread_source is absent', async () => {
+    await writeRollout('14141414-1414-7141-8141-141414141414', [
+      sessionMeta({
+        id: '14141414-1414-7141-8141-141414141414',
+        cwd: '/repo/g',
+        source: { subagent: { thread_spawn: { parent_thread_id: '12121212-1212-7121-8121-121212121212', depth: 1 } } },
+      }),
+      itemCompletedUser('delegated work'),
+    ]);
+
+    expect(await scanCodexSessionsHistory()).toEqual([]);
+  });
+
+  it('leaves out non-interactive `codex exec` runs, by source or by originator', async () => {
+    // On a real store `codex exec` batch runs outnumber interactive threads by two
+    // orders of magnitude. They stamp `thread_source: 'user'` like a real
+    // conversation, so only `source: 'exec'` / `originator: 'codex_exec'` tell them apart.
+    await writeRollout('15151515-1515-7151-8151-151515151515', [
+      sessionMeta({
+        id: '15151515-1515-7151-8151-151515151515',
+        cwd: '/repo/x',
+        source: 'exec',
+        threadSource: 'user',
+        originator: 'codex_exec',
+      }),
+      itemCompletedUser('scripted prompt'),
+    ]);
+    await writeRollout('16161616-1616-7161-8161-161616161616', [
+      sessionMeta({ id: '16161616-1616-7161-8161-161616161616', cwd: '/repo/x', source: 'exec' }),
+      itemCompletedUser('exec, recognised by source alone'),
+    ]);
+    await writeRollout('17171717-1717-7171-8171-171717171717', [
+      sessionMeta({ id: '17171717-1717-7171-8171-171717171717', cwd: '/repo/x', originator: 'codex_exec' }),
+      itemCompletedUser('exec, recognised by originator alone'),
+    ]);
+
+    expect(await scanCodexSessionsHistory()).toEqual([]);
+  });
+
+  it('keeps every interactive host: cli, vscode and Codeman panes', async () => {
+    const shapes = [
+      { id: '18181818-1818-7181-8181-181818181818', source: 'cli', originator: 'codex-tui' },
+      { id: '19191919-1919-7191-8191-191919191919', source: 'vscode', originator: 'codex-tui' },
+      { id: '1a1a1a1a-1a1a-71a1-81a1-1a1a1a1a1a1a', source: 'cli', originator: 'codeman_sess-i' },
+      { id: '1b1b1b1b-1b1b-71b1-81b1-1b1b1b1b1b1b', source: 'vscode', originator: 'codeman_sess-j' },
+    ];
+    for (const [i, shape] of shapes.entries()) {
+      await writeRollout(
+        shape.id,
+        [
+          sessionMeta({ ...shape, cwd: '/repo/i', threadSource: 'user' }),
+          itemCompletedUser(`interactive ${shape.source}`),
+        ],
+        new Date(Date.UTC(2026, 8, 1 + i))
+      );
+    }
+
+    const rows = await scanCodexSessionsHistory();
+    expect(rows.map((r) => r.sessionId).sort()).toEqual(shapes.map((s) => s.id).sort());
+  });
+
+  it('does not let `codex exec` runs use up the row cap', async () => {
+    // 401 newer exec runs used to fill all 400 rows, hiding every conversation behind them.
+    for (let i = 0; i < 401; i++) {
+      const id = `20000000-0000-7000-8000-${String(i).padStart(12, '0')}`;
+      await writeRollout(
+        id,
+        [
+          sessionMeta({ id, cwd: '/repo/batch', source: 'exec', threadSource: 'user', originator: 'codex_exec' }),
+          itemCompletedUser('scripted prompt'),
+        ],
+        new Date('2026-09-05T00:00:00Z')
+      );
+    }
+    await writeRollout(
+      '2fffffff-ffff-7fff-8fff-ffffffffffff',
+      [
+        sessionMeta({ id: '2fffffff-ffff-7fff-8fff-ffffffffffff', cwd: '/repo/real', source: 'cli' }),
+        itemCompletedUser('the conversation worth resuming'),
+      ],
+      new Date('2026-09-01T00:00:00Z')
+    );
+
+    const rows = await scanCodexSessionsHistory();
+    expect(rows.map((r) => r.sessionId)).toEqual(['2fffffff-ffff-7fff-8fff-ffffffffffff']);
+  });
+
+  it('reads the head of a left-out rollout once, even before it has a prompt', async () => {
+    // A rollout that is never shown cannot be changed by a prompt written later,
+    // so it is cached on first sight rather than re-read on every scan. Pinned by
+    // rewriting the head under the same path: a re-read would now return a row.
+    const id = '1c1c1c1c-1c1c-71c1-81c1-1c1c1c1c1c1c';
+    const path = await writeRollout(id, [sessionMeta({ id, cwd: '/repo/x', source: 'exec' })]);
+    expect(await scanCodexSessionsHistory()).toEqual([]);
+
+    await writeFile(
+      path,
+      [sessionMeta({ id, cwd: '/repo/x', source: 'cli' }), itemCompletedUser('hello')].join('\n') + '\n',
+      'utf-8'
+    );
+    expect(await scanCodexSessionsHistory()).toEqual([]);
   });
 
   it('reports the most recent prompt as well as the first', async () => {
