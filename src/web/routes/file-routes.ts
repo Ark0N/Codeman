@@ -745,27 +745,40 @@ async function probedFileWriteScope(
  * and the path as the client named it (a linked `.git`). For a FOLDER the sensitive patterns are
  * also tested one level down (`isBlockedAttachmentDirectory()`): they describe file locations such
  * as `.ssh/<key>`, so that probe is what refuses moving or making `.ssh` itself.
+ *
+ * `foldCase` is for a name the write CREATES (a rename's new name, a new folder): its
+ * last component is also tested lowercased, because on a case-insensitive volume (macOS's
+ * default) `.GIT`, `.ENV` or `.SSH` IS the protected entry, and the patterns compare exactly. The
+ * folders above it already exist, so their spelling is the real one.
  */
 function refuseProtectedFilePath(
   workingDir: string,
   target: { resolvedPath: string; namedPath: string; relativePath: string },
   guard: { blockedTrees: readonly string[] },
   messages: { blocked: string; git: string },
-  options: { folder?: boolean } = {}
+  options: { folder?: boolean; foldCase?: boolean } = {}
 ): void {
   const blocked = (path: string) =>
     options.folder
       ? isBlockedAttachmentDirectory(path, guard.blockedTrees)
       : isSensitivePath(path) || isBlockedAttachmentPath(path, guard.blockedTrees);
-  if (blocked(target.resolvedPath) || blocked(target.namedPath)) {
+  const spellings = (path: string, separator: string) =>
+    options.foldCase ? [path, foldLastSegment(path, separator)] : [path];
+  if (spellings(target.resolvedPath, sep).some(blocked) || spellings(target.namedPath, sep).some(blocked)) {
     throwRouteError(403, ApiErrorCode.FORBIDDEN, messages.blocked);
   }
   if (
-    isDeniedEditRelativePath(target.relativePath) ||
-    isDeniedEditRelativePath(relative(workingDir, target.namedPath))
+    spellings(target.relativePath, '/').some(isDeniedEditRelativePath) ||
+    spellings(relative(workingDir, target.namedPath).split(sep).join('/'), '/').some(isDeniedEditRelativePath)
   ) {
     throwRouteError(403, ApiErrorCode.FORBIDDEN, messages.git);
   }
+}
+
+/** `path` with its last component lowercased (`foldCase` in `refuseProtectedFilePath()`). */
+function foldLastSegment(path: string, separator: string): string {
+  const cut = path.lastIndexOf(separator);
+  return path.slice(0, cut + 1) + path.slice(cut + 1).toLowerCase();
 }
 
 /**
@@ -2440,7 +2453,7 @@ export function registerFileRoutes(app: FastifyInstance, ctx: SessionPort & Even
       namedPath: join(dirname(namedPath), name),
       relativePath: pathPosix.join(pathPosix.dirname(relativePath.split(sep).join('/')), name),
     };
-    refuseProtectedFilePath(session.workingDir, target, guard, messages, { folder });
+    refuseProtectedFilePath(session.workingDir, target, guard, messages, { folder, foldCase: true });
     if (target.resolvedPath === resolvedPath) {
       throwRouteError(400, ApiErrorCode.INVALID_INPUT, 'The new name is the same as the old one');
     }
@@ -2499,7 +2512,7 @@ export function registerFileRoutes(app: FastifyInstance, ctx: SessionPort & Even
       target,
       await loadAttachmentGuardConfig(),
       { blocked: 'Creating a folder here is blocked', git: 'Folders cannot be created under .git' },
-      { folder: true }
+      { folder: true, foldCase: true }
     );
     try {
       await fs.mkdir(target.resolvedPath);

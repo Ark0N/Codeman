@@ -365,6 +365,23 @@ describe('Files panel rename and new folder (real fs)', () => {
     });
   });
 
+  describe('protected names in any case (case-insensitive volumes)', () => {
+    it('refuses .GIT, .ENV and .SSH as a new folder or a new name with 403', async () => {
+      writeFileSync(join(workDir, 'notes.txt'), 'n');
+      mkdirSync(join(workDir, 'keys'));
+      for (const name of ['.GIT', '.Git', '.SSH', '.ENV', '.Env.local']) {
+        expect((await mkdir(undefined, name)).statusCode, `mkdir ${name}`).toBe(403);
+      }
+      for (const name of ['.ENV', '.ENV.local']) {
+        expect((await rename('notes.txt', name)).statusCode, `rename file to ${name}`).toBe(403);
+      }
+      for (const name of ['.GIT', '.SSH', '.GnuPG']) {
+        expect((await rename('keys', name)).statusCode, `rename folder to ${name}`).toBe(403);
+      }
+      expect(readdirSync(workDir).sort()).toEqual(['keys', 'notes.txt']);
+    });
+  });
+
   describe('both verbs', () => {
     const attempts = (h?: RouteTestHarness) => [rename('a.txt', 'b.txt', h), mkdir(undefined, 'made', h)];
 
