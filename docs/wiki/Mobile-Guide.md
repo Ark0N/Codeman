@@ -201,7 +201,8 @@ on that phone.
 - Extra header buttons. New header controls are kept off phones by policy, with a test that
   enforces it. The one exception is File Viewer, which you can switch on (see above).
 - The Approvals bell. Phones get the NEEDS YOU strips on the home screen instead.
-- The desktop home tab rail, which needs a wide window.
+- The desktop home tab rail: the phone overview takes its place. With the overview switched
+  off, the open tabs are listed above the welcome screen instead.
 - Lineage lines, which are a desktop overlay.
 
 ## Gotchas

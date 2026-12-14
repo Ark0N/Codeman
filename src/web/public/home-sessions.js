@@ -1,6 +1,6 @@
 /**
- * @fileoverview Desktop home screen session list: the open tabs as a rail docked
- * down the left edge of the welcome overlay.
+ * @fileoverview Home screen session list: the open tabs on the welcome overlay,
+ * as a rail docked down its left edge in a wide window.
  *
  * The welcome screen centers ~560px of content in a window that is usually
  * 1400px+, so the two gutters are dead space. The left one now carries the same

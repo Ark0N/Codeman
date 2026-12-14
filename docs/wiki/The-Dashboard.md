@@ -284,10 +284,12 @@ which lists past sessions including Claude conversations started outside Codeman
 
 Two extras depending on the device:
 
-- **Desktop, wide windows**: your open tabs appear as a rail docked to the left edge, in
-  overview order (blocked on you first, then longest running, then most recently quiet),
-  with created and state-duration stamps. It needs at least 1180px of width; below that
-  it is hidden so it cannot overlap the search panel.
+- **Desktop, tablets and unfolded foldables**: your open tabs are listed on the welcome
+  screen in overview order (blocked on you first, then longest running, then most recently
+  quiet), with created and state-duration stamps. In a window 1180px or wider they form a
+  rail docked to the left edge; narrower, the list sits beside the welcome content, and
+  below 860px above it. It stays away while the session list is a vertical tab rail or a
+  docked sidebar, which already show the same tabs.
 - **Phones**: tapping the "C" logo gives a session overview instead: NEEDS YOU first, then
   current sessions, then past ones. On by default.
 

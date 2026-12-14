@@ -498,10 +498,10 @@
 
       <!-- Welcome Overlay (shown when no session active) -->
       <div class="welcome-overlay" id="welcomeOverlay">
-        <!-- Open tabs as a rail docked to the left edge (home-sessions.js).
-             Absolutely positioned so the centered content below never moves, and
-             therefore only rendered where the gutter is wider than the rail;
-             ships `hidden` and only that module reveals it. -->
+        <!-- Open tabs (home-sessions.js). At 1180px and up a rail docked to the
+             left edge, absolutely positioned so the centered content below never
+             moves; narrower, styles.css puts it in flow beside or above that
+             content. Ships `hidden` and only that module reveals it. -->
         <aside class="home-sessions" id="homeSessions" hidden></aside>
         <div class="welcome-content">
           <h1 class="welcome-title">Codeman</h1>

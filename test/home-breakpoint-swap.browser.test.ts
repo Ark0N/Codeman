@@ -3,14 +3,18 @@
  * surface in place, whichever width the page loaded at (#702).
  *
  * Both breakpoint listeners (the phone overview's `(max-width: 599px)` and the
- * desktop rail's `(min-width: 1180px)`) used to be wired from the first show of
- * their own surface. A page that loaded wide never showed the phone overview,
- * so folding it to phone width left the welcome screen up until something
- * called `showWelcome()` again. They are now installed once at startup.
+ * home list's, then `(min-width: 1180px)`, now the 1024px sidebar dock
+ * breakpoint since #888) used to be wired from the first show of their own
+ * surface. A page that loaded wide never showed the phone overview, so folding
+ * it to phone width left the welcome screen up until something called
+ * `showWelcome()` again. They are now installed once at startup.
  *
  * Real server, real Chromium, one page per direction, resized across 599/600
  * and 767/768 in both directions with no navigation, plus a height-only resize
- * (the on-screen keyboard) that must not re-decide the surface.
+ * (the on-screen keyboard) that must not re-decide the surface. Since #888 the
+ * home list stays on screen from 600px up, so the walk also passes through its
+ * three layouts (absolute rail, two columns, stacked) and checks at each stop
+ * that the list does not overlap the welcome content.
  */
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';

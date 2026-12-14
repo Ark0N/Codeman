@@ -2976,9 +2976,9 @@ html[data-header-stats] .header-system-stats .stat-item[hidden] {
 /* Split-pane hard desktop gate, independent of the showSplitButton setting:
    two 240px min-width panes plus the divider need ~486px, the divider has no
    touch handlers, and mobile.css only loads up to 1023px so it cannot cover
-   the 1024-1179px tablet range on its own. Same threshold and reasoning as
-   HOME_SESSIONS_MIN_WIDTH (home-sessions.js) / SPLIT_PANE_MIN_WIDTH
-   (constants.js) — keep the three in sync. */
+   the 1024-1179px tablet range on its own. Same threshold as
+   SPLIT_PANE_MIN_WIDTH (constants.js), the JS check behind both buttons;
+   keep the two in sync. */
 @media (max-width: 1179px) {
   .btn-icon-header.btn-split,
   .btn-icon-header.btn-tile-grid {
@@ -16740,12 +16740,13 @@ html:not([data-skin="og"]) {
 /* ══════════════════════════════════════════════════════════════════════════
    Home screen: open tabs docked down the left edge (home-sessions.js)
 
-   The welcome content is 560px wide and centered, so this rail lives in dead
-   space. It is `position: absolute` precisely so that stays true: the centered
-   content does not move by a pixel whether the rail renders or not. That in
-   turn is why the width gate below has to exist — in a narrow window there is
-   no gutter to sit in, and an absolute box would simply overlap the search
-   panel. JS gates on the same 1180px so the two can never disagree.
+   The welcome content is 560px wide and centered, so at 1180px and up this
+   rail lives in dead space. It is `position: absolute` there precisely so that
+   stays true: the centered content does not move by a pixel whether the rail
+   renders or not. A narrower window has no gutter to sit in, where an absolute
+   box would overlap the search panel, so the media queries below put the list
+   in normal flow instead (two columns at 860-1179px, stacked at 859px and
+   below). There is no JS width gate (#888).
 
    It is FLUSH to the left edge and FULL HEIGHT on purpose: a floating, vertically
    centered card in the middle of the gutter reads as debris, a docked rail with
@@ -16755,6 +16756,8 @@ html:not([data-skin="og"]) {
    child sizes in `em`. Widen the window and the whole rail grows with it instead
    of leaving 12px type stranded on a 2560px display. Do not reintroduce `rem`
    or fixed px sizes for type/spacing here; that is what breaks the scaling.
+   The one px value is the stacked rows' `min-height: 44px`, a touch-target
+   floor rather than type or spacing.
 
    The working dot is the phone's, exactly: pulsing green ringed by the very
    same `tab-load-spin` a tab shows while it loads (reused from above, never
@@ -16770,17 +16773,18 @@ html:not([data-skin="og"]) {
   flex-direction: column;
   gap: 0.9em;
   /* Ramps with the viewport, floored so it still clears the centered content at
-     the 1180px gate and capped so it never becomes the main event. The gutter is
-     (100vw - 560px) / 2, so 25vw is the widest ramp that still fits INSIDE it at
-     the gate (295px of 310px) — and it has to be this wide, because a row now
-     carries the full session name and the created/active stamps beside the
-     status pill, none of which may ellipsize. */
+     1180px (the narrowest absolute layout) and capped so it never becomes the
+     main event. The gutter is (100vw - 560px) / 2, so 25vw is the widest ramp
+     that still fits INSIDE it at 1180px (295px of 310px), and it has to be this
+     wide, because a row now carries the full session name and the
+     created/active stamps beside the status pill, none of which may
+     ellipsize. */
   width: clamp(250px, 25vw, 430px);
   padding: 1.5em 1.1em;
   /* Fades out to the right instead of ending on a rule: a hard separator drew a
      line down the middle of an otherwise open home screen. */
   background: linear-gradient(90deg, color-mix(in srgb, var(--bg-card) 65%, transparent) 0%, transparent 100%);
-  /* The single scale knob: ~12px at the gate, ~17px on a 2560px display. */
+  /* The single scale knob: ~12px at 1180px, ~17px on a 2560px display. */
   font-size: clamp(12.2px, calc(8px + 0.35vw), 17px);
   text-align: left;
   z-index: 1;

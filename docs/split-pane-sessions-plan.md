@@ -39,7 +39,7 @@ Explicitly out of scope for v1 (v2 candidates, not designed here):
 - Drag-a-tab-to-split as a trigger (v1 trigger is an explicit button + picker)
 - Persisting the split layout across reload or across devices
 - Mobile/tablet layouts (viewport is too narrow for this to make sense; gated
-  to desktop widths the same way `home-sessions.js`'s rail is)
+  to desktop widths by `SPLIT_PANE_MIN_WIDTH`, 1180px)
 - Feature parity between the two panes (see "Pane B is deliberately plainer"
   below)
 

@@ -13,8 +13,7 @@
 
 Object.assign(CodemanApp.prototype, {
   /**
-   * Desktop-only gate, same shape as home-sessions.js's shouldShowHomeSessions
-   * + matchMedia backstop: a JS width check (so openSplitPane() below can
+   * Desktop-only gate: a JS width check (so openSplitPane() below can
    * refuse even if a click somehow reaches the button) plus a live listener,
    * because a window narrowed WHILE the button is showing must hide it
    * without waiting for a settings save or reload. The CSS `@media

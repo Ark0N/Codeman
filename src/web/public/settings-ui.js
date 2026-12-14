@@ -4793,10 +4793,9 @@ Object.assign(CodemanApp.prototype, {
       multiMonitorBtn.classList.toggle('btn-multimonitor--hidden', !showMultiMonitorButton);
     }
 
-    // Split button — hidden by default, and hard-gated to desktop widths
-    // regardless of the setting (window.CodemanSplitPane.SPLIT_PANE_MIN_WIDTH,
-    // matching HOME_SESSIONS_MIN_WIDTH's JS-check + media-query-backstop
-    // pattern — the CSS in styles.css is the backstop, this is the check).
+    // Split button: hidden by default, and hard-gated to desktop widths
+    // regardless of the setting (window.CodemanSplitPane.SPLIT_PANE_MIN_WIDTH
+    // is the check, the `max-width: 1179px` rule in styles.css the backstop).
     const showSplitButton = settings.showSplitButton ?? defaults.showSplitButton ?? false;
     this._applySplitButtonVisibility?.(showSplitButton);
 

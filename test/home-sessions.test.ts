@@ -1,12 +1,14 @@
 // Port: none (pure model + static markup assertions — no browser, no server).
 //
-// The desktop home screen's tab column (src/web/public/home-sessions.js) fills
-// the welcome overlay's left gutter. Two things about it can silently go wrong
-// and are pinned here: the row ORDER (shared with the phone overview via
+// The home screen's tab column (src/web/public/home-sessions.js) lists the open
+// tabs on the welcome overlay. Two things about it can silently go wrong and are
+// pinned here: the row ORDER (shared with the phone overview via
 // CodemanSessionOrder, with the number badge still carrying the TAB index so
-// Alt+N keeps working), and the WIDTH GATE, which lives in two places at once —
-// the JS constant and a CSS media query — because the column is absolutely
-// positioned and would overlap the search panel in a narrow window.
+// Alt+N keeps working), and the LAYOUT. Since #888 there is no JS width gate:
+// CSS moves the column from the absolute gutter rail (1180px and up) into
+// normal flow below that, scoped so an empty Home stays centered, and the
+// column yields only to a docked sidebar (the 1024px breakpoint of
+// `_isSessionSidebarOverlay()`).
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import vm from 'node:vm';
@@ -66,6 +68,22 @@ function loadHomeSessionsApp(overrides: Record<string, any> = {}, innerWidth = 1
   app.loadAppSettingsFromStorage = () => ({});
   Object.assign(app, overrides);
   return app;
+}
+
+/** Every selector of the rules inside the `@media` block that opens with `query`. */
+function mediaBlockSelectors(css: string, query: string): string[] {
+  const text = css.replace(/\/\*[\s\S]*?\*\//g, '');
+  const open = text.indexOf(`${query} {`);
+  if (open === -1) return [];
+  const bodyStart = text.indexOf('{', open) + 1;
+  let depth = 1;
+  let i = bodyStart;
+  for (; i < text.length && depth > 0; i++) {
+    if (text[i] === '{') depth++;
+    else if (text[i] === '}') depth--;
+  }
+  const body = text.slice(bodyStart, i - 1);
+  return [...body.matchAll(/([^{}]+)\{/g)].flatMap((m) => m[1].split(',').map((s) => s.trim()));
 }
 
 const CASES = [{ name: 'claudeman', path: '/home/arkon/default/claudeman', location: 'local' }];
@@ -269,8 +287,29 @@ describe('home sessions column: wiring', () => {
     expect(css).toMatch(/@media \(max-width: 1179px\) and \(min-width: 860px\)/);
     expect(css).toMatch(/@media \(max-width: 859px\)/);
     expect(css).not.toMatch(/@media \(max-width: 1179px\) \{\s*\.home-sessions \{\s*display:\s*none/);
+  });
+
+  it('scopes every rule of the two narrow layouts to an overlay that shows the column', () => {
+    // A Home without the column (no tabs, or one of the yields) must keep
+    // `.welcome-content` dead center, so no rule in these blocks may apply
+    // while the column is hidden.
+    const scope = '.welcome-overlay:has(> .home-sessions:not([hidden]))';
+    for (const query of ['@media (max-width: 1179px) and (min-width: 860px)', '@media (max-width: 859px)']) {
+      const selectors = mediaBlockSelectors(css, query);
+      expect(selectors.length, query).toBeGreaterThan(0);
+      for (const selector of selectors) expect(selector.startsWith(scope), `${query}: ${selector}`).toBe(true);
+    }
+  });
+
+  it('listens on the breakpoint where the sidebar turns from drawer to docked column', () => {
+    // shouldShowHomeSessions() yields only to a DOCKED sidebar, so the listener
+    // must fire exactly where _isSessionSidebarOverlay() flips, or a window
+    // crossing it keeps a stale decision.
+    const appJs = readFileSync(resolve(PUBLIC, 'app.js'), 'utf8');
+    const overlay = /_isSessionSidebarOverlay\(\) \{\s*return window\.innerWidth < (\d+);\s*\}/.exec(appJs);
+    expect(overlay, '_isSessionSidebarOverlay() definition').not.toBeNull();
     const dockWidth = Number(/HOME_SESSIONS_SIDEBAR_DOCK_WIDTH = (\d+)/.exec(js)?.[1]);
-    expect(dockWidth).toBe(1024);
+    expect(dockWidth).toBe(Number(overlay![1]));
   });
 
   it('re-asserts [hidden] over the flex display', () => {

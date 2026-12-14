@@ -6370,8 +6370,8 @@ class CodemanApp {
     // here too — not only at the render tails.
     this.applySidebarFilter(this._sidebarFilter);
     this.updateConnectionLines();
-    // The desktop home rail defers to the sidebar (both dock the session list
-    // flush left), so a layout flip while the welcome screen is up has to
+    // The desktop home rail defers to a docked sidebar (both dock the session
+    // list flush left), so a layout flip while the welcome screen is up has to
     // re-evaluate it — showHomeSessions() self-gates on shouldShowHomeSessions().
     if (document.getElementById('welcomeOverlay')?.classList.contains('visible')) {
       this.showHomeSessions?.();
