@@ -25,11 +25,13 @@ export const OFFICE_PROBE_TIMEOUT_MS = 15_000;
 /**
  * Why a LibreOffice that is on the PATH cannot be used. LibreOffice exits 0
  * even when a conversion fails, so this verdict comes from "no PDF was
- * produced", never from an exit code.
+ * produced", never from an exit code. The test file is plain text, so the
+ * check exercises Writer only: an install with Impress but no Writer reads as
+ * not usable, which is right for `.docx` previews (they need Writer).
  */
 export function officeConverterUnusableReason(bin: string, detail?: string): string {
   const because = detail?.trim() ? ` (${detail.trim()})` : '';
-  return `LibreOffice at ${bin} could not convert a test document${because}`;
+  return `LibreOffice at ${bin} could not convert a test text document${because}`;
 }
 
 /** Why no converter binary could be resolved at all. */

@@ -12,7 +12,7 @@
 
 import { columnWidths, padStyled } from '../cli-style.js';
 import type { ProbeEnvironment, ToolCategory } from '../config/dependency-registry.js';
-import type { ToolResult, ToolStatus } from './dependency-checker.js';
+import { VERSION_UNPARSED_REASON, type ToolResult, type ToolStatus } from './dependency-checker.js';
 import type { OfficeConverterVerdict } from '../office-converter-runtime.js';
 
 const CATEGORY_ORDER: ToolCategory[] = ['core', 'office', 'other'];
@@ -56,8 +56,12 @@ function statusText(r: ToolResult): string {
   if (r.status === 'ok') return r.version ?? 'installed';
   if (r.status === 'outdated') return `${r.version ?? '?'} (below minimum)`;
   if (r.status === 'skipped') return 'n/a';
-  // A tool that printed a version can still fail its capability check (LibreOffice's test conversion).
-  if (r.status === 'error') return r.version ? `${r.version} (not usable)` : 'version error';
+  // A tool that printed a version can still fail its capability check (LibreOffice's test conversion), and
+  // so can one whose version did not parse: only the checker's own unparsed-version row is a version error.
+  if (r.status === 'error') {
+    if (r.version) return `${r.version} (not usable)`;
+    return r.reason && r.reason !== VERSION_UNPARSED_REASON ? 'not usable' : 'version error';
+  }
   return 'not found';
 }
 

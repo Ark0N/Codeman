@@ -6,7 +6,10 @@
  * timeout), so it must never run on the server's event loop: a handful of slow probes would
  * freeze every request and every SSE client, with the process still alive. The default runner
  * therefore runs `codeman doctor --json` in a CHILD PROCESS of this same entry script and
- * parses its output; the runner is injected so tests never spawn anything.
+ * parses its output; the runner is injected so tests never spawn anything. That child also
+ * confirms a green LibreOffice row with a test conversion (`probeOfficeConverter()`: a small text
+ * document converted to PDF with the binary previews use, bounded by `OFFICE_PROBE_TIMEOUT_MS`),
+ * because LibreOffice prints a version and exits 0 on installs that cannot convert anything.
  *
  * Read-only, but the report names install paths and versions on the host, so in multi-user
  * mode it is admin only (the same bar as the other host-introspection routes).

@@ -9,7 +9,7 @@ import { tmpdir } from 'node:os';
 import { basename, dirname, extname, join } from 'node:path';
 import { promisify } from 'node:util';
 import { runWithConversionLimit } from './document-conversion-limiter.js';
-import { officeConvertArgs, resolveOfficeConverterBin } from './office-converter-runtime.js';
+import { officeConvertArgs, resolveOfficeConverterBin, stderrDetail } from './office-converter-runtime.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -256,11 +256,7 @@ async function convertLibreOfficeDocumentToCachedPdf(filePath: string, cachePath
     // LibreOffice exits 0 when a conversion fails, so only a PDF in outDir counts.
     const converted = (await fs.readdir(outDir)).find((name) => name.toLowerCase().endsWith('.pdf'));
     if (!converted) {
-      const said = String(stderr ?? '')
-        .split(/\r?\n/)
-        .map((line) => line.trim())
-        .filter(Boolean)
-        .pop();
+      const said = stderrDetail(String(stderr ?? ''));
       console.warn(
         `[DocumentPreviewCache] LibreOffice (${bin}) produced no PDF for ${filePath}${said ? `: ${said}` : ''}`
       );

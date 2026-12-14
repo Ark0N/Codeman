@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { renderTable, renderJson, computeExitCode, applyOfficeConverterProbe } from '../src/utils/dependency-report.js';
-import type { ToolResult } from '../src/utils/dependency-checker.js';
+import { VERSION_UNPARSED_REASON, type ToolResult } from '../src/utils/dependency-checker.js';
 
 const results: ToolResult[] = [
   {
@@ -131,7 +131,7 @@ describe('applyOfficeConverterProbe', () => {
     usable: false as const,
     bin: '/usr/bin/libreoffice',
     reason:
-      'LibreOffice at /usr/bin/libreoffice could not convert a test document (Error: source file could not be loaded)',
+      'LibreOffice at /usr/bin/libreoffice could not convert a test text document (Error: source file could not be loaded)',
   };
 
   it('turns a green LibreOffice row into an error when the test conversion produced no PDF', () => {
@@ -144,6 +144,33 @@ describe('applyOfficeConverterProbe', () => {
     const table = renderTable(out, 'linux');
     expect(table).toContain('24.2.7 (not usable)');
     expect(table).toContain(`problem: ${broken.reason}`);
+  });
+
+  it('reads `not usable`, not `version error`, when the conversion failed on a row with no parsed version', () => {
+    const noVersion = withGreen.map((r) => (r.id === 'libreoffice' ? { ...greenOffice, version: undefined } : r));
+    const table = renderTable(applyOfficeConverterProbe(noVersion, broken), 'linux');
+    const row = table.split('\n').find((line) => line.includes('LibreOffice'));
+    expect(row).toContain('not usable');
+    expect(row).not.toContain('version error');
+    expect(table).toContain(`problem: ${broken.reason}`);
+  });
+
+  it("still reads `version error` for the checker's own unparsed-version row", () => {
+    const unparsed: ToolResult = {
+      id: 'tmux',
+      label: 'tmux',
+      category: 'core',
+      required: true,
+      usedBy: [],
+      status: 'error',
+      path: '/usr/bin/tmux',
+      reason: VERSION_UNPARSED_REASON,
+    };
+    const row = renderTable([unparsed], 'linux')
+      .split('\n')
+      .find((line) => line.includes('tmux'));
+    expect(row).toContain('version error');
+    expect(row).not.toContain('not usable');
   });
 
   it('leaves the row alone when the converter works or was not probed', () => {

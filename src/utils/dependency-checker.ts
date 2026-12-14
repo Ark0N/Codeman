@@ -71,6 +71,9 @@ export interface ProbeHost {
   windowsFileVersion(winPath: string): string | null;
 }
 
+/** The reason on the one error row the checker itself makes: a minimum version, and no version to compare. */
+export const VERSION_UNPARSED_REASON = 'version required but could not be parsed';
+
 function finalize(
   base: Pick<ToolResult, 'id' | 'label' | 'category' | 'required' | 'usedBy'>,
   tool: ToolDependency,
@@ -78,7 +81,7 @@ function finalize(
   version: string | undefined
 ): ToolResult {
   if (tool.minVersion) {
-    if (!version) return { ...base, status: 'error', path, reason: 'version required but could not be parsed' };
+    if (!version) return { ...base, status: 'error', path, reason: VERSION_UNPARSED_REASON };
     if (compareVersions(version, tool.minVersion) < 0) return { ...base, status: 'outdated', path, version };
   }
   return { ...base, status: 'ok', path, version };
