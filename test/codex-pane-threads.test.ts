@@ -8,12 +8,29 @@
  * originator a few hundred bytes in, base instructions of about 19 KB after it),
  * never real conversation text.
  */
-import { describe, expect, it, beforeEach, afterEach } from 'vitest';
+import { describe, expect, it, beforeEach, afterEach, vi } from 'vitest';
 import { mkdtemp, mkdir, writeFile, rm, utimes, symlink } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 
+/**
+ * The bounded probe the cwd comparison runs first, observable: a test can make it answer
+ * what a mount that stopped answering answers, without needing one.
+ */
+const probe = vi.hoisted(() => ({ override: undefined as undefined | ((path: string) => string | undefined) }));
+vi.mock('../src/utils/bounded-path-probe.js', async (importOriginal) => {
+  const real = await importOriginal<typeof import('../src/utils/bounded-path-probe.js')>();
+  return {
+    ...real,
+    probePathKind: vi.fn(async (path: string, options?: Parameters<typeof real.probePathKind>[1]) => {
+      const forced = probe.override?.(path);
+      return forced ?? real.probePathKind(path, options);
+    }),
+  };
+});
+
 import { resolveCodexPaneThreads, __clearCodexIdentityCache } from '../src/codex-transcript.js';
+import { probePathKind } from '../src/utils/bounded-path-probe.js';
 
 let home: string;
 let workspace: string;
@@ -85,6 +102,8 @@ beforeEach(async () => {
   prevCodexHome = process.env.CODEX_HOME;
   process.env.CODEX_HOME = home;
   __clearCodexIdentityCache();
+  probe.override = undefined;
+  vi.mocked(probePathKind).mockClear();
 });
 
 afterEach(async () => {
@@ -249,5 +268,41 @@ describe('resolveCodexPaneThreads: bounded reads', () => {
     });
     await writeRollout({ id, firstLine: line, mtime: T0 + 5 * MIN });
     expect((await resolveCodexPaneThreads([request()])).get(PANE)).toBe(id);
+  });
+});
+
+describe('resolveCodexPaneThreads: the workspace is probed bounded (#516)', () => {
+  it('answers null when the workspace probe times out, even for the exact spelling', async () => {
+    const id = threadId();
+    await writeRollout({ id, originator: owned(), mtime: T0 + 5 * MIN });
+    // What a mount that stopped answering reads as: the probe gave up, not "absent".
+    probe.override = (path) => (path === workspace ? 'unknown' : undefined);
+    expect((await resolveCodexPaneThreads([request()])).get(PANE)).toBeNull();
+    expect(vi.mocked(probePathKind)).toHaveBeenCalledWith(workspace);
+  });
+
+  it('answers null when the rollout cwd probe times out', async () => {
+    const id = threadId();
+    const alias = join(home, 'alias');
+    await symlink(workspace, alias);
+    await writeRollout({ id, originator: owned(), cwd: alias, mtime: T0 + 5 * MIN });
+    probe.override = (path) => (path === alias ? 'unknown' : undefined);
+    expect((await resolveCodexPaneThreads([request()])).get(PANE)).toBeNull();
+    expect(vi.mocked(probePathKind)).toHaveBeenCalledWith(alias);
+  });
+
+  it('answers null for a workspace that is gone, even when the rollout names it exactly', async () => {
+    const id = threadId();
+    await writeRollout({ id, originator: owned(), mtime: T0 + 5 * MIN });
+    await rm(workspace, { recursive: true, force: true });
+    expect((await resolveCodexPaneThreads([request()])).get(PANE)).toBeNull();
+  });
+
+  it('answers null when the workspace is a file rather than a directory', async () => {
+    const id = threadId();
+    const file = join(home, 'not-a-dir');
+    await writeFile(file, 'x');
+    await writeRollout({ id, originator: owned(), cwd: file, mtime: T0 + 5 * MIN });
+    expect((await resolveCodexPaneThreads([request({ workingDir: file })])).get(PANE)).toBeNull();
   });
 });
