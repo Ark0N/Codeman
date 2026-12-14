@@ -1027,22 +1027,26 @@ made on the way), and answers `{ path }`. `name` follows the rename rules above.
 
 ## Uploading a file in the Files panel (`POST /api/v1/sessions/:id/files/upload?path=`)
 
+Opt-in: answers `403 FORBIDDEN` naming `filesPanelUploadEnabled` until that setting (synced,
+default off) is on, before it looks up the session or reads the body.
 `multipart/form-data` with ONE part named `file`; `path` (query, optional: absent or empty is
 the workspace) is the folder, spelled as the listing gives it. The file keeps its own name
 (the last segment of the part's filename), which follows the rename rules above, and only
 images (png, jpg, jpeg, gif, webp, bmp, heic, heif) and the documents prompt uploads take
 (pdf, docx, pptx, xlsx, zip, txt, md, csv, tsv, json, log, yaml, yml, xml, html, htm) are
-accepted, each checked against its bytes. Answers `{ path }`. Like `paste-image`, a request
+accepted, each checked against its bytes. The list limits the kind of file, not where it lands:
+the folder and the name are the caller's choice (a dot-named `.gitlab-ci.yml` is accepted).
+Answers `{ path }`. Like `paste-image`, a request
 must carry an `Origin` or `Referer` naming the server's host, or, from a client that sends
 neither, an `X-Codeman-CSRF` header.
 
 | Status | When |
 | ------ | ---- |
 | `200`  | Saved. |
-| `400`  | A remote (SSH) or adopted session, a bad `path`, a `path` that is not a folder, a body that is not multipart, a part not named `file`, a bad file name, a type not on the list, or bytes that do not match the extension. |
-| `403`  | The CSRF check failed; a sensitive or blocked location or anything under `.git` (`FORBIDDEN`); or a folder that is not writable. |
+| `400`  | A remote (SSH) or adopted session, a bad `path`, a `path` that is not a folder, a body that is not multipart, a part not named `file`, a bad file name, a type not on the list, an empty file (`Empty file`), or bytes that do not match the extension. |
+| `403`  | `filesPanelUploadEnabled` is off (`FORBIDDEN`, checked first); the CSRF check failed; a sensitive or blocked location or anything under `.git`, in any letter case (`FORBIDDEN`); or a folder that is not writable. |
 | `404`  | `path` does not exist or is outside the workspace, or a session the caller does not own. |
-| `409`  | Something already has that name, a dangling link included (`ALREADY_EXISTS`). Nothing is replaced. |
+| `409`  | Something already has that name, a dangling link included (`ALREADY_EXISTS`). Nothing is replaced. Or the folder is at or inside Codeman's data dir or a Claude config dir (`CONFLICT`, before the body is read). |
 | `413`  | The file is over the upload cap (50MB, `MAX_PASTE_IMAGE_BYTES`). |
 | `422`  | The workspace's mount did not answer. |
 | `429`  | Shares the rename and new-folder limit (`RATE_LIMITED`). |

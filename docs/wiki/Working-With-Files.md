@@ -63,10 +63,14 @@ nothing in Codeman's own data folder (`~/.codeman`) or Claude's configuration fo
 whose `.git` is a file), or a folder holding one, is not renamed either: use
 `git worktree move`, which keeps git's record of it up to date.
 
-The arrow on a folder row, or in the panel header for the top of the listing, uploads files
-there under their own names. It takes images and documents (PDF, Office files, zip, and text
-such as Markdown, CSV, JSON or YAML) up to 50 MB each, never scripts, and never replaces a file
-that is already there. To hand a file to the agent with your prompt instead, use the Attach
+Upload is off by default: turn on **Upload in the Files panel** in App Settings (under
+**Files panel**) to get an arrow on each folder row and in the panel header. It uploads files
+into that folder under their own names. It takes images and documents (PDF, Office files, zip,
+and text such as Markdown, CSV, JSON or YAML) up to 50 MB each, each checked against its
+contents, and never scripts or videos; it never replaces a file that is already there. The
+folder and the name are yours to choose, so a YAML file can land as a CI config, and an HTML
+file in an ordinary folder opens as a rendered (sandboxed) page. Codeman's own `~/.codeman`
+and Claude's `~/.claude` are refused. To hand a file to the agent with your prompt instead, use the Attach
 button, which puts it in `.codeman-uploads/`.
 
 It renders what it can:
