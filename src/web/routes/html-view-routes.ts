@@ -42,6 +42,7 @@ import {
   validateSessionFilePath,
 } from '../route-helpers.js';
 import { HtmlViewOpenSchema } from '../schemas.js';
+import { normalizeWslLocalPath } from '../../utils/wsl-path.js';
 import { DOCKER_HOME_PATH_ERROR, localFileSource, sendFileBody } from './file-routes.js';
 import { getUserSpacesDir } from '../../config/multiuser.js';
 import { exceedsDownloadLimit } from '../../config/buffer-limits.js';
@@ -163,14 +164,14 @@ export function registerHtmlViewRoutes(app: FastifyInstance, ctx: SessionPort): 
         .send(createErrorResponse(ApiErrorCode.INVALID_INPUT, 'HTML pages in a remote (SSH) case cannot be rendered'));
       return;
     }
-    if (!HTML_VIEW_EXTENSIONS.has(extensionOf(body.path))) {
+    let requestedPath = normalizeWslLocalPath(body.path, { remote: session.remote, docker: session.docker });
+    if (!HTML_VIEW_EXTENSIONS.has(extensionOf(requestedPath))) {
       reply.code(400).send(createErrorResponse(ApiErrorCode.INVALID_INPUT, 'Not an HTML file'));
       return;
     }
     // A `~/` link (the terminal passes a home-relative path through, since only
     // the server knows the home) is this host's home, as the attachment route
     // expands it. A Docker case's `~` is the container's, so it is refused there.
-    let requestedPath = body.path;
     if (requestedPath.startsWith('~/')) {
       if (session.docker) {
         reply.code(400).send(createErrorResponse(ApiErrorCode.INVALID_INPUT, DOCKER_HOME_PATH_ERROR));

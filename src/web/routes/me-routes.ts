@@ -12,6 +12,7 @@
  */
 
 import type { FastifyInstance } from 'fastify';
+import { release } from 'node:os';
 import { z } from 'zod';
 import { ApiErrorCode, createErrorResponse } from '../../types.js';
 import { isMultiUserMode } from '../../config/multiuser.js';
@@ -31,7 +32,7 @@ export function registerMeRoutes(app: FastifyInstance, ctx: AuthPort): void {
   // UI) from a real multi-user admin.
   app.get('/api/me', async (req) => {
     if (!isMultiUserMode()) {
-      return { success: true, data: { username: 'admin', role: 'admin', mustChangePassword: false, multiUser: false } };
+      return { success: true, data: { username: 'admin', role: 'admin', mustChangePassword: false, multiUser: false, hostWsl: /microsoft/i.test(release()) } };
     }
     const user = getAuthUser(req);
     const record = await findUser(user.username);
@@ -46,6 +47,7 @@ export function registerMeRoutes(app: FastifyInstance, ctx: AuthPort): void {
         mustChangePassword: viaTrustedProxy ? false : !!record?.mustChangePassword,
         multiUser: true,
         viaTrustedProxy,
+        hostWsl: /microsoft/i.test(release()),
       },
     };
   });

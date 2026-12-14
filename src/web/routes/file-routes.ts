@@ -27,6 +27,7 @@ import type {
 } from '../../types.js';
 import { ApiErrorCode, createErrorResponse, getErrorMessage } from '../../types.js';
 import { compileFileQuery } from '../../utils/file-query.js';
+import { normalizeWslLocalPath } from '../../utils/wsl-path.js';
 import { describeUnknownPath, probePathKind } from '../../utils/bounded-path-probe.js';
 import { fileStreamManager } from '../../file-stream-manager.js';
 import {
@@ -694,7 +695,8 @@ async function withGuardedOutsideWorktree<T extends { liveWorktree?: LiveWorktre
  */
 async function resolveFileTarget(scope: SessionFileScope, filePath: string): Promise<FileTargetResolution> {
   if (!scope.remote) {
-    const validated = validateLocalSessionFilePath(await withGuardedOutsideWorktree(scope), filePath);
+    const normalizedFilePath = normalizeWslLocalPath(filePath, { remote: scope.remote });
+    const validated = validateLocalSessionFilePath(await withGuardedOutsideWorktree(scope), normalizedFilePath);
     if (!validated) {
       return {
         ok: false,
@@ -2731,7 +2733,8 @@ export function registerFileRoutes(app: FastifyInstance, ctx: SessionPort & Even
       // A remote case registers a path that lives on the REMOTE host: the guard and
       // the reachability check happen there (#415 — this is the path a clicked
       // terminal link takes when the file is OUTSIDE the case directory).
-      const event = await registerExternalAttachment(id, body.path, {
+      const normalizedAttachPath = normalizeWslLocalPath(body.path, { remote: session.remote, docker: session.docker });
+      const event = await registerExternalAttachment(id, normalizedAttachPath, {
         sessionWorkingDir: session.workingDir,
         remote: session.remote,
       });
@@ -2932,8 +2935,9 @@ export function registerFileRoutes(app: FastifyInstance, ctx: SessionPort & Even
       reply.code(400).send(createErrorResponse(ApiErrorCode.INVALID_INPUT, DOCKER_HOME_PATH_ERROR));
       return;
     }
+    const normalizedFolderPath = normalizeWslLocalPath(body.path, { remote: scope.remote, docker: scope.docker });
     try {
-      const listing = await listFolder(id, body.path, {
+      const listing = await listFolder(id, normalizedFolderPath, {
         sessionWorkingDir: scope.workingDir,
         remote: scope.remote,
         user: getAuthUser(req),

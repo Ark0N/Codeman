@@ -2801,14 +2801,21 @@ class CodemanApp {
     if (typeof marked !== 'undefined' && marked.parse) {
       try {
         const prepared = this._preprocessAsciiArt(src);
-        const options = { breaks, gfm: true };
-        if (localFileLinks) {
-          options.walkTokens = (token) => {
-            // Convert local URI destinations to inert path references before sanitizing.
-            if (token.type === 'link' && /^file:\/\/\/(?!\/)/i.test(token.href)) token.href = token.href.slice(7);
-          };
-        }
-        let html = this._sanitizeHtml(marked.parse(prepared, options));
+        const raw = document.createElement('template');
+        raw.innerHTML = marked.parse(prepared, { breaks, gfm: true });
+        // Preserve local file, Windows drive, and WSL UNC destinations through DOMPurify without opening a new URL scheme.
+        raw.content.querySelectorAll('a[href], img[src]').forEach((anchor) => {
+          const attribute = anchor.tagName === 'IMG' ? 'src' : 'href';
+          let href = anchor.getAttribute(attribute) || '';
+          try { href = decodeURIComponent(href); } catch { /* keep literal % */ }
+          if (/^file:\/\/(?:localhost)?(?=\/|[a-z]:[\\/])/i.test(href)) {
+            href = href.replace(/^file:\/\/(?:localhost)?/i, '').replace(/^\/([a-z]:[\\/])/i, '$1');
+          } else if (!/^(?:[a-z]:[\\/]|\\\\wsl(?:\.localhost|\$)\\)/i.test(href)) {
+            return;
+          }
+          anchor.setAttribute(attribute, `/__codeman_file_link__/${encodeURIComponent(href)}`);
+        });
+        let html = this._sanitizeHtml(raw.innerHTML);
         // Wrap tables in a horizontal-scroll container so they overflow gracefully
         // on mobile without collapsing into block-level cells.
         html = html.replace(/<table>/g, '<div class="rv-table-wrap"><table>')
@@ -3151,24 +3158,32 @@ class CodemanApp {
     // links with a scheme or `//host` keep their own behaviour.
     for (const a of root.querySelectorAll('a[href]')) {
       // The URL parser drops tabs and newlines, so `http&#9;://` is still http.
-      const href = (a.getAttribute('href') || '').replace(/[\t\n\r]/g, '');
-      if (/^[a-z][a-z0-9+.-]*:/i.test(href) || href.startsWith('//')) continue;
+      let href = (a.getAttribute('href') || '').replace(/[\t\n\r]/g, '');
+      const localPrefix = '/__codeman_file_link__/';
+      const localFile = href.startsWith(localPrefix);
+      if (localFile) {
+        try { href = decodeURIComponent(href.slice(localPrefix.length)); } catch { continue; }
+      }
+      if ((/^[a-z][a-z0-9+.-]*:/i.test(href) && !/^[a-z]:[\\/]/i.test(href)) || href.startsWith('//')) continue;
       // `#L42`, `?plain=1` and a `:42:7` suffix name a spot in the file, not the
       // file. The suffix is cut before decoding, so an encoded `%3A` stays a name.
+      const hashAt = href.indexOf('#');
+      const fragment = hashAt >= 0 ? href.slice(hashAt) : '';
       let path = href.split('#')[0].split('?')[0].replace(/:\d+(?::\d+)?$/, '');
       try {
-        path = decodeURIComponent(path);
+        if (!localFile) path = decodeURIComponent(path);
       } catch {
         /* malformed escape: keep the path as written */
       }
       // A bare `#fragment` (and every `.rv-path`, whose href is `#`) ends up empty.
       if (!path) continue;
+      if (/\.html?$/i.test(path)) path += fragment;
       // rv-path-link keeps the label in the prose font (styles.css): it is a label,
       // not a path, and break-all would split it mid-word on a phone.
       a.className = 'rv-path rv-path-link';
       a.dataset.path = path;
       a.dataset.linkified = '1';
-      if (path.endsWith('/') || findFilePathLinks(path).some((f) => f.folder && f.path === path)) a.dataset.folder = '1';
+      if (path.endsWith('/') || path.endsWith('\\') || findFilePathLinks(path).some((f) => f.folder && f.path === path)) a.dataset.folder = '1';
       a.title = path;
       a.setAttribute('href', '#');
       a.removeAttribute('target');

@@ -33,6 +33,7 @@ import type { AttachmentDetectedType, AuthUser } from './types.js';
 import type { SessionRemote } from './types/session.js';
 import { describeUnknownPath, probePathKind } from './utils/bounded-path-probe.js';
 import { validateSessionFilePath } from './web/route-helpers.js';
+import { normalizeWslLocalPath } from './utils/wsl-path.js';
 
 /** Most entries (files + subfolders) one listing returns. */
 export const MAX_FOLDER_ENTRIES = 1000;
@@ -173,6 +174,7 @@ export async function listFolder(
   requestedPath: string,
   options: ListFolderOptions = {}
 ): Promise<FolderListing> {
+  requestedPath = normalizeWslLocalPath(requestedPath, { remote: options.remote });
   const homeRelative = typeof requestedPath === 'string' && (requestedPath === '~' || requestedPath.startsWith('~/'));
   if (!requestedPath || typeof requestedPath !== 'string' || (!isAbsolute(requestedPath) && !homeRelative)) {
     throw new FolderListingError('Folder path must be absolute');

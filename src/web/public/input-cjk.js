@@ -292,32 +292,37 @@ const CjkInput = (() => {
    *  even `1\r` in one write sits unsent. Returns false when the text is refused
    *  (too long, no session), so the field keeps it. `sessionId` is the target
    *  captured when the text started (see _targetForSend). */
-  function _sendHeld(val, sessionId) {
+  function _sendHeld(val, sessionId, submitKey = '\r') {
     if (!_sendPrompt) {
       _t('hold send DROP no-prompt-path');
       return false;
     }
-    return _sendPrompt(val, sessionId) !== false;
+    return _sendPrompt(val, sessionId, submitKey) !== false;
   }
 
-  /** Enter: send what the field holds (or a bare Enter when it is empty) and
-   *  reset it. Returns false when a held answer was refused, which keeps it. */
-  function _submit() {
+  /** Enter (or alternate submit key such as Antigravity's Alt+M): send what
+   *  the field holds (or a bare submit key when empty) and reset it. Returns
+   *  false when a held answer was refused, which keeps it. */
+  function _submit(submitKey = '\r') {
     _composing = false;
     _cancelDebouncedFlush();
     clearTimeout(_compositionFlushTimer);
     _compositionFlushTimer = null;
     let val = _strip(_textarea.value);
-    // Only blank lines held (Shift+Enter, then Enter): a bare Enter, not a
+    // Only blank lines held (Shift+Enter, then Enter): a bare submit key, not a
     // newline typed into the CLI.
     if (_hold && !val.trim()) val = '';
     if (_hold && val) {
       // Refused (too long, no session): keep the text so nothing is lost.
-      if (!_sendHeld(val, _targetForSend())) return false;
+      if (!_sendHeld(val, _targetForSend(), submitKey)) return false;
     } else if (val) {
-      _send(val + '\r', _targetForSend());
+      if (submitKey === '\r') {
+        _send(val + '\r', _targetForSend());
+      } else if (!_sendHeld(val, _targetForSend(), submitKey)) {
+        _send(val + submitKey, _targetForSend());
+      }
     } else {
-      _send('\r', _targetForSend());
+      _send(submitKey, _targetForSend());
     }
     _resetToPhantom();
     if (_hold) _autoGrow();
@@ -767,7 +772,7 @@ const CjkInput = (() => {
      * in the field. Returns false when nothing was done (not initialized) or a
      * held answer was refused.
      */
-    submit() {
+    submit(submitKey = '\r') {
       if (!_initialized || !_textarea) return false;
       _t(`submit (external) c=${_composing}`);
       if (_composing) {
@@ -778,7 +783,7 @@ const CjkInput = (() => {
         _textarea.blur();
         _textarea.focus();
       }
-      return _submit();
+      return _submit(submitKey);
     },
 
     /**

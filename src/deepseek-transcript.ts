@@ -53,10 +53,16 @@
  * Verified against `dsh 0.1.1-rc.2` + `@deepseek-harness-tui/dsh-tui 0.8.8`.
  */
 
+import { execFile } from 'node:child_process';
 import { promises as fs } from 'node:fs';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
+import { promisify } from 'node:util';
 import * as zlib from 'node:zlib';
+
+const execFileAsync = promisify(execFile);
+const SAFE_MUX_NAME = /^[a-zA-Z0-9._-]+$/;
+const DSH_SESSION_LOCK_RE = /^(.*\/sessions\/[^/]+\/([^/]+))\/session\.lock$/;
 
 /**
  * One rendered block, in the shape the Response Viewer already speaks (see
@@ -68,6 +74,18 @@ export interface DeepSeekTranscriptBlock {
   label: 'Prompt' | 'Response' | 'Status' | 'Tool';
   role: 'user' | 'assistant';
   text: string;
+  timestamp?: string;
+  turn?: number;
+  id?: string;
+}
+
+export interface DeepSeekHistorySession {
+  sessionId: string;
+  workingDir: string;
+  sizeBytes: number;
+  lastModified: string;
+  firstPrompt: string;
+  lastPrompt: string;
 }
 
 export interface DeepSeekTranscriptResult {
@@ -341,13 +359,42 @@ function turnText(turn: TurnAccumulator): string {
  * the file: a turn that errored after an earlier turn answered must not hand
  * back the earlier turn's text as though it were this turn's reply.
  */
-export function parseDeepSeekTranscript(raw: string, options: { blocks?: boolean } = {}): DeepSeekTranscriptResult {
-  const wantBlocks = options.blocks === true;
+function isShortToolNarration(text: string): boolean {
+  const trimmed = text.trim();
+  if (!trimmed) return true;
+  if (trimmed.length > 180) return false;
+  if (/\n\n|^#{1,6}\s|```|\|.*\||file:\/\//m.test(trimmed)) return false;
+  return trimmed.startsWith('⏵') || !trimmed.includes('\n');
+}
+
+function formatDeliverablesMarkdown(files: unknown): string {
+  const items: string[] = [];
+  for (const rawFile of asArray(files)) {
+    const file = asRecord(rawFile);
+    const filePath = typeof file?.path === 'string' ? file.path.trim() : '';
+    if (!filePath) continue;
+    const desc = typeof file?.description === 'string' ? file.description.trim() : '';
+    const name = basename(filePath) || filePath;
+    const href = filePath.startsWith('/') ? `file://${encodeURI(filePath)}` : filePath;
+    items.push(desc ? `- [${name}](${href}) — ${desc}` : `- [${name}](${href})`);
+  }
+  return items.length > 0 ? `**Deliverables**\n${items.join('\n')}` : '';
+}
+
+export function parseDeepSeekTranscript(
+  raw: string,
+  options: { blocks?: boolean; conversation?: boolean } = {}
+): DeepSeekTranscriptResult {
+  const conversation = options.conversation === true;
+  const wantBlocks = options.blocks === true || conversation;
   const blocks: DeepSeekTranscriptBlock[] = [];
   const turns = new Map<number, TurnAccumulator>();
   const turnOrder: number[] = [];
+  const turnHasAnswer = new Set<number>();
+  const turnFallbackNarration = new Map<number, DeepSeekTranscriptBlock>();
   let sessionId: string | undefined;
   let cwd: string | undefined;
+  let currentTurn = 0;
 
   const getTurn = (n: number): TurnAccumulator => {
     let turn = turns.get(n);
@@ -368,8 +415,11 @@ export function parseDeepSeekTranscript(raw: string, options: { blocks?: boolean
       continue; // a torn tail line, or a frame we could not decode
     }
     const data = asRecord(event.data) ?? {};
-    const turnNo = typeof data.turn === 'number' ? data.turn : 0;
+    const turnNo = typeof data.turn === 'number' ? data.turn : currentTurn;
     const stepNo = typeof data.step === 'number' ? data.step : 0;
+    const eventTime = isoTime(event.time);
+    const seqVal = (event as unknown as Record<string, unknown>).seq;
+    const seqId = typeof seqVal === 'number' ? `dsh-seq-${seqVal}` : undefined;
 
     switch (event.type) {
       case 'session': {
@@ -378,30 +428,84 @@ export function parseDeepSeekTranscript(raw: string, options: { blocks?: boolean
         if (typeof header.cwd === 'string') cwd = header.cwd;
         break;
       }
+      case 'turn/start': {
+        if (typeof data.turn === 'number' && data.turn > currentTurn) {
+          currentTurn = data.turn;
+        }
+        break;
+      }
       case 'user/message': {
         // ⚠️ Only a real prompt. The plugin-sourced twin is the runtime-context
         // snapshot dsh injects every turn (sandbox policy, approvals, cwd).
         if (asRecord(data.source)?.kind !== 'user') break;
         if (!wantBlocks) break;
         const text = textOfContent(data.content, false);
-        if (text) blocks.push({ kind: 'prompt', label: 'Prompt', role: 'user', text });
+        if (text) {
+          const promptTurn = typeof data.turn === 'number' ? data.turn : currentTurn || 1;
+          blocks.push({
+            kind: 'prompt',
+            label: 'Prompt',
+            role: 'user',
+            text,
+            turn: promptTurn,
+            timestamp: eventTime || undefined,
+            id: seqId,
+          });
+        }
         break;
       }
       case 'assistant/message': {
         const message = asRecord(data.message);
-        const turn = getTurn(turnNo);
+        const effectiveTurn = typeof data.turn === 'number' ? data.turn : currentTurn;
+        if (effectiveTurn > currentTurn) currentTurn = effectiveTurn;
+        const turn = getTurn(effectiveTurn);
         ensureStep(turn, stepNo);
         const text = textOfContent(message?.content);
+        const toolCalls = toolCallsOfContent(message?.content);
         if (message) turn.finalizedSteps.add(stepNo);
         if (text) {
           turn.finalized.set(stepNo, text);
-          turn.timestamp = isoTime(event.time) || turn.timestamp;
-          if (wantBlocks) blocks.push({ kind: 'response', label: 'Response', role: 'assistant', text });
-        }
-        if (wantBlocks) {
-          for (const call of toolCallsOfContent(message?.content)) {
-            blocks.push({ kind: 'tool', label: 'Tool', role: 'assistant', text: call });
+          turn.timestamp = eventTime || turn.timestamp;
+          if (wantBlocks) {
+            const block: DeepSeekTranscriptBlock = {
+              kind: 'response',
+              label: 'Response',
+              role: 'assistant',
+              text,
+              turn: effectiveTurn,
+              timestamp: eventTime || undefined,
+              id: seqId,
+            };
+            if (conversation && toolCalls.length > 0 && isShortToolNarration(text)) {
+              turnFallbackNarration.set(effectiveTurn, block);
+            } else {
+              turnHasAnswer.add(effectiveTurn);
+              blocks.push(block);
+            }
           }
+        }
+        if (wantBlocks && !conversation) {
+          for (const call of toolCalls) {
+            blocks.push({ kind: 'tool', label: 'Tool', role: 'assistant', text: call, turn: effectiveTurn });
+          }
+        }
+        break;
+      }
+      case 'deliverables/presented': {
+        if (!wantBlocks || !conversation) break;
+        const md = formatDeliverablesMarkdown(data.files);
+        if (md) {
+          const effectiveTurn = typeof data.turn === 'number' ? data.turn : currentTurn;
+          turnHasAnswer.add(effectiveTurn);
+          blocks.push({
+            kind: 'response',
+            label: 'Response',
+            role: 'assistant',
+            text: md,
+            turn: effectiveTurn,
+            timestamp: eventTime || undefined,
+            id: seqId,
+          });
         }
         break;
       }
@@ -425,28 +529,32 @@ export function parseDeepSeekTranscript(raw: string, options: { blocks?: boolean
         break;
       }
       case 'tool/result': {
-        if (!wantBlocks) break;
+        if (!wantBlocks || conversation) break;
         const text = textOfToolResult(data.message);
-        if (text) blocks.push({ kind: 'tool', label: 'Tool', role: 'assistant', text });
+        if (text) blocks.push({ kind: 'tool', label: 'Tool', role: 'assistant', text, turn: turnNo });
         break;
       }
       case 'turn/end': {
         const turn = getTurn(turnNo);
         const reason = asRecord(data.reason);
         if (reason && reason.kind !== 'completed') {
-          // Two different things wear this field: a provider failure
-          // (`kind:'error'` with a message) and an ordinary early stop
-          // (`kind:'max-tokens'`, measured live). Calling the second one an
-          // error would misreport a truncated but real answer.
           const error = asRecord(reason.error);
           const message = typeof error?.message === 'string' ? error.message : undefined;
           const kind = typeof reason.kind === 'string' ? reason.kind : 'unknown';
           turn.ending = message ? `Turn error: ${message}` : `Turn ended: ${kind}`;
           if (wantBlocks) {
-            blocks.push({ kind: 'status', label: 'Status', role: 'assistant', text: turn.ending });
+            blocks.push({
+              kind: 'status',
+              label: 'Status',
+              role: 'assistant',
+              text: turn.ending,
+              turn: turnNo,
+              timestamp: eventTime || undefined,
+              id: seqId,
+            });
           }
         }
-        turn.timestamp = isoTime(event.time) || turn.timestamp;
+        turn.timestamp = eventTime || turn.timestamp;
         break;
       }
       default:
@@ -454,13 +562,30 @@ export function parseDeepSeekTranscript(raw: string, options: { blocks?: boolean
     }
   }
 
+  if (conversation && turnOrder.length > 0) {
+    const latestTurnNo = turnOrder[turnOrder.length - 1] as number;
+    if (!turnHasAnswer.has(latestTurnNo)) {
+      const latestTurn = turns.get(latestTurnNo);
+      const streamedTail = latestTurn ? turnText(latestTurn) : '';
+      const fallback = turnFallbackNarration.get(latestTurnNo);
+      if (fallback) {
+        blocks.push(fallback);
+      } else if (streamedTail) {
+        blocks.push({
+          kind: 'response',
+          label: 'Response',
+          role: 'assistant',
+          text: streamedTail,
+          turn: latestTurnNo,
+          timestamp: latestTurn?.timestamp || undefined,
+        });
+      }
+    }
+  }
+
   const lastTurn = turnOrder.length > 0 ? turns.get(turnOrder[turnOrder.length - 1] as number) : undefined;
   let text = lastTurn ? turnText(lastTurn) : '';
-  // A turn that failed and said nothing answers with its failure, labelled so
-  // it can never read as the model's own words. Without this an agent polls
-  // `last-response` fifteen times and concludes the worker never answered.
   if (!text && lastTurn?.ending) text = lastTurn.ending;
-
   return { text, timestamp: lastTurn?.timestamp ?? '', blocks, sessionId, cwd };
 }
 
@@ -494,7 +619,7 @@ export function resolveDeepSeekHome(session: { deepSeekHomeOverride?: string }):
 const PAIRING_WINDOW_MS = 60_000;
 
 /** Transcript file names dsh has used, newest convention first. */
-const TRANSCRIPT_FILES = ['session.jsonl.zstd', 'session.jsonl'];
+const TRANSCRIPT_FILES = ['session.v4.jsonl.zstd', 'session.v4.jsonl', 'session.jsonl.zstd', 'session.jsonl'];
 
 /**
  * Locate the transcript for a session.
@@ -658,27 +783,304 @@ export function resetDeepSeekTranscriptMemoForTest(): void {
  * Collapsing the two would put the ASCII-art splash back in front of an agent
  * that is polling for a worker's first answer.
  */
+async function listChildPids(pid: number): Promise<number[]> {
+  const children: number[] = [];
+  try {
+    const tasks = await fs.readdir(`/proc/${pid}/task`);
+    for (const tid of tasks) {
+      try {
+        const raw = await fs.readFile(`/proc/${pid}/task/${tid}/children`, 'utf8');
+        for (const token of raw.trim().split(/\s+/)) {
+          const child = Number(token);
+          if (Number.isInteger(child) && child > 1) children.push(child);
+        }
+      } catch {
+        // Task exited
+      }
+    }
+  } catch {
+    // Process exited or /proc unavailable
+  }
+  return children;
+}
+
+async function collectProcessTreePids(rootPid: number, maxDepth = 4): Promise<number[]> {
+  const visited = new Set<number>();
+  const queue: Array<{ pid: number; depth: number }> = [];
+  if (Number.isInteger(rootPid) && rootPid > 1) {
+    visited.add(rootPid);
+    queue.push({ pid: rootPid, depth: 0 });
+  }
+  while (queue.length > 0) {
+    const current = queue.shift()!;
+    if (current.depth >= maxDepth) continue;
+    for (const kid of await listChildPids(current.pid)) {
+      if (!visited.has(kid)) {
+        visited.add(kid);
+        queue.push({ pid: kid, depth: current.depth + 1 });
+      }
+    }
+  }
+  return [...visited];
+}
+
+async function queryMuxPanePids(muxName: string): Promise<number[]> {
+  if (!muxName || !SAFE_MUX_NAME.test(muxName)) return [];
+  try {
+    const { stdout } = await execFileAsync('tmux', ['-L', 'codeman', 'list-panes', '-t', muxName, '-F', '#{pane_pid}'], {
+      encoding: 'utf8',
+      timeout: 1500,
+    });
+    return stdout
+      .split('\n')
+      .map((line) => Number(line.trim()))
+      .filter((n) => Number.isInteger(n) && n > 1);
+  } catch {
+    return [];
+  }
+}
+
+async function inspectProcFdsForDshLock(pid: number): Promise<{ sessionDir: string; sessionId: string } | null> {
+  const fdDir = `/proc/${pid}/fd`;
+  let names: string[];
+  try {
+    names = await fs.readdir(fdDir);
+  } catch {
+    return null;
+  }
+  for (const name of names) {
+    let target: string;
+    try {
+      target = await fs.readlink(join(fdDir, name));
+    } catch {
+      continue;
+    }
+    const m = DSH_SESSION_LOCK_RE.exec(target);
+    if (m) {
+      return { sessionDir: m[1], sessionId: m[2] };
+    }
+  }
+  return null;
+}
+
+async function findTranscriptFileInDir(sessionDir: string): Promise<string | null> {
+  for (const file of TRANSCRIPT_FILES) {
+    const candidate = join(sessionDir, file);
+    const stat = await fs.stat(candidate).catch(() => null);
+    if (stat && stat.isFile() && stat.size > 0) return candidate;
+  }
+  return null;
+}
+
+/**
+ * Inspect a live local DeepSeek Harness process tree for its open `session.lock` fd.
+ * Exact even after `/resume` or `/new`, and across concurrent sessions in the same folder.
+ */
+export async function findDeepSeekLockedSession(session: {
+  pid?: number | null;
+  muxName?: string | null;
+}): Promise<{ sessionDir: string; sessionId: string; transcriptPath: string | null } | null> {
+  if (process.platform !== 'linux') return null;
+  const triedPids = new Set<number>();
+  const scanRoots = async (roots: number[]) => {
+    for (const root of roots) {
+      for (const pid of await collectProcessTreePids(root, 4)) {
+        if (triedPids.has(pid)) continue;
+        triedPids.add(pid);
+        const found = await inspectProcFdsForDshLock(pid);
+        if (found) return found;
+      }
+    }
+    return null;
+  };
+
+  const rootPids: number[] = [];
+  if (typeof session.pid === 'number' && Number.isInteger(session.pid) && session.pid > 1) {
+    rootPids.push(session.pid);
+  }
+  let locked = await scanRoots(rootPids);
+  if (!locked && session.muxName) {
+    const muxPids = (await queryMuxPanePids(session.muxName)).filter((p) => !triedPids.has(p));
+    if (muxPids.length > 0) locked = await scanRoots(muxPids);
+  }
+  if (!locked) return null;
+  const transcriptPath = await findTranscriptFileInDir(locked.sessionDir);
+  return { ...locked, transcriptPath };
+}
+
+async function findTranscriptBySessionId(dshHome: string, sessionId: string): Promise<string | null> {
+  if (!sessionId || !/^[a-zA-Z0-9._-]+$/.test(sessionId)) return null;
+  const sessionsDir = join(dshHome, 'sessions');
+  let buckets: string[];
+  try {
+    buckets = (await fs.readdir(sessionsDir, { withFileTypes: true }))
+      .filter((entry) => entry.isDirectory())
+      .map((entry) => entry.name);
+  } catch {
+    return null;
+  }
+  for (const bucket of buckets) {
+    const found = await findTranscriptFileInDir(join(sessionsDir, bucket, sessionId));
+    if (found) return found;
+  }
+  return null;
+}
+
+const MAX_DSH_HISTORY_SESSIONS = 300;
+
+async function readProjCacheMeta(
+  dshHome: string,
+  sessionId: string
+): Promise<{ cwd?: string; title?: string; firstPrompt?: string; blank?: boolean; lastPromptAt?: number } | null> {
+  const cacheFile = join(dshHome, 'storages', 'session_projcache', 'sessions', `${sessionId}.json`);
+  try {
+    const raw = await fs.readFile(cacheFile, 'utf8');
+    const parsed = JSON.parse(raw) as {
+      record?: {
+        identity?: { cwd?: string };
+        rows?: {
+          title?: { val?: string };
+          titleInput?: { val?: { first?: { text?: string } } };
+          sessionListMetadata?: { val?: { blank?: boolean; lastPromptAt?: number } };
+        };
+      };
+    };
+    const rec = parsed.record;
+    if (!rec) return null;
+    const title = typeof rec.rows?.title?.val === 'string' ? rec.rows.title.val.trim() : undefined;
+    const firstPrompt =
+      typeof rec.rows?.titleInput?.val?.first?.text === 'string'
+        ? rec.rows.titleInput.val.first.text.trim()
+        : undefined;
+    const blank = rec.rows?.sessionListMetadata?.val?.blank === true;
+    const lastPromptAt =
+      typeof rec.rows?.sessionListMetadata?.val?.lastPromptAt === 'number'
+        ? rec.rows.sessionListMetadata.val.lastPromptAt
+        : undefined;
+    return {
+      cwd: typeof rec.identity?.cwd === 'string' ? rec.identity.cwd : undefined,
+      title,
+      firstPrompt,
+      blank,
+      lastPromptAt,
+    };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Scan `$DSH_HOME/sessions` for Past Sessions rows so DeepSeek Harness conversations
+ * appear in Codeman's session history and can be resumed by exact session id.
+ */
+export async function scanDeepSeekSessionsHistory(
+  options: { dshHome?: string } = {}
+): Promise<DeepSeekHistorySession[]> {
+  const dshHome = options.dshHome ?? resolveDeepSeekHome({});
+  const sessionsDir = join(dshHome, 'sessions');
+  let buckets: string[];
+  try {
+    buckets = (await fs.readdir(sessionsDir, { withFileTypes: true }))
+      .filter((entry) => entry.isDirectory())
+      .map((entry) => entry.name);
+  } catch {
+    return [];
+  }
+
+  const rawEntries: Array<{ sessionId: string; path: string; sizeBytes: number; mtimeMs: number }> = [];
+  for (const bucket of buckets) {
+    const bucketPath = join(sessionsDir, bucket);
+    let sessionDirs: string[];
+    try {
+      sessionDirs = (await fs.readdir(bucketPath, { withFileTypes: true }))
+        .filter((entry) => entry.isDirectory())
+        .map((entry) => entry.name);
+    } catch {
+      continue;
+    }
+    for (const sessionDir of sessionDirs) {
+      for (const file of TRANSCRIPT_FILES) {
+        const candidate = join(bucketPath, sessionDir, file);
+        const stat = await fs.stat(candidate).catch(() => null);
+        if (!stat || !stat.isFile() || stat.size === 0) continue;
+        rawEntries.push({ sessionId: sessionDir, path: candidate, sizeBytes: stat.size, mtimeMs: stat.mtimeMs });
+        break;
+      }
+    }
+  }
+
+  rawEntries.sort((a, b) => b.mtimeMs - a.mtimeMs);
+  const rows: DeepSeekHistorySession[] = [];
+  for (const entry of rawEntries) {
+    if (rows.length >= MAX_DSH_HISTORY_SESSIONS) break;
+    const meta = await readProjCacheMeta(dshHome, entry.sessionId);
+    if (meta?.blank && !meta.firstPrompt && !meta.title) continue;
+    let workingDir = meta?.cwd;
+    let sessionId = entry.sessionId;
+    if (!workingDir && zstdSupported()) {
+      const header = await readTranscriptHeader(entry.path);
+      if (header?.cwd) workingDir = header.cwd;
+      if (header?.id) sessionId = header.id;
+    }
+    if (!workingDir) continue;
+    const title = meta?.title || '';
+    const prompt = meta?.firstPrompt || '';
+    const firstPrompt = (title && prompt ? `${title} — ${prompt}` : title || prompt).slice(0, 240);
+    const lastPrompt = (prompt || title).slice(0, 240);
+    rows.push({
+      sessionId,
+      workingDir,
+      sizeBytes: entry.sizeBytes,
+      lastModified: new Date(meta?.lastPromptAt ?? entry.mtimeMs).toISOString(),
+      firstPrompt,
+      lastPrompt,
+    });
+  }
+  return rows;
+}
+
 export async function readDeepSeekLastResponse(
-  session: { workingDir: string; createdAt?: Date | number; deepSeekHomeOverride?: string },
-  options: { blocks?: boolean } = {}
+  session: {
+    workingDir: string;
+    createdAt?: Date | number;
+    deepSeekHomeOverride?: string;
+    pid?: number | null;
+    muxName?: string | null;
+    resumeSessionId?: string | null;
+  },
+  options: { blocks?: boolean; conversation?: boolean } = {}
 ): Promise<DeepSeekTranscriptResult | null> {
   const createdAt = session.createdAt instanceof Date ? session.createdAt.getTime() : session.createdAt;
-  // dsh compresses by default, so a Node without zstd can read nothing here.
-  // That is the one case the pane is still the better answer.
   if (!zstdSupported()) return null;
 
   const empty: DeepSeekTranscriptResult = { text: '', timestamp: '', blocks: [] };
-  const path = await findDeepSeekTranscript({
-    dshHome: resolveDeepSeekHome(session),
-    workingDir: session.workingDir,
-    startedAt: typeof createdAt === 'number' ? createdAt : undefined,
-  });
+  const dshHome = resolveDeepSeekHome(session);
+
+  // 1. Live `/proc/<pid>/fd` lock binding is authoritative (survives /resume and /new).
+  let path: string | null = null;
+  const locked = await findDeepSeekLockedSession(session);
+  if (locked) {
+    if (!locked.transcriptPath) return empty;
+    path = locked.transcriptPath;
+  }
+  // 2. Explicit resumeSessionId fallback (e.g. non-Linux or exited process).
+  if (!path && session.resumeSessionId) {
+    path = await findTranscriptBySessionId(dshHome, session.resumeSessionId);
+  }
+  // 3. Timestamp pairing ladder fallback.
+  if (!path) {
+    path = await findDeepSeekTranscript({
+      dshHome,
+      workingDir: session.workingDir,
+      startedAt: typeof createdAt === 'number' ? createdAt : undefined,
+    });
+  }
   if (!path) return empty;
 
   const stat = await fs.stat(path).catch(() => null);
   if (!stat || stat.size > MAX_TRANSCRIPT_BYTES) return empty;
 
-  const memoKey = `${path}|${stat.mtimeMs}|${stat.size}|${options.blocks ? 1 : 0}`;
+  const memoKey = `${path}|${stat.mtimeMs}|${stat.size}|${options.blocks ? 1 : 0}|${options.conversation ? 1 : 0}`;
   const memoized = parseMemo.get(memoKey);
   if (memoized) return memoized;
 
