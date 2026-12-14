@@ -30,7 +30,8 @@ const dom = new JSDOM(
   `<div id="fileBrowserPanel" class="visible"></div>
    <input id="fileBrowserSearch">
    <div id="fileBrowserStatus"></div>
-   <div id="fileBrowserTree"></div>`,
+   <div id="fileBrowserTree"></div>
+   <button id="fileBrowserUploadBtn" hidden></button>`,
   { runScripts: 'dangerously' }
 );
 afterAll(() => dom.window.close());
@@ -55,6 +56,8 @@ function loadPanel(
     prompt?: (message: string, value?: string) => string | null;
     fetch?: (url: string, init?: { method?: string; body?: string }) => Promise<FakeResponse>;
     session?: Record<string, unknown>;
+    /** The merged app settings; the upload is opt-in (`filesPanelUploadEnabled`), on by default here. */
+    settings?: Record<string, unknown>;
   } = {}
 ) {
   const CodemanApp = function CodemanApp(this: unknown) {} as unknown as new () => Record<string, any>;
@@ -92,6 +95,7 @@ function loadPanel(
   app.formatFileSize = () => '';
   app.openFilePreview = vi.fn();
   app.showToast = vi.fn();
+  app.loadAppSettingsFromStorage = () => options.settings ?? { filesPanelUploadEnabled: true };
   // The sentinel the old inline handler reached: `app.deleteFileFromBrowser(...)` ran in the page.
   win.app = app;
   win.alert = vi.fn();
@@ -322,6 +326,33 @@ describe('Files panel upload', () => {
     expect(app.uploadFilesInFileBrowser).toHaveBeenCalledWith(SESSION, 'src');
     expect(app.toggleFileBrowserFolder).not.toHaveBeenCalled();
     for (const name of HOSTILE) expect(buttonFor(`src/${name}`, 'upload')).toBeNull();
+  });
+
+  it('draws no upload button, on rows or in the header, while filesPanelUploadEnabled is off', () => {
+    for (const settings of [{}, { filesPanelUploadEnabled: false }]) {
+      const { app } = loadPanel({ settings });
+      app.toggleFileBrowserFolder = vi.fn();
+      renderTree(app, ['a.txt']);
+      expect(buttonFor('src', 'upload')).toBeNull();
+      expect(buttonFor('src', 'mkdir')).not.toBeNull();
+      expect(document.getElementById('fileBrowserUploadBtn')!.hidden).toBe(true);
+      renderSearch(app, ['a.txt']);
+      expect(treeEl().querySelector('.file-tree-upload')).toBeNull();
+
+      const before = document.querySelectorAll('input[type=file]').length;
+      expect(app.uploadFilesInFileBrowser(SESSION, 'src')).toBeUndefined();
+      expect(document.querySelectorAll('input[type=file]').length).toBe(before);
+      expect(app.showToast).toHaveBeenCalledWith(expect.stringMatching(/Upload is off/), 'error');
+    }
+  });
+
+  it('shows the header button once the setting is on', () => {
+    const { app } = loadPanel({ settings: { filesPanelUploadEnabled: true } });
+    app.toggleFileBrowserFolder = vi.fn();
+    document.getElementById('fileBrowserUploadBtn')!.hidden = true;
+    renderTree(app, ['a.txt']);
+    expect(document.getElementById('fileBrowserUploadBtn')!.hidden).toBe(false);
+    expect(buttonFor('src', 'upload')).not.toBeNull();
   });
 
   it('offers none for a remote session, and the header action asks for no file there', () => {

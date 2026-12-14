@@ -24,9 +24,13 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { createRouteTestHarness, type RouteTestHarness } from './_route-test-utils.js';
-import { registerFileRoutes, _resetFileManagerRateBuckets } from '../../src/web/routes/file-routes.js';
+import {
+  FILES_PANEL_UPLOAD_DISABLED_MESSAGE,
+  registerFileRoutes,
+  _resetFileManagerRateBuckets,
+} from '../../src/web/routes/file-routes.js';
 import { SETTINGS_PATH } from '../../src/web/route-helpers.js';
 
 const FILE_CAP = 4096;
@@ -42,6 +46,15 @@ function body(filename: string, bytes: Buffer, field = 'file'): Buffer {
     bytes,
     Buffer.from(`\r\n--${BOUNDARY}--\r\n`),
   ]);
+}
+
+/** The upload is opt-in (`filesPanelUploadEnabled`, default OFF); undefined = key absent. */
+function setUploadSetting(on: boolean | undefined, extra: Record<string, unknown> = {}): void {
+  mkdirSync(dirname(SETTINGS_PATH), { recursive: true });
+  writeFileSync(
+    SETTINGS_PATH,
+    JSON.stringify({ ...(on === undefined ? {} : { filesPanelUploadEnabled: on }), ...extra })
+  );
 }
 
 const registerWithMultipart = (app: FastifyInstance, ctx: unknown) => {
@@ -84,6 +97,7 @@ describe('Files panel upload (real fs)', () => {
     mkdirSync(workDir);
     mkdirSync(outsideDir);
     harness.ctx._session.workingDir = workDir;
+    setUploadSetting(true);
   });
 
   afterEach(async () => {
@@ -263,6 +277,40 @@ describe('Files panel upload (real fs)', () => {
     expect(existsSync(join(workDir, 'f30.txt'))).toBe(false);
   });
 
+  describe('the filesPanelUploadEnabled gate (default OFF)', () => {
+    it.each([
+      ['absent', undefined],
+      ['false', false],
+    ] as const)('answers 403 naming the setting while it is %s, before the session or the body', async (_l, on) => {
+      setUploadSetting(on);
+      const res = await harness.app.inject({
+        method: 'POST',
+        // A session that does not exist, and a body that is not multipart: either would be
+        // refused later (404, 400), so a 403 shows the gate ran first.
+        url: '/api/sessions/no-such-session/files/upload?path=docs',
+        headers: { host: 'codeman.test', origin: 'http://codeman.test', 'content-type': 'text/plain' },
+        payload: 'not a multipart body',
+      });
+      expect(res.statusCode).toBe(403);
+      expect(res.json()).toMatchObject({ success: false, errorCode: 'FORBIDDEN' });
+      expect(res.json().error).toBe(FILES_PANEL_UPLOAD_DISABLED_MESSAGE);
+      expect(res.json().error).toContain('filesPanelUploadEnabled');
+
+      const real = await upload(undefined, 'a.txt', Buffer.from('x'));
+      expect(real.statusCode).toBe(403);
+      expect(readdirSync(workDir)).toEqual([]);
+    });
+
+    it('spends no rate while off, and uploads once it is on', async () => {
+      setUploadSetting(false);
+      for (let i = 0; i < 35; i++)
+        expect((await upload(undefined, `o${i}.txt`, Buffer.from('x'))).statusCode).toBe(403);
+      setUploadSetting(true);
+      expect((await upload(undefined, 'on.txt', Buffer.from('x'))).statusCode).toBe(200);
+      expect(readdirSync(workDir)).toEqual(['on.txt']);
+    });
+  });
+
   describe('a worktree outside the session folder', () => {
     let sibling: string;
     beforeEach(() => {
@@ -279,8 +327,7 @@ describe('Files panel upload (real fs)', () => {
     });
 
     it('reaches nothing there once workspace confinement is turned on', async () => {
-      mkdirSync(join(SETTINGS_PATH, '..'), { recursive: true });
-      writeFileSync(SETTINGS_PATH, JSON.stringify({ attachmentConfineToWorkspace: true }));
+      setUploadSetting(true, { attachmentConfineToWorkspace: true });
       expect((await upload(sibling, 'a.txt', Buffer.from('x'))).statusCode).toBe(404);
       expect(readdirSync(sibling)).toEqual([]);
     });

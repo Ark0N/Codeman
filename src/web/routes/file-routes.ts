@@ -85,7 +85,9 @@ import {
   findSessionOrFail,
   getAuthUser,
   parseBody,
+  readJsonConfig,
   resolveCasesDir,
+  SETTINGS_PATH,
   validateLocalSessionFilePath,
   validateSessionFilePath,
   validateSessionFilePathLexical,
@@ -1131,6 +1133,16 @@ const FILE_MANAGER_RATE_TOKENS = 30;
 const FILE_MANAGER_BUCKET_TTL_MS = 60 * 60 * 1000;
 const FILE_MANAGER_BUCKET_GC_THRESHOLD = 1000;
 const fileManagerRateBuckets = new Map<string, { tokens: number; lastRefill: number }>();
+
+/** Default OFF, read fresh per request (like `readAgentCoordinationEnabled`) so a toggle applies at once. */
+export async function readFilesPanelUploadEnabled(): Promise<boolean> {
+  const settings = await readJsonConfig<Record<string, unknown>>(SETTINGS_PATH, 'settings.json', {});
+  return settings.filesPanelUploadEnabled === true;
+}
+
+/** The refusal the upload sends while the setting is off. Exported for the tests. */
+export const FILES_PANEL_UPLOAD_DISABLED_MESSAGE =
+  'Upload in the Files panel is off. Turn on "Upload in the Files panel" in Settings (filesPanelUploadEnabled) and save first.';
 
 /**
  * What the Files panel's upload accepts: the prompt upload's images and its curated documents
@@ -2831,6 +2843,11 @@ export function registerFileRoutes(app: FastifyInstance, ctx: SessionPort & Even
   // The body is buffered under the cap, as paste-image buffers documents: a text file is judged
   // on all of its bytes (UTF-8, no NUL), and nothing is written before it passes.
   app.post('/api/sessions/:id/files/upload', async (req, reply): Promise<ApiResponse<FileEntryWriteData>> => {
+    // Opt-in (`filesPanelUploadEnabled`, synced, default OFF), checked first: no body is read,
+    // no session looked up and no rate spent while it is off.
+    if (!(await readFilesPanelUploadEnabled())) {
+      throwRouteError(403, ApiErrorCode.FORBIDDEN, FILES_PANEL_UPLOAD_DISABLED_MESSAGE);
+    }
     if (!multipartUploadOriginOk(req.headers)) {
       throwRouteError(403, ApiErrorCode.INVALID_INPUT, 'CSRF check failed');
     }

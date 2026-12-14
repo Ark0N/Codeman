@@ -3417,6 +3417,7 @@ Object.assign(CodemanApp.prototype, {
 
     const html = [];
     const canDelete = this._fileBrowserCanDelete(owner);
+    this._syncFileBrowserUploadButton();
 
     const renderNode = (node, depth) => {
       const isDir = node.type === 'directory';
@@ -3670,6 +3671,7 @@ Object.assign(CodemanApp.prototype, {
     } else {
       const ownerPath = encodeURIComponent(ownerSessionId);
       const canDelete = this._fileBrowserCanDelete(ownerSessionId);
+      this._syncFileBrowserUploadButton();
       treeEl.innerHTML = matches
         .map(match => {
           const isDir = match.type === 'directory';
@@ -3755,11 +3757,16 @@ Object.assign(CodemanApp.prototype, {
   // the row's escaped `data-path`, since a workspace name is someone else's text. Offered where
   // delete is (never for a remote or adopted session); rename on files and folders, new folder on
   // folders only.
+  // Upload is drawn only while the synced `filesPanelUploadEnabled` is on (default OFF; the route
+  // refuses it while off whatever the page draws).
   _fileBrowserWriteButtons(node, canWrite) {
     if (!canWrite) return '';
     const name = escapeHtml(node.name);
-    const mkdirBtn = node.type === 'directory'
+    const uploadBtn = this._fileBrowserUploadEnabled()
       ? `<button type="button" class="file-tree-upload" title="Upload files" aria-label="Upload files to ${name}">&#x2191;</button>`
+      : '';
+    const mkdirBtn = node.type === 'directory'
+      ? uploadBtn
         + `<button type="button" class="file-tree-mkdir" title="New folder" aria-label="New folder in ${name}">+</button>`
       : '';
     return `${mkdirBtn}<button type="button" class="file-tree-rename" title="Rename" aria-label="Rename ${name}">&#x270E;</button>`;
@@ -3860,12 +3867,29 @@ Object.assign(CodemanApp.prototype, {
     if (state.ownerSessionId === owner) await this._reloadFileBrowserKeepingQuery();
   },
 
+  // The synced opt-in for the Files panel upload, read from the merged settings like
+  // approvalsInboxEnabled. Only an explicit true turns it on.
+  _fileBrowserUploadEnabled() {
+    return this.loadAppSettingsFromStorage?.()?.filesPanelUploadEnabled === true;
+  },
+
+  // The header's upload button follows the setting too: hidden while it is off. Called on each
+  // render of the listing and from applyHeaderVisibilitySettings() (boot and every settings save).
+  _syncFileBrowserUploadButton() {
+    const btn = this.$?.('fileBrowserUploadBtn');
+    if (btn) btn.hidden = !this._fileBrowserUploadEnabled();
+  },
+
   // Upload: pick files and send each to POST .../files/upload (one file per request, the server
   // takes one), into `parentPath` or the listing's root. The server keeps each file's own name,
   // refuses an existing one, and takes only images and documents; each refusal is reported by name.
   uploadFilesInFileBrowser(sessionId, parentPath) {
     const owner = sessionId || this._ensureFileBrowserState().ownerSessionId || this.activeSessionId;
     if (!owner) return undefined;
+    if (!this._fileBrowserUploadEnabled()) {
+      this.showToast('Upload is off. Turn it on in Settings, under Files panel.', 'error');
+      return undefined;
+    }
     if (!this._fileBrowserCanDelete(owner)) {
       this.showToast('Files cannot be uploaded here for this session', 'error');
       return undefined;

@@ -543,6 +543,8 @@ Object.assign(CodemanApp.prototype, {
     document.getElementById('appSettingsAgentInboxPersist').checked = settings.agentInboxPersistEnabled === true;
     // Experimental agent coordination (inspect/stage/submit routes): synced, default OFF.
     document.getElementById('appSettingsAgentCoordination').checked = settings.agentCoordinationEnabled === true;
+    // Files panel upload (POST /api/sessions/:id/files/upload): synced, default OFF.
+    document.getElementById('appSettingsFilesPanelUpload').checked = settings.filesPanelUploadEnabled === true;
     // Custom Model Endpoint Profiles: synced, default OFF. The toggle governs both
     // the Run-menu picker's generated entries and this settings panel's visibility;
     // the endpoint list itself is server state, loaded on demand below.
@@ -3157,6 +3159,7 @@ Object.assign(CodemanApp.prototype, {
       ...this._configBackupRetentionPayload(_prev),
       agentInboxPersistEnabled: document.getElementById('appSettingsAgentInboxPersist').checked,
       agentCoordinationEnabled: document.getElementById('appSettingsAgentCoordination').checked,
+      filesPanelUploadEnabled: document.getElementById('appSettingsFilesPanelUpload').checked,
       readMyMindEnabled: document.getElementById('appSettingsReadMyMind').checked,
       ultracodeFloatingWindows: document.getElementById('appSettingsUltracodeFloatingWindows').checked,
       showMultiMonitorButton: document.getElementById('appSettingsShowMultiMonitorButton').checked,
@@ -4708,6 +4711,8 @@ Object.assign(CodemanApp.prototype, {
   applyHeaderVisibilitySettings() {
     const settings = this.loadAppSettingsFromStorage();
     const defaults = this.getDefaultSettings();
+    // Files panel upload (synced, default OFF): the panel header's button follows the setting.
+    this._syncFileBrowserUploadButton?.();
 
     // Tab pop-out (open-in-new-window) button: opt-in (App Settings → Tab Bar,
     // default OFF, per-device). Mirrored as a class on <html>: styles.css hides

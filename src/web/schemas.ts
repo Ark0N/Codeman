@@ -1715,6 +1715,13 @@ export const SettingsUpdateSchema = z
      */
     agentCoordinationEnabled: z.boolean().optional(),
     /**
+     * Files panel upload (`POST /api/sessions/:id/files/upload`, file-routes.ts): a file saved
+     * under its own name in a folder the user picks. SYNCED, default OFF: it writes wherever the
+     * user points it, so it is opt-in. While OFF the route answers 403 before it reads the body,
+     * and the panel draws no upload button.
+     */
+    filesPanelUploadEnabled: z.boolean().optional(),
+    /**
      * Read My Mind predictor model override. Empty/absent = the AI-checker
      * default (opus: prediction quality is the product and it runs only on an
      * explicit press). Shell-safety is validated again at spawn time.
