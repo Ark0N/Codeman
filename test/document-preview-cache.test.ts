@@ -2,6 +2,13 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { execFile } from 'node:child_process';
 import fs from 'node:fs/promises';
 import { clearDocumentPreviewCache, getOfficePreviewPdfPath } from '../src/document-preview-cache.js';
+import { resolveOfficeConverterBin } from '../src/office-converter-runtime.js';
+
+// The converter runs the binary the shared resolver picks (the one `codeman doctor` checks).
+vi.mock('../src/office-converter-runtime.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../src/office-converter-runtime.js')>()),
+  resolveOfficeConverterBin: vi.fn(async () => '/usr/bin/libreoffice'),
+}));
 
 vi.mock('node:child_process', () => ({
   execFile: vi.fn((_cmd, _args, _options, callback) => {
@@ -25,11 +32,15 @@ vi.mock('node:fs/promises', () => ({
 const mockedExecFile = vi.mocked(execFile);
 const mockedStat = vi.mocked(fs.stat);
 const mockedRename = vi.mocked(fs.rename);
+const mockedReaddir = vi.mocked(fs.readdir);
+const mockedResolveBin = vi.mocked(resolveOfficeConverterBin);
 
 describe('document-preview-cache', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     clearDocumentPreviewCache();
+    mockedResolveBin.mockImplementation(async () => '/usr/bin/libreoffice');
+    mockedReaddir.mockImplementation((async () => ['deck.pdf']) as never);
 
     let cachedPdfExists = false;
     mockedStat.mockImplementation(async (path) => {
@@ -66,7 +77,7 @@ describe('document-preview-cache', () => {
     expect(thirdPath).toBe(firstPath);
     expect(mockedExecFile).toHaveBeenCalledTimes(1);
     expect(mockedExecFile).toHaveBeenCalledWith(
-      'soffice',
+      '/usr/bin/libreoffice',
       expect.arrayContaining([
         '--headless',
         '--convert-to',
@@ -100,10 +111,34 @@ describe('document-preview-cache', () => {
     expect(decodedCommand).toContain('$output = ');
     expect(decodedCommand).toContain('.pdf');
     expect(mockedExecFile).not.toHaveBeenCalledWith(
-      'soffice',
+      '/usr/bin/libreoffice',
       expect.any(Array),
       expect.any(Object),
       expect.any(Function)
     );
+  });
+
+  it('returns no preview when LibreOffice exits 0 but writes no PDF', async () => {
+    // The real binary does exactly this: "Error: source file could not be loaded", exit 0.
+    mockedReaddir.mockImplementation((async () => ['profile']) as never);
+    mockedExecFile.mockImplementation((_cmd, _args, _options, callback) => {
+      setTimeout(() => callback(null, { stdout: '', stderr: 'Error: source file could not be loaded\n' }), 1);
+      return {} as never;
+    });
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+    await expect(getOfficePreviewPdfPath('/tmp/broken.pptx', 'pptx')).resolves.toBeNull();
+    expect(mockedRename).not.toHaveBeenCalled();
+    expect(warn.mock.calls.flat().join(' ')).toContain('source file could not be loaded');
+    warn.mockRestore();
+  });
+
+  it('spawns nothing when no LibreOffice binary resolves', async () => {
+    mockedResolveBin.mockImplementation(async () => null);
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+    await expect(getOfficePreviewPdfPath('/tmp/deck.pptx', 'pptx')).resolves.toBeNull();
+    expect(mockedExecFile).not.toHaveBeenCalled();
+    warn.mockRestore();
   });
 });

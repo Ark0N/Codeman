@@ -64,6 +64,16 @@ moved outside Codeman. Re-link the case, or create it again.
 That is the default behaviour, not a failure. Codeman binds `127.0.0.1`. See
 [Remote Access](Remote-Access).
 
+### Word or PowerPoint files never show a preview
+
+Previews of `.docx` and `.pptx` files are converted to PDF by LibreOffice, and LibreOffice
+exits as if it succeeded even when it cannot convert anything. Run `codeman doctor`: it
+converts a small test file with the same LibreOffice binary previews use (`libreoffice`,
+then `soffice`, the first one on the `PATH`), and if no PDF comes out the LibreOffice row
+reads `not usable` with LibreOffice's own error on a `problem:` line. A version number alone
+does not mean conversions work. Reinstall LibreOffice, or make sure the first `libreoffice`
+or `soffice` on the server's `PATH` is a working one.
+
 ## Reaching the interface
 
 ### The dashboard will not load from another device

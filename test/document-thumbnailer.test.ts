@@ -4,6 +4,12 @@ import fs from 'node:fs/promises';
 import { generateFirstPageThumbnail } from '../src/document-thumbnailer.js';
 import { clearDocumentPreviewCache } from '../src/document-preview-cache.js';
 
+// The Office path resolves its LibreOffice binary through the shared resolver; keep it off the PATH here.
+vi.mock('../src/office-converter-runtime.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../src/office-converter-runtime.js')>()),
+  resolveOfficeConverterBin: vi.fn(async () => '/usr/bin/libreoffice'),
+}));
+
 vi.mock('node:child_process', () => ({
   execFile: vi.fn((_cmd, _args, _options, callback) => {
     callback(null, { stdout: '', stderr: '' });

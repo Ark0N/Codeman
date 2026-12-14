@@ -11,6 +11,7 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { enabledClis } from './cli-registry/registry.js';
 import { compileVersionRegex } from './cli-registry/patterns.js';
+import { OFFICE_CONVERTER_BINS } from './office-converter.js';
 
 export type ProbeEnvironment = 'linux' | 'darwin' | 'win32' | 'wsl';
 
@@ -201,7 +202,9 @@ export function dependencyRegistry(): ToolDependency[] {
       resolvers: [
         {
           match: ['linux', 'darwin', 'wsl'],
-          resolver: { kind: 'path', bins: ['libreoffice', 'soffice'], versionArg: '--version' },
+          // The converter's own list (config/office-converter.ts): doctor and document
+          // preview must resolve the same binary, in the same order.
+          resolver: { kind: 'path', bins: [...OFFICE_CONVERTER_BINS], versionArg: '--version' },
         },
       ],
       installHint: { linux: 'sudo apt install libreoffice', darwin: 'brew install --cask libreoffice' },

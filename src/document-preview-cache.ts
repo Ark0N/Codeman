@@ -7,9 +7,9 @@ import { execFile } from 'node:child_process';
 import fs from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, dirname, extname, join } from 'node:path';
-import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import { runWithConversionLimit } from './document-conversion-limiter.js';
+import { officeConvertArgs, resolveOfficeConverterBin } from './office-converter-runtime.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -231,6 +231,13 @@ async function convertWordDocumentToCachedPdf(filePath: string, cachePath: strin
 }
 
 async function convertLibreOfficeDocumentToCachedPdf(filePath: string, cachePath: string): Promise<string | null> {
+  // The same binary `codeman doctor` checks, not whatever a bare `soffice` finds first.
+  const bin = await resolveOfficeConverterBin();
+  if (!bin) {
+    console.warn(`[DocumentPreviewCache] No LibreOffice converter found on the PATH for ${filePath}`);
+    return null;
+  }
+
   let workDir: string | undefined;
   try {
     await fs.mkdir(DOCUMENT_PREVIEW_CACHE_DIR, { recursive: true });
@@ -239,29 +246,26 @@ async function convertLibreOfficeDocumentToCachedPdf(filePath: string, cachePath
     const profileDir = join(outDir, 'profile');
     await fs.mkdir(profileDir, { recursive: true });
 
-    await runWithConversionLimit(() =>
-      execFileAsync(
-        'soffice',
-        [
-          '--headless',
-          '--nologo',
-          '--nofirststartwizard',
-          `-env:UserInstallation=${pathToFileURL(profileDir).href}`,
-          '--convert-to',
-          'pdf',
-          '--outdir',
-          outDir,
-          filePath,
-        ],
-        {
-          timeout: OFFICE_CONVERSION_TIMEOUT_MS,
-          maxBuffer: 1024 * 1024,
-        }
-      )
+    const { stderr } = await runWithConversionLimit(() =>
+      execFileAsync(bin, officeConvertArgs(profileDir, outDir, filePath), {
+        timeout: OFFICE_CONVERSION_TIMEOUT_MS,
+        maxBuffer: 1024 * 1024,
+      })
     );
 
+    // LibreOffice exits 0 when a conversion fails, so only a PDF in outDir counts.
     const converted = (await fs.readdir(outDir)).find((name) => name.toLowerCase().endsWith('.pdf'));
-    if (!converted) return null;
+    if (!converted) {
+      const said = String(stderr ?? '')
+        .split(/\r?\n/)
+        .map((line) => line.trim())
+        .filter(Boolean)
+        .pop();
+      console.warn(
+        `[DocumentPreviewCache] LibreOffice (${bin}) produced no PDF for ${filePath}${said ? `: ${said}` : ''}`
+      );
+      return null;
+    }
 
     await fs.rename(join(workDir, converted), cachePath);
     await pruneDocumentPreviewCache(DOCUMENT_PREVIEW_CACHE_DIR);

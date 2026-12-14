@@ -13,6 +13,7 @@
 import { columnWidths, padStyled } from '../cli-style.js';
 import type { ProbeEnvironment, ToolCategory } from '../config/dependency-registry.js';
 import type { ToolResult, ToolStatus } from './dependency-checker.js';
+import type { OfficeConverterVerdict } from '../office-converter-runtime.js';
 
 const CATEGORY_ORDER: ToolCategory[] = ['core', 'office', 'other'];
 
@@ -55,8 +56,26 @@ function statusText(r: ToolResult): string {
   if (r.status === 'ok') return r.version ?? 'installed';
   if (r.status === 'outdated') return `${r.version ?? '?'} (below minimum)`;
   if (r.status === 'skipped') return 'n/a';
-  if (r.status === 'error') return 'version error';
+  // A tool that printed a version can still fail its capability check (LibreOffice's test conversion).
+  if (r.status === 'error') return r.version ? `${r.version} (not usable)` : 'version error';
   return 'not found';
+}
+
+/**
+ * Refine the LibreOffice row with the result of a real test conversion
+ * (`probeOfficeConverter()`), so a binary that prints a version but converts
+ * nothing is not reported green. Pure: the synchronous probe engine never
+ * spawns a conversion, so the async `doctor` command applies this after
+ * `checkAll`. Only an otherwise `ok` row changes (a missing or skipped one is
+ * left as it is), and its path becomes the binary the probe actually ran.
+ */
+export function applyOfficeConverterProbe(results: ToolResult[], verdict: OfficeConverterVerdict | null): ToolResult[] {
+  if (!verdict || verdict.usable) return results;
+  return results.map((r) =>
+    r.id === 'libreoffice' && r.status === 'ok'
+      ? { ...r, status: 'error' as ToolStatus, reason: verdict.reason, path: verdict.bin ?? r.path }
+      : r
+  );
 }
 
 export function computeExitCode(results: ToolResult[]): number {
@@ -84,6 +103,7 @@ export function renderTable(
       const detail = r.path ? `  ${style.path(r.path)}` : '';
       lines.push(`  ${style.glyph(r, glyph(r))} ${label} ${status}${detail}`.trimEnd());
       if (r.usedBy.length) lines.push(style.meta(`        used by: ${r.usedBy.join(', ')}`));
+      if (r.status === 'error' && r.reason) lines.push(style.meta(`        problem: ${r.reason}`));
       if (r.installHint) lines.push(style.meta(`        install: ${r.installHint}`));
     }
     lines.push('');
