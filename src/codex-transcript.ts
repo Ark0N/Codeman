@@ -40,11 +40,17 @@
  * The shapes, the injected-context rule and the store location live in
  * `codex-rollout-format.ts`, shared with the offline reader `local-history.ts`.
  *
+ * ## Reboot restore
+ *
+ * `resolveCodexPaneThreads()` reuses the same listing, head reader, parser and
+ * identity cache to name the thread each dead codex pane was holding, exactly or
+ * not at all, for `planRebootRestore()`.
+ *
  * @module codex-transcript
  */
 
-import { open, readdir, stat } from 'node:fs/promises';
-import { join } from 'node:path';
+import { open, readdir, realpath, stat } from 'node:fs/promises';
+import { basename, join } from 'node:path';
 
 import {
   codexMessageFromLine,
@@ -390,6 +396,198 @@ export function codexThreadBySessionId(rows: CodexHistorySession[]): Map<string,
     const owner = /^codeman_(.+)$/.exec(row.originator ?? '')?.[1];
     if (owner && !out.has(owner)) out.set(owner, row.sessionId);
   }
+  return out;
+}
+
+/** One dead codex pane whose conversation a reboot restore would resume. */
+export interface CodexPaneThreadRequest {
+  /** The Codeman session id: the pane stamped `codeman_<sessionId>` into every rollout it created. */
+  sessionId: string;
+  /** The session's workspace. The rollout's own `cwd` must name the same directory. */
+  workingDir: string;
+  /** When the session was created, in ms. A rollout the pane created cannot be older. */
+  createdAt: number;
+  /** The thread the pane was launched to resume (`codexConfig.resumeSessionId`), if any. */
+  resumeId?: string;
+}
+
+/**
+ * Read budgets for {@link resolveCodexPaneThreads}. Prefix reads are the cheap
+ * negative test (a few KiB per rollout); head reads are the full `HEAD_BYTES`
+ * window the identity is parsed from. A request still undecided when either runs
+ * out resolves to `null`, never to a guess.
+ */
+export interface CodexPaneThreadBudget {
+  maxPrefixReads: number;
+  maxHeadReads: number;
+}
+
+/**
+ * Sized on a synthetic store of 36,000 rollouts (ten times a real one) with real-sized
+ * `session_meta` lines: a pane whose rollout was written shortly before the reboot is
+ * found within a few hundred prefix reads, and a pane the store holds nothing for stops
+ * at 5,000, about 3 s with a cold page cache, most of it listing the store.
+ */
+export const DEFAULT_CODEX_PANE_THREAD_BUDGET: Readonly<CodexPaneThreadBudget> = {
+  maxPrefixReads: 5_000,
+  maxHeadReads: 512,
+};
+
+/**
+ * Enough to hold `session_meta`'s keys up to and including `originator`, which
+ * real rollouts put 200 to 650 bytes in (codex 0.120 to 0.175); the base
+ * instructions follow it. A rollout whose prefix does not show the key falls
+ * through to a full head read rather than being judged on this window.
+ */
+const PREFIX_BYTES = 4096;
+
+/** A rollout created by a pane cannot predate the pane by more than clock skew. */
+const PANE_CLOCK_SKEW_MS = 60_000;
+
+const CODEX_THREAD_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** Same directory: the exact spelling, or two spellings that resolve to one real path. */
+async function sameDirectory(a: string, b: string): Promise<boolean> {
+  if (a === b) return true;
+  const [ra, rb] = await Promise.all([realpath(a).catch(() => null), realpath(b).catch(() => null)]);
+  return ra !== null && ra === rb;
+}
+
+/**
+ * Which codex thread each dead pane was holding, for reboot restore. One walk of
+ * the store answers every request.
+ *
+ * The answer is EXACT or it is `null`. Two kinds of evidence count, and nothing
+ * else does (never the newest rollout in a directory, never cwd alone):
+ *
+ *  - a rollout whose `session_meta.originator` is this pane's `codeman_<id>`
+ *    (codex stamps CODEX_INTERNAL_ORIGINATOR_OVERRIDE there), not older than the
+ *    session, and not a sub-agent thread codex spawned for itself;
+ *  - the rollout of the thread the pane was launched to resume, found by its
+ *    file name, because a resumed rollout keeps its original `session_meta`.
+ *
+ * When both exist, or `/new` inside the TUI left several owned rollouts, the
+ * pane was on the one written last, which is the rule `codexThreadBySessionId()`
+ * applies. Two candidates written in the same millisecond, a candidate whose
+ * `cwd` is another directory, or a budget that ran out before the store was
+ * read far enough back all answer `null`, and the session is not offered.
+ *
+ * Bounded: the walk stops at the oldest session's creation time (minus clock
+ * skew), owned rollouts are recognised from a {@link PREFIX_BYTES} prefix, and
+ * only a prefix that names a pending pane, or does not show the key at all,
+ * costs a full head read.
+ */
+export async function resolveCodexPaneThreads(
+  requests: readonly CodexPaneThreadRequest[],
+  budget: CodexPaneThreadBudget = DEFAULT_CODEX_PANE_THREAD_BUDGET
+): Promise<Map<string, string | null>> {
+  const out = new Map<string, string | null>(requests.map((r) => [r.sessionId, null]));
+  if (requests.length === 0) return out;
+
+  const files = await listRollouts(codexSessionsRoot());
+  let prefixReads = 0;
+  let headReads = 0;
+
+  // Read once per call even when the shared cache declines it (a rollout with no
+  // prompt yet), so verifying a candidate never costs a second head read.
+  const readThisCall = new Map<string, RolloutIdentity>();
+  const identityOf = async (file: { path: string; size: number }): Promise<RolloutIdentity | null> => {
+    const known = readThisCall.get(file.path) ?? identityCache.get(file.path);
+    if (known) return known;
+    if (headReads >= budget.maxHeadReads) return null;
+    headReads++;
+    const identity = parseIdentity(await readHead(file.path, HEAD_BYTES));
+    if (shouldCacheIdentity(identity, file.size)) identityCache.set(file.path, identity);
+    readThisCall.set(file.path, identity);
+    return identity;
+  };
+
+  interface Pending {
+    req: CodexPaneThreadRequest;
+    floor: number;
+    needle: string;
+    originator: string;
+    /** The newest owned rollout seen so far. */
+    best?: { path: string; size: number; mtimeMs: number; threadId: string };
+    /** A second owned rollout with the same mtime as `best`. */
+    tie: boolean;
+    /** Owned rollouts older than `best` cannot change the answer. */
+    settled: boolean;
+  }
+  const pending: Pending[] = requests.map((req) => ({
+    req,
+    floor: req.createdAt - PANE_CLOCK_SKEW_MS,
+    needle: `"originator":"codeman_${req.sessionId}"`,
+    originator: `codeman_${req.sessionId}`,
+    tie: false,
+    settled: false,
+  }));
+
+  // Owned rollouts, newest first. `exhaustedAt` is the mtime of the rollout a
+  // budget ran out on: a request that rollout could still have changed answers null.
+  let exhaustedAt: number | undefined;
+  for (const file of files) {
+    const open = pending.filter((p) => !p.settled && file.mtimeMs >= p.floor);
+    for (const p of open) {
+      if (p.best && file.mtimeMs < p.best.mtimeMs) p.settled = true;
+    }
+    const live = open.filter((p) => !p.settled);
+    if (live.length === 0) {
+      if (pending.every((p) => p.settled || file.mtimeMs < p.floor)) break;
+      continue;
+    }
+    if (prefixReads >= budget.maxPrefixReads) {
+      exhaustedAt = file.mtimeMs;
+      break;
+    }
+    prefixReads++;
+    const prefix = await readHead(file.path, PREFIX_BYTES);
+    const firstLine = prefix.split('\n', 1)[0];
+    const showsOriginator = firstLine.includes('"type":"session_meta"') && firstLine.includes('"originator":"');
+    if (showsOriginator && !live.some((p) => firstLine.includes(p.needle))) continue;
+
+    const identity = await identityOf(file);
+    if (!identity) {
+      exhaustedAt = file.mtimeMs;
+      break;
+    }
+    if (identity.threadSource === 'subagent' || !identity.threadId) continue;
+    const owner = live.find((p) => p.originator === identity.originator);
+    if (!owner) continue;
+    if (!owner.best) {
+      owner.best = { path: file.path, size: file.size, mtimeMs: file.mtimeMs, threadId: identity.threadId };
+    } else if (identity.threadId !== owner.best.threadId) {
+      owner.tie = true; // same mtime as `best`, or it would have settled above
+    }
+  }
+
+  for (const p of pending) {
+    if (exhaustedAt !== undefined && !p.settled && exhaustedAt >= p.floor) continue;
+    if (p.tie) continue;
+
+    const candidates: Array<{ path: string; size: number; mtimeMs: number; threadId: string }> = [];
+    if (p.best) candidates.push(p.best);
+    const resumeId = p.req.resumeId;
+    if (resumeId && CODEX_THREAD_ID.test(resumeId)) {
+      const named = files.filter((f) => basename(f.path).endsWith(`-${resumeId}.jsonl`));
+      if (named.length > 1) continue; // two files claim one thread id
+      if (named.length === 1 && named[0].path !== p.best?.path) {
+        candidates.push({ ...named[0], threadId: resumeId });
+      }
+    }
+    if (candidates.length === 0) continue;
+    candidates.sort((a, b) => b.mtimeMs - a.mtimeMs);
+    const chosen = candidates[0];
+    if (candidates.length > 1 && candidates[1].mtimeMs === chosen.mtimeMs) continue;
+
+    // Verified from the rollout itself, whichever way it was found.
+    const identity = await identityOf(chosen);
+    if (!identity || identity.threadId !== chosen.threadId || identity.threadSource === 'subagent') continue;
+    if (!CODEX_THREAD_ID.test(chosen.threadId)) continue;
+    if (!identity.cwd || !(await sameDirectory(identity.cwd, p.req.workingDir))) continue;
+    out.set(p.req.sessionId, chosen.threadId);
+  }
+
   return out;
 }
 

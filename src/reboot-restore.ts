@@ -37,7 +37,7 @@
  * pane died outright.
  *
  * @dependencies types (SessionState), config/cli-registry
- * @consumedby web/server (plan build at boot), web/routes/reboot-restore-routes
+ * @consumedby web/server (plan build at boot, with codex-transcript's thread ids), web/routes/reboot-restore-routes
  *
  * @module reboot-restore
  */
@@ -110,6 +110,44 @@ export function resolveResumeConversationId(state: SessionState): string {
   return chainTail || state.resumeSessionId || state.id;
 }
 
+/** The record's `<Mode>Config` object, where the registry says this CLI keeps one. */
+function legacyConfigOf(state: SessionState): { field: string; key: string; bag?: Record<string, unknown> } | null {
+  const entry = getCli(state.mode ?? 'claude');
+  const field = entry?.launch.legacyConfigField;
+  if (!entry || !field) return null;
+  const raw = (state as unknown as Record<string, unknown>)[field];
+  return {
+    field,
+    // The registry's `resumeId` param, under the legacy name that object spells it with.
+    key: entry.launch.legacyConfigAliases?.resumeId ?? 'resumeId',
+    bag: raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : undefined,
+  };
+}
+
+/**
+ * The conversation a record's own `<Mode>Config` says the pane was launched to
+ * resume (`codexConfig.resumeSessionId` for codex), or undefined.
+ */
+export function legacyResumeIdFor(state: SessionState): string | undefined {
+  const legacy = legacyConfigOf(state);
+  const value = legacy?.bag?.[legacy.key];
+  return typeof value === 'string' && value ? value : undefined;
+}
+
+/**
+ * The `Session` constructor fields that make a rebuilt pane resume `conversationId`.
+ *
+ * A CLI that keeps its launch params in a `<Mode>Config` object gets the record's
+ * object back with the resume param set in it, so its model, effort and the rest
+ * are relaunched as they were (the caller clamps the privileged ones for the
+ * owner); claude, which declares none, takes the top-level `resumeSessionId`.
+ */
+export function resumeLaunchFields(state: SessionState, conversationId: string): Record<string, unknown> {
+  const legacy = legacyConfigOf(state);
+  if (!legacy) return { resumeSessionId: conversationId };
+  return { [legacy.field]: { ...legacy.bag, [legacy.key]: conversationId } };
+}
+
 /**
  * Why one session was passed over. Reported for logging and shown to the user.
  *
@@ -129,6 +167,8 @@ export interface RebootRestoreRejection {
     | 'remote-or-docker'
     | 'adopted'
     | 'unsupported-mode'
+    /** The CLI keeps a store the caller can read, and it did not name this pane's conversation exactly. */
+    | 'conversation-unknown'
     | 'no-working-dir'
     | 'workspace-missing'
     | 'workspace-forbidden'
@@ -171,11 +211,18 @@ export interface RebootRestorePlan {
  *   session can outlive its deleted repo, and rebuilding one there would scaffold
  *   an empty tree. The caller owns the disk access; the click re-checks, because
  *   a repo can be deleted between the boot and the click.
+ * @param nativeConversationIds The conversation each dead pane of a CLI whose
+ *   history is NOT the claude-jsonl store was holding, read by the caller from
+ *   that CLI's own store (codex today: `resolveCodexPaneThreads()`). An id means
+ *   the store named the pane's conversation exactly; `null` means the caller
+ *   looked and could not, and the session is not offered; a session the map does
+ *   not mention is a CLI the caller has no reader for.
  */
 export function planRebootRestore(
   deadSessionIds: readonly string[],
   persisted: Readonly<Record<string, SessionState>>,
-  workspaceExists: (workingDir: string) => boolean
+  workspaceExists: (workingDir: string) => boolean,
+  nativeConversationIds: ReadonlyMap<string, string | null> = new Map()
 ): RebootRestorePlan {
   const restore: RebootRestoreEntry[] = [];
   const skipped: RebootRestoreRejection[] = [];
@@ -236,12 +283,23 @@ export function planRebootRestore(
       skipped.push({ sessionId, reason: 'adopted' });
       continue;
     }
-    // Capability, not a CLI id: this pass resumes by handing the CLI a conversation
-    // id through the top-level `resumeSessionId`, which only a CLI whose history the
-    // claude-jsonl reader understands can consume that way. Others carry their thread
-    // id in their own `<Mode>Config`, which this pass does not thread through.
-    if (getCli(state.mode ?? 'claude')?.capabilities.transcript !== 'claude-jsonl') {
+    // Capability, not a CLI id. A claude-jsonl CLI resumes from the record alone
+    // (`resolveResumeConversationId()`). Any other CLI is offered only when the caller
+    // read its own store and named the conversation (`nativeConversationIds`); the
+    // route then hands the id to the CLI through its `<Mode>Config` resume param.
+    const nativeConversationId = nativeConversationIds.get(sessionId);
+    if (
+      getCli(state.mode ?? 'claude')?.capabilities.transcript !== 'claude-jsonl' &&
+      nativeConversationId === undefined
+    ) {
       skipped.push({ sessionId, reason: 'unsupported-mode' });
+      continue;
+    }
+    if (nativeConversationId === null) {
+      // The store had no exact answer: no rollout, two that tie, one in another
+      // directory. Resuming the wrong conversation is worse than not offering one,
+      // and the conversation stays reachable from the Resume list.
+      skipped.push({ sessionId, reason: 'conversation-unknown' });
       continue;
     }
     if (!state.workingDir) {
@@ -258,7 +316,7 @@ export function planRebootRestore(
       workingDir: state.workingDir,
       owner: state.owner,
       mode: state.mode ?? 'claude',
-      resumeConversationId: resolveResumeConversationId(state),
+      resumeConversationId: nativeConversationId ?? resolveResumeConversationId(state),
       state,
     });
   }

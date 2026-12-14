@@ -37,8 +37,13 @@ import {
 } from '../route-helpers.js';
 import { getLocalModelService } from '../../local-model/install-job.js';
 import { rebootRestoreRegistry } from '../reboot-restore-registry.js';
-import { rejectAlreadyLive, type RebootRestoreEntry, type RebootRestoreRejection } from '../../reboot-restore.js';
-import { clampEnvOverridesForOwner } from '../../session-env-clamp.js';
+import {
+  rejectAlreadyLive,
+  resumeLaunchFields,
+  type RebootRestoreEntry,
+  type RebootRestoreRejection,
+} from '../../reboot-restore.js';
+import { clampEnvOverridesForOwner, clampExternalCliBypassForOwner } from '../../session-env-clamp.js';
 import { Session } from '../../session.js';
 import { resolveClaudeModeForUsername } from '../../user-store.js';
 import { getCli } from '../../config/cli-registry/registry.js';
@@ -182,7 +187,18 @@ export function registerRebootRestoreRoutes(app: FastifyInstance, ctx: RebootRes
         try {
           const saved = entry.state;
           const claudeModeConfig = await ctx.getClaudeModeConfig();
+          // How the conversation reaches the CLI is registry data: claude takes the
+          // top-level `resumeSessionId`, a CLI with a `<Mode>Config` object (codex) gets
+          // the record's object back with its resume param set. That object can carry a
+          // bypass switch, so it is re-clamped against the owner's CURRENT grant like the
+          // env overrides below, never replayed from the record.
+          const resumeFields = await clampExternalCliBypassForOwner(
+            saved.owner,
+            resumeLaunchFields(saved, entry.resumeConversationId)
+          );
           const session = new Session({
+            // First, so no field named below can be replaced by what the registry names.
+            ...(resumeFields as Partial<ConstructorParameters<typeof Session>[0]>),
             // The old id is reused on purpose: a pinned record, subagent parents,
             // window states and the lifecycle log all key off it, and the unpinned
             // record is gone, so there is nothing to collide with.
@@ -203,7 +219,6 @@ export function registerRebootRestoreRoutes(app: FastifyInstance, ctx: RebootRes
             // takes its create branch and makes a fresh one.
             claudeMode: await resolveClaudeModeForUsername(claudeModeConfig.claudeMode, saved.owner),
             allowedTools: claudeModeConfig.allowedTools,
-            resumeSessionId: entry.resumeConversationId,
             // Re-resolved against the owner's CURRENT grant, never replayed from the
             // record: a grant held when the record was written may be gone now.
             envOverrides: await clampEnvOverridesForOwner(
