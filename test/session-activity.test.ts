@@ -1007,6 +1007,8 @@ describe("antigravity's work-detection descriptor", () => {
   it('matches every frame of the spinner and every label, on screen and on the wire', () => {
     expect(working().test(AGY_WORKING)).toBe(true);
     expect(working().test(stripAnsi(AGY_SPINNER_FRAME))).toBe(true);
+    expect(working().test('⣻  2/5 steps · Running command...')).toBe(true);
+    expect(working().test(`${AGY_RULE}\n>\n${AGY_RULE}\n${AGY_FOOTER_WORKING}`)).toBe(true);
     for (const frame of ['⣯', '⡿', '⣻', '⣾', '⣷', '⣟', '⢿', '⣽']) {
       for (const label of ['Generating...', 'Working...', 'Loading...']) {
         expect(working().test(`${frame}  ${label}`)).toBe(true);
@@ -1020,6 +1022,9 @@ describe("antigravity's work-detection descriptor", () => {
     expect(working().test('Loading... is what the spinner label reads\n')).toBe(false);
     // An answer that quotes the spinner row mid-line must not hold the tab busy.
     expect(working().test(`  ok\n  it matches \`⣯  Generating...\` in the pane\n${AGY_RULE}\n>\n`)).toBe(false);
+    // Bash and code-search mode hints place `esc to cancel` mid-line, not at column 0.
+    expect(working().test(' activated bash mode · esc to cancel\n')).toBe(false);
+    expect(working().test('activated code search mode · tab/enter to see all results · esc to cancel\n')).toBe(false);
   });
 
   it('names the footer hint the turn end carries, and no working repaint does', () => {
