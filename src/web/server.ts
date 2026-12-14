@@ -128,7 +128,7 @@ import {
 } from './session-listener-wiring.js';
 import { sessionWaits } from './session-wait-registry.js';
 import { intentStore } from '../intent-store.js';
-import { captureCodexRolloutPrompts, codexRolloutPromptReader } from '../readmymind-codex-capture.js';
+import { CodexTurnEndCapture, codexRolloutPromptReader } from '../readmymind-codex-capture.js';
 import { agentInbox } from './agent-inbox.js';
 import { agentInboxPersistence } from './agent-inbox-persistence.js';
 import { AI_CHECK_MODEL } from '../config/ai-defaults.js';
@@ -607,8 +607,12 @@ export class WebServer extends EventEmitter {
   lastResponseFor?: (session: Session, context?: string) => Promise<{ text: string; timestamp?: string }>;
   /** Set by the session routes when they register (see SessionPort): a codex-rollout session's own rollout. */
   private codexRolloutPathFor?: (session: Session, sinceMs?: number) => Promise<string | null>;
-  /** Codex sessions whose turn-end intent capture is running, so an idle that flaps cannot stack reads. */
-  private readonly codexCaptureInFlight = new Set<string>();
+  /** Read My Mind turn-end capture for Codex-rollout sessions (guards and one-in-flight live in it). */
+  private readonly codexTurnEndCapture = new CodexTurnEndCapture({
+    readEnabled: async () => (await this.readSettings()).readMyMindEnabled === true,
+    rolloutPathFor: (session, sinceMs) =>
+      this.codexRolloutPathFor ? this.codexRolloutPathFor(session as Session, sinceMs) : Promise.resolve(null),
+  });
   private discordBridge = new DiscordBridge({
     configDir: getDataDir(),
     fetchImpl: webviewFetch,
@@ -1578,30 +1582,11 @@ export class WebServer extends EventEmitter {
 
   /**
    * Read My Mind intent capture for a session whose CLI keeps a Codex rollout,
-   * run when its turn ends (the session went idle): the prompts appended to the
-   * rollout it owns since the last capture go into the case's profile. Codex has
-   * no transcript watcher and no prompt hook, so this is its counterpart of
-   * `captureIntentPrompt`. Same opt-in. Local sessions only: a remote or Docker
-   * session's rollout is not on this disk, and an adopted one has none of ours.
+   * run when its turn ends (the session went idle). The decision and the
+   * capture are `CodexTurnEndCapture` (readmymind-codex-capture.ts).
    */
   private async captureCodexIntentPrompts(sessionId: string): Promise<void> {
-    const session = this.sessions.get(sessionId);
-    if (!session || getCli(session.mode)?.capabilities.transcript !== 'codex-rollout') return;
-    if (session.remote || session.docker || session.isAdopted || !this.codexRolloutPathFor) return;
-    if (this.codexCaptureInFlight.has(sessionId)) return;
-    this.codexCaptureInFlight.add(sessionId);
-    try {
-      const settings = await this.readSettings();
-      if (settings.readMyMindEnabled !== true) return;
-      // Nothing older than the session can hold a prompt it captures, so the lookup stops there.
-      const rolloutPath = await this.codexRolloutPathFor(session, session.createdAt);
-      if (rolloutPath) await captureCodexRolloutPrompts(session, rolloutPath);
-    } catch {
-      // The session id only: an error here can carry the rollout's path.
-      console.warn(`[IntentStore] Codex capture failed for session ${sessionId}`);
-    } finally {
-      this.codexCaptureInFlight.delete(sessionId);
-    }
+    await this.codexTurnEndCapture.run(this.sessions.get(sessionId));
   }
 
   /** Broadcast `transcript:update` for a session, throttled (see `transcriptUpdateThrottle`). */
@@ -2895,9 +2880,11 @@ export class WebServer extends EventEmitter {
   /**
    * Delete a session's edit history (diffs can hold secrets) once its record is gone: deleted
    * live (`cleanupSession`), deleted as a record only (DELETE route), or cleaned as stale
-   * (startup, `POST /api/cleanup-state`).
+   * (startup, `POST /api/cleanup-state`). Its Read My Mind rollout mark goes at the same moment:
+   * a detach or a pinned session's demoted record keeps both, since the session can come back.
    */
   private forgetEditHistory(sessionId: string): void {
+    intentStore.forgetRolloutMark(sessionId);
     void this.editHistorySync.remove(sessionId).catch((err) => {
       console.warn(`[EditHistory] Removing history of ${sessionId} failed:`, getErrorMessage(err));
     });
@@ -3603,8 +3590,19 @@ export class WebServer extends EventEmitter {
       // route can answer. Pruned against the restored sessions in finalizeRestoredState.
       const restoredMail = agentInboxPersistence.load(await this.getAgentInboxPersistEnabled());
       if (restoredMail > 0) console.log(`[AgentInbox] restored ${restoredMail} pending message(s)`);
+      // Read My Mind capture is never retroactive: an install that has the setting on
+      // but no `captureOnSince` stamp yet is stamped now (intent-store.ts).
+      intentStore.noteCaptureSetting((await this.readSettings()).readMyMindEnabled === true);
       const restored = await this.restoreMuxSessions();
       await this.finalizeRestoredState(restored);
+      // Rollout marks of sessions that no longer exist, after a successful restore only (same keep set as below).
+      if (restored) {
+        intentStore.pruneRolloutMarks([
+          ...this.sessions.keys(),
+          ...Object.keys(this.store.getSessions()),
+          ...rebootRestoreRegistry.list(() => true).map((entry) => entry.sessionId),
+        ]);
+      }
       void this.discordBridge
         .release()
         .then(async () => {

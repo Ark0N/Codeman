@@ -17,8 +17,8 @@ import { registerReadMyMindRoutes } from '../../src/web/routes/readmymind-routes
 import { readMyMindPredictor, type PredictionResult } from '../../src/readmymind-predictor.js';
 import { createRouteTestHarness, type RouteTestHarness } from './_route-test-utils.js';
 import { mkdtempSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { intentStore } from '../../src/intent-store.js';
 
 const SESSION_ID = 'test-session-1';
 
@@ -226,9 +226,11 @@ describe('POST /api/sessions/:id/readmymind on a Codex session', () => {
   const T0 = Date.UTC(2026, 11, 1, 12, 0, 0);
   const iso = (ms: number) => new Date(ms).toISOString();
 
-  /** A rollout with the structure of a real one (synthetic text). */
+  /** A rollout with the structure of a real one (synthetic text), under the temp HOME test/setup.ts removes. */
   function writeRollout(): string {
-    const dir = mkdtempSync(join(tmpdir(), 'rmm-route-codex-'));
+    const home = process.env.HOME;
+    if (!home) throw new Error('test/setup.ts did not set a temp HOME');
+    const dir = mkdtempSync(join(home, 'rmm-route-codex-'));
     const file = join(dir, 'rollout-2026-12-01T12-00-00-00000000-0000-4000-8000-000000000001.jsonl');
     const lines = [
       { timestamp: iso(T0), type: 'session_meta', payload: { cwd: '/work/case', originator: 'codeman_x' } },
@@ -282,6 +284,12 @@ describe('POST /api/sessions/:id/readmymind on a Codex session', () => {
     (harness.ctx as unknown as { codexRolloutPathFor?: unknown }).codexRolloutPathFor = lookup;
     return lookup;
   }
+
+  // Read My Mind switched on before the fixture's prompts (capture is never retroactive).
+  beforeEach(() => {
+    intentStore.noteCaptureSetting(false);
+    intentStore.noteCaptureSetting(true, false, T0 - 1000);
+  });
 
   afterEach(() => {
     vi.restoreAllMocks();

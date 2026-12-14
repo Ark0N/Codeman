@@ -13,6 +13,12 @@
  * session has no transcript watcher, so its prompts come from its rollout
  * (`recordRolloutPrompts`), timestamped by the rollout itself.
  *
+ * Rollout capture reads back in time, so the file also keeps two pieces of
+ * capture state the user never sets: `captureOnSince` (when `readMyMindEnabled`
+ * last turned on; nothing older is taken, so capture is never retroactive) and
+ * `rolloutMarks` (per session, the newest rollout prompt already taken; outside
+ * the 50-prompt FIFO, so another session's prompts cannot push it out).
+ *
  * Prompts can contain secrets, so the state file is written 0600 (same posture
  * as `users.json`) and the store is never fed into `/api/search`.
  *
@@ -90,23 +96,35 @@ export function sanitizePromptText(raw: string): string | null {
  * "continue" spam), FIFO cap applies. Returns a new profile object.
  */
 export function appendPrompt(profile: IntentProfile, entry: IntentPromptEntry): IntentProfile {
+  // Never backwards: a rollout prompt is captured when its turn ENDS, so its timestamp can
+  // be older than a prompt another session recorded meanwhile, and `updatedAt` drives eviction.
+  const updatedAt = Math.max(profile.updatedAt, entry.ts);
   const last = profile.recentPrompts[profile.recentPrompts.length - 1];
   if (last && last.text === entry.text) {
-    return { ...profile, updatedAt: entry.ts };
+    return { ...profile, updatedAt };
   }
   const recentPrompts = [...profile.recentPrompts, entry].slice(-MAX_RECENT_PROMPTS);
-  return { ...profile, recentPrompts, updatedAt: entry.ts };
+  return { ...profile, recentPrompts, updatedAt };
 }
 
 // ========== Store ==========
 
+/** Most per-session rollout marks kept; the oldest go first (a deleted session's mark is pruned anyway). */
+export const MAX_ROLLOUT_MARKS = 1000;
+
 interface IntentStoreFile {
   version: 1;
   profiles: IntentProfile[];
+  /** Epoch ms `readMyMindEnabled` last turned on; absent while it is off. */
+  captureOnSince?: number;
+  /** Per session id: the timestamp of the newest rollout prompt already taken. */
+  rolloutMarks?: Record<string, number>;
 }
 
 export class IntentStore {
   private profiles: Map<string, IntentProfile> | null = null;
+  private captureOnSince: number | null = null;
+  private rolloutMarks = new Map<string, number>();
 
   private get filePath(): string {
     return dataPath('intents.json');
@@ -117,6 +135,61 @@ export class IntentStore {
   /** Drop the in-memory copy so the next call re-reads intents.json (after a config restore replaced it). */
   reload(): void {
     this.profiles = null;
+  }
+
+  /**
+   * Keep `captureOnSince` in step with the `readMyMindEnabled` setting. Called by
+   * `PUT /api/settings` with the merged value and the value before it, and once at
+   * boot (`wasEnabled === enabled`). Turning on stamps now; on with no stamp (an
+   * install that had it on before the stamp existed, or a lost file) stamps now;
+   * off clears it. Writes only when something changed.
+   */
+  noteCaptureSetting(enabled: boolean, wasEnabled: boolean = enabled, now: number = Date.now()): void {
+    this.load();
+    const next = enabled ? (wasEnabled && this.captureOnSince !== null ? this.captureOnSince : now) : null;
+    if (next === this.captureOnSince) return;
+    this.captureOnSince = next;
+    this.persist();
+  }
+
+  /** When capture last turned on, or null while it is off (or never stamped). */
+  getCaptureOnSince(): number | null {
+    this.load();
+    return this.captureOnSince;
+  }
+
+  /**
+   * The oldest moment a rollout prompt may come from to be captured: capture is
+   * on (the caller checked), so a missing stamp is stamped now rather than read
+   * as "since forever".
+   */
+  captureFloor(now: number = Date.now()): number {
+    this.load();
+    if (this.captureOnSince === null) {
+      this.captureOnSince = now;
+      this.persist();
+    }
+    return this.captureOnSince;
+  }
+
+  /** Drop a session's rollout mark (the session was deleted). */
+  forgetRolloutMark(sessionId: string): void {
+    this.load();
+    if (this.rolloutMarks.delete(sessionId)) this.persist();
+  }
+
+  /** Keep only the rollout marks of these sessions (boot, after a successful restore). */
+  pruneRolloutMarks(keep: Iterable<string>): void {
+    this.load();
+    const keepSet = new Set(keep);
+    let changed = false;
+    for (const id of [...this.rolloutMarks.keys()]) {
+      if (!keepSet.has(id)) {
+        this.rolloutMarks.delete(id);
+        changed = true;
+      }
+    }
+    if (changed) this.persist();
   }
 
   /**
@@ -156,10 +229,11 @@ export class IntentStore {
 
   /**
    * Capture prompts read from a session's own rollout. Only prompts newer than
-   * both `floorTs` (the session's start) and the newest prompt this session
-   * already recorded in the profile are taken, so re-reading overlapping
-   * windows, or two readers at once, never records a prompt twice. Returns how
-   * many were recorded.
+   * both `floorTs` (the session's start, or capture turning on) and this
+   * session's rollout mark (the newest prompt it already took) are taken, so
+   * re-reading overlapping windows, or two readers at once, never records a
+   * prompt twice. The mark is kept per session outside the profile's FIFO and
+   * persisted. Returns how many were recorded.
    */
   recordRolloutPrompts(
     owner: string | undefined,
@@ -173,24 +247,28 @@ export class IntentStore {
     const key = deriveIntentKey(owner, dir);
     const profiles = this.load();
     let profile = profiles.get(key) ?? this.emptyProfile(key, dir);
-    let high = floorTs;
-    for (const entry of profile.recentPrompts) {
-      if (entry.sessionId === sessionId && entry.ts > high) high = entry.ts;
-    }
+    const mark = this.rolloutMarks.get(sessionId);
+    let high = Math.max(floorTs, mark ?? -Infinity);
 
     let recorded = 0;
+    let newestSeen = mark;
     for (const prompt of [...prompts].sort((a, b) => a.ts - b.ts)) {
-      if (!(prompt.ts > high) || !isCapturablePrompt(prompt.text)) continue;
+      if (!(prompt.ts > high)) continue;
+      // Past the mark even when it is not kept (a keep-alive, an artifact): it is never looked at again.
+      high = prompt.ts;
+      newestSeen = prompt.ts;
+      if (!isCapturablePrompt(prompt.text)) continue;
       const text = sanitizePromptText(prompt.text);
       if (text === null) continue;
       profile = appendPrompt(profile, { ts: prompt.ts, sessionId, text });
-      high = prompt.ts;
       recorded++;
     }
-    if (recorded === 0) return 0;
-    profiles.set(key, profile);
-    this.evictOverflow(profiles);
-    this.persist();
+    if (newestSeen !== undefined && newestSeen !== mark) this.setRolloutMark(sessionId, newestSeen);
+    if (recorded > 0) {
+      profiles.set(key, profile);
+      this.evictOverflow(profiles);
+    }
+    if (recorded > 0 || newestSeen !== mark) this.persist();
     return recorded;
   }
 
@@ -219,6 +297,23 @@ export class IntentStore {
 
   // ----- Internals -----
 
+  private setRolloutMark(sessionId: string, ts: number): void {
+    this.rolloutMarks.delete(sessionId);
+    this.rolloutMarks.set(sessionId, ts);
+    while (this.rolloutMarks.size > MAX_ROLLOUT_MARKS) {
+      let oldestId: string | null = null;
+      let oldestTs = Infinity;
+      for (const [id, markTs] of this.rolloutMarks) {
+        if (markTs < oldestTs) {
+          oldestTs = markTs;
+          oldestId = id;
+        }
+      }
+      if (oldestId === null) return;
+      this.rolloutMarks.delete(oldestId);
+    }
+  }
+
   private emptyProfile(key: string, workingDir: string): IntentProfile {
     return { key, workingDir, updatedAt: 0, goals: '', recentPrompts: [] };
   }
@@ -234,12 +329,20 @@ export class IntentStore {
   private load(): Map<string, IntentProfile> {
     if (this.profiles) return this.profiles;
     this.profiles = new Map();
+    this.captureOnSince = null;
+    this.rolloutMarks = new Map();
     try {
       if (existsSync(this.filePath)) {
         const parsed = JSON.parse(readFileSync(this.filePath, 'utf-8')) as IntentStoreFile;
         if (parsed && Array.isArray(parsed.profiles)) {
           for (const profile of parsed.profiles) {
             if (profile && typeof profile.key === 'string') this.profiles.set(profile.key, profile);
+          }
+        }
+        if (parsed && Number.isFinite(parsed.captureOnSince)) this.captureOnSince = parsed.captureOnSince as number;
+        if (parsed?.rolloutMarks && typeof parsed.rolloutMarks === 'object') {
+          for (const [id, ts] of Object.entries(parsed.rolloutMarks)) {
+            if (Number.isFinite(ts)) this.rolloutMarks.set(id, ts);
           }
         }
       }
@@ -266,7 +369,12 @@ export class IntentStore {
 
   private persist(): void {
     if (!this.profiles) return;
-    const file: IntentStoreFile = { version: 1, profiles: [...this.profiles.values()] };
+    const file: IntentStoreFile = {
+      version: 1,
+      profiles: [...this.profiles.values()],
+      ...(this.captureOnSince !== null && { captureOnSince: this.captureOnSince }),
+      ...(this.rolloutMarks.size > 0 && { rolloutMarks: Object.fromEntries(this.rolloutMarks) }),
+    };
     const tmpPath = `${this.filePath}.tmp`;
     try {
       // dataPath()'s own mkdir is once-per-process; per-file test HOMEs need this.
