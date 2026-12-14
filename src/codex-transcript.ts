@@ -462,14 +462,19 @@ const PANE_CLOCK_SKEW_MS = 60_000;
 
 const CODEX_THREAD_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-/** Same directory: the exact spelling, or two spellings that resolve to one real path. */
+/**
+ * Same directory: the exact spelling, or two spellings that resolve to one real path.
+ *
+ * Both paths are user-chosen (the session's workspace, and whatever `cwd` the rollout
+ * recorded), and this runs during boot, before the server listens, so neither is touched
+ * with an unbounded call: each is probed bounded first (#516), and anything but a
+ * directory that answered (absent, a file, a mount that stopped answering) is not a
+ * match, so the pane is not offered rather than the boot waiting on a dead mount.
+ */
 async function sameDirectory(a: string, b: string): Promise<boolean> {
+  const [ka, kb] = await Promise.all([probePathKind(a), probePathKind(b)]);
+  if (ka !== 'directory' || kb !== 'directory') return false;
   if (a === b) return true;
-  // Probed bounded first (#516): this runs at boot before the server listens, and a
-  // workspace on a mount that stopped answering must not hold it in an unbounded
-  // realpath. Anything but a directory that answered is no match.
-  const kinds = await Promise.all([probePathKind(a), probePathKind(b)]);
-  if (kinds[0] !== 'directory' || kinds[1] !== 'directory') return false;
   const [ra, rb] = await Promise.all([realpath(a).catch(() => null), realpath(b).catch(() => null)]);
   return ra !== null && ra === rb;
 }
