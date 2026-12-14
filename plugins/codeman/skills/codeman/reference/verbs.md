@@ -675,7 +675,7 @@ Never write goals the user did not state, and never delete the profile
 (`DELETE .../intent`) unless the user asks: it is their memory, not yours. Older
 servers 404 these routes; treat that as "feature absent", not an error.
 
-The same profile feeds a one-shot predictor (claude-mode sessions only; takes 5-90 s
+The same profile feeds a one-shot predictor (claude-mode or Codex sessions only; takes 5-90 s
 and costs real tokens, so call it only when asked or when genuinely deciding what the
 user wants next):
 
@@ -687,7 +687,7 @@ user wants next):
 Each suggestion is `{prompt, why, kind}` (`kind`: `continue` / `verify` / `redirect`).
 To re-run after a miss, pass `{"steer":"…","rejected":["…"]}` with the rejected prompt
 texts. A 409 means a prediction is already running for the session; a 400 means
-non-claude mode. ⚠️ Suggestions are **proposals for the user**: never send one into a
+a mode that is neither claude nor Codex. ⚠️ Suggestions are **proposals for the user**: never send one into a
 session (yours or another's) unless the user explicitly asked you to act on it.
 
 ### 5.13 Messaging claude workers

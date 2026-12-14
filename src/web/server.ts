@@ -128,6 +128,7 @@ import {
 } from './session-listener-wiring.js';
 import { sessionWaits } from './session-wait-registry.js';
 import { intentStore } from '../intent-store.js';
+import { CodexTurnEndCapture, codexRolloutPromptReader } from '../readmymind-codex-capture.js';
 import { agentInbox } from './agent-inbox.js';
 import { agentInboxPersistence } from './agent-inbox-persistence.js';
 import { AI_CHECK_MODEL } from '../config/ai-defaults.js';
@@ -604,6 +605,14 @@ export class WebServer extends EventEmitter {
   /** Two-way Discord bridge (thread per tab); config in discord.json (0600). Idle until enabled in Settings. */
   /** Set by the session routes when they register (see SessionPort). */
   lastResponseFor?: (session: Session, context?: string) => Promise<{ text: string; timestamp?: string }>;
+  /** Set by the session routes when they register (see SessionPort): a codex-rollout session's own rollout. */
+  private codexRolloutPathFor?: (session: Session, sinceMs?: number) => Promise<string | null>;
+  /** Read My Mind turn-end capture for Codex-rollout sessions (guards and one-in-flight live in it). */
+  private readonly codexTurnEndCapture = new CodexTurnEndCapture({
+    readEnabled: async () => (await this.readSettings()).readMyMindEnabled === true,
+    rolloutPathFor: (session, sinceMs) =>
+      this.codexRolloutPathFor ? this.codexRolloutPathFor(session as Session, sinceMs) : Promise.resolve(null),
+  });
   private discordBridge = new DiscordBridge({
     configDir: getDataDir(),
     fetchImpl: webviewFetch,
@@ -1035,6 +1044,7 @@ export class WebServer extends EventEmitter {
       stopTranscriptWatcher: this.stopTranscriptWatcher.bind(this),
       getTranscriptPath: (sessionId: string) => this.transcriptWatchers.get(sessionId)?.getPath() ?? null,
       getReadMyMindModel: this.getReadMyMindModel.bind(this),
+      getReadMyMindEnabled: async () => (await this.readSettings()).readMyMindEnabled === true,
       // InfraPort
       mux: this.mux,
       runSummaryTrackers: this.runSummaryTrackers,
@@ -1439,6 +1449,7 @@ export class WebServer extends EventEmitter {
     this.remoteWake = registerSessionRoutes(this.app, ctx);
     // The routes' ctx is a separate object: take the last-response reader they registered on it (Discord alerts).
     this.lastResponseFor = (ctx as { lastResponseFor?: WebServer['lastResponseFor'] }).lastResponseFor;
+    this.codexRolloutPathFor = (ctx as { codexRolloutPathFor?: WebServer['codexRolloutPathFor'] }).codexRolloutPathFor;
     registerAgentSessionRoutes(this.app, ctx);
     registerRespawnRoutes(this.app, ctx);
     registerRalphRoutes(this.app, ctx);
@@ -1567,6 +1578,15 @@ export class WebServer extends EventEmitter {
     } catch (err) {
       console.warn(`[IntentStore] Capture failed for session ${sessionId}:`, err);
     }
+  }
+
+  /**
+   * Read My Mind intent capture for a session whose CLI keeps a Codex rollout,
+   * run when its turn ends (the session went idle). The decision and the
+   * capture are `CodexTurnEndCapture` (readmymind-codex-capture.ts).
+   */
+  private async captureCodexIntentPrompts(sessionId: string): Promise<void> {
+    await this.codexTurnEndCapture.run(this.sessions.get(sessionId));
   }
 
   /** Broadcast `transcript:update` for a session, throttled (see `transcriptUpdateThrottle`). */
@@ -1766,6 +1786,7 @@ export class WebServer extends EventEmitter {
   ): Promise<void> {
     const session = this.sessions.get(sessionId);
     this.keepWarmService.remove(sessionId);
+    codexRolloutPromptReader.forget(sessionId);
     // A closed session takes its place in the fetch schedule with it: otherwise a detached-and-forgotten id
     // would still count as tracked, and its next run would land on a session that no longer exists.
     this.gitFetchScheduler.remove(sessionId);
@@ -2345,6 +2366,7 @@ export class WebServer extends EventEmitter {
     return {
       broadcast: this.broadcast.bind(this),
       keepWarmSchedule: (id: string) => void this.keepWarmService.schedule(id),
+      captureRolloutIntent: (id: string) => void this.captureCodexIntentPrompts(id),
       batchTerminalData: this.batchTerminalData.bind(this),
       batchTaskUpdate: this.batchTaskUpdate.bind(this),
       broadcastSessionStateDebounced: this.broadcastSessionStateDebounced.bind(this),
@@ -2858,9 +2880,11 @@ export class WebServer extends EventEmitter {
   /**
    * Delete a session's edit history (diffs can hold secrets) once its record is gone: deleted
    * live (`cleanupSession`), deleted as a record only (DELETE route), or cleaned as stale
-   * (startup, `POST /api/cleanup-state`).
+   * (startup, `POST /api/cleanup-state`). Its Read My Mind rollout mark goes at the same moment:
+   * a detach or a pinned session's demoted record keeps both, since the session can come back.
    */
   private forgetEditHistory(sessionId: string): void {
+    intentStore.forgetRolloutMark(sessionId);
     void this.editHistorySync.remove(sessionId).catch((err) => {
       console.warn(`[EditHistory] Removing history of ${sessionId} failed:`, getErrorMessage(err));
     });
@@ -3566,8 +3590,19 @@ export class WebServer extends EventEmitter {
       // route can answer. Pruned against the restored sessions in finalizeRestoredState.
       const restoredMail = agentInboxPersistence.load(await this.getAgentInboxPersistEnabled());
       if (restoredMail > 0) console.log(`[AgentInbox] restored ${restoredMail} pending message(s)`);
+      // Read My Mind capture is never retroactive: an install that has the setting on
+      // but no `captureOnSince` stamp yet is stamped now (intent-store.ts).
+      intentStore.noteCaptureSetting((await this.readSettings()).readMyMindEnabled === true);
       const restored = await this.restoreMuxSessions();
       await this.finalizeRestoredState(restored);
+      // Rollout marks of sessions that no longer exist, after a successful restore only (same keep set as below).
+      if (restored) {
+        intentStore.pruneRolloutMarks([
+          ...this.sessions.keys(),
+          ...Object.keys(this.store.getSessions()),
+          ...rebootRestoreRegistry.list(() => true).map((entry) => entry.sessionId),
+        ]);
+      }
       void this.discordBridge
         .release()
         .then(async () => {

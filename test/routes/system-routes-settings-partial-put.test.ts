@@ -88,6 +88,10 @@ vi.mock('../../src/image-watcher.js', () => ({ imageWatcher }));
 vi.mock('../../src/workflow-run-watcher.js', () => ({ workflowRunWatcher }));
 vi.mock('../../src/web/agent-inbox-persistence.js', () => ({ agentInboxPersistence }));
 
+// Read My Mind's capture floor (intent-store.ts): stamped when the setting turns on, cleared when it turns off.
+const { intentStore } = vi.hoisted(() => ({ intentStore: { noteCaptureSetting: vi.fn() } }));
+vi.mock('../../src/intent-store.js', () => ({ intentStore }));
+
 describe('PUT /api/settings — partial body must not reset service toggles', () => {
   let harness: RouteTestHarness;
 
@@ -99,6 +103,7 @@ describe('PUT /api/settings — partial body must not reset service toggles', ()
       w.__resetRunning(); // running state, not just call records — see makeWatcher
     }
     agentInboxPersistence.setEnabled.mockClear();
+    intentStore.noteCaptureSetting.mockClear();
   });
 
   afterEach(async () => {
@@ -199,5 +204,32 @@ describe('PUT /api/settings — partial body must not reset service toggles', ()
     });
     expect(res.statusCode).toBe(200);
     expect(agentInboxPersistence.setEnabled).toHaveBeenCalledWith(false);
+  });
+
+  describe('Read My Mind capture floor', () => {
+    const put = (payload: Record<string, unknown>) =>
+      harness.app.inject({ method: 'PUT', url: '/api/settings', payload });
+
+    afterEach(() => {
+      delete (EXISTING_SETTINGS as Record<string, unknown>).readMyMindEnabled;
+    });
+
+    it('stamps it when the setting turns on', async () => {
+      expect((await put({ readMyMindEnabled: true })).statusCode).toBe(200);
+      expect(intentStore.noteCaptureSetting).toHaveBeenCalledWith(true, false);
+    });
+
+    it('clears it when the setting turns off', async () => {
+      (EXISTING_SETTINGS as Record<string, unknown>).readMyMindEnabled = true;
+      expect((await put({ readMyMindEnabled: false })).statusCode).toBe(200);
+      expect(intentStore.noteCaptureSetting).toHaveBeenCalledWith(false, true);
+    });
+
+    it('keeps it through a partial PUT that omits the key', async () => {
+      (EXISTING_SETTINGS as Record<string, unknown>).readMyMindEnabled = true;
+      expect((await put({ showPlanUsageLimits: true })).statusCode).toBe(200);
+      // Resolved from `merged`: still on, and on before, so the stamp stays.
+      expect(intentStore.noteCaptureSetting).toHaveBeenCalledWith(true, true);
+    });
   });
 });

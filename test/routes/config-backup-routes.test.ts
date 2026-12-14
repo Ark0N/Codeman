@@ -152,6 +152,25 @@ describe('/api/config-backups', () => {
     }
   });
 
+  it('a restore never takes Read My Mind capture back in time', async () => {
+    settings({ readMyMindEnabled: true });
+    const { app } = await createRouteTestHarness(registerConfigBackupRoutes);
+    intentStore.noteCaptureSetting(false);
+    intentStore.noteCaptureSetting(true, false, 1_000);
+    const id = (await app.inject({ method: 'POST', url: '/api/config-backups' })).json().data.id;
+    // Off, then on again: the stamp moves on. A restore must not bring the old one back.
+    intentStore.noteCaptureSetting(false, true);
+    intentStore.noteCaptureSetting(true, false, 2_000);
+    const before = Date.now();
+    await app.inject({ method: 'POST', url: `/api/config-backups/${id}/restore` });
+    await vi.waitFor(() => expect(intentStore.getCaptureOnSince()).toBeGreaterThanOrEqual(before));
+    // With the restored settings saying off, the stamp is cleared.
+    settings({ readMyMindEnabled: false });
+    const id2 = (await app.inject({ method: 'POST', url: '/api/config-backups' })).json().data.id;
+    await app.inject({ method: 'POST', url: `/api/config-backups/${id2}/restore` });
+    await vi.waitFor(() => expect(intentStore.getCaptureOnSince()).toBeNull());
+  });
+
   it('refuses a custom folder whose parent is missing instead of creating it', async () => {
     settings({ configBackupDir: join(custom, 'no', 'such', 'dir') });
     const { app } = await createRouteTestHarness(registerConfigBackupRoutes);

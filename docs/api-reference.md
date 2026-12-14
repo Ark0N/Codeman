@@ -1429,7 +1429,7 @@ clients other than the one that clicked pick it up without refetching.
 
 Per-case profiles of what the user is trying to accomplish: user/agent-stated
 goals plus the user's recently submitted prompts, captured from the Claude
-session transcript while the opt-in `readMyMindEnabled` setting is on (default
+session transcript, or from a Codex session's own rollout, while the opt-in `readMyMindEnabled` setting is on (default
 OFF). Keyed by owner + workingDir, so the profile survives `/clear`, respawns,
 and session churn. Stored in `~/.codeman/intents.json` (mode 0600); never fed
 into `/api/v1/search`. Design: [`readmymind-plan.md`](readmymind-plan.md);
@@ -1453,7 +1453,9 @@ user guide: [`readmymind.md`](readmymind.md).
   up to 10 strings <= 1000 chars). Answers
   `{ suggestions: { prompt, why, kind }[], durationMs }` with 1-3 suggestions
   (`kind`: `continue` | `verify` | `redirect`; prompts are single-line).
-  Claude-mode sessions only (`400 INVALID_INPUT` otherwise); one prediction in
+  Claude-mode sessions and Codex sessions (a CLI whose transcript is a Codex
+  rollout; the context then comes from the rollout the session owns) only
+  (`400 INVALID_INPUT` otherwise); one prediction in
   flight per session (`409 CONFLICT`); predictor failures answer
   `502 OPERATION_FAILED`. Takes 5-90 s and costs real tokens. Suggestions are
   only ever returned, never sent: submitting one is the caller's explicit act.

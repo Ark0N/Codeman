@@ -99,6 +99,11 @@ interface SessionListenerDeps {
    * recovered pane is attached, so the restored report can arm its timer.
    */
   keepWarmSchedule?(sessionId: string): void;
+  /**
+   * Read My Mind intent capture for a Codex-rollout session: its turn just ended, so the
+   * prompt that started it is in the rollout. The server decides whether it applies.
+   */
+  captureRolloutIntent?(sessionId: string): void;
 }
 
 /**
@@ -274,6 +279,7 @@ export function createSessionListeners(session: Session, deps: SessionListenerDe
       deps.broadcast(SseEvent.SessionIdle, { id: session.id, ...(session.keepAliveTurnActive && { keepAlive: true }) });
       deps.broadcastSessionStateDebounced(session.id);
       deps.keepWarmSchedule?.(session.id);
+      deps.captureRolloutIntent?.(session.id);
       const tracker = deps.getRunSummaryTracker(session.id);
       if (tracker) {
         tracker.recordIdle();

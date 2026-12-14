@@ -76,7 +76,7 @@ output. The other CLIs expose no equivalent.
 | Auto-resume when a usage limit resets             | Yes    | No                                                   |
 | Plan usage chip                                   | Yes    | Codex (limits) and Copilot (monthly premium requests); the others no |
 | Approvals Inbox                                   | Yes    | DeepSeek and Codex as alerts (answer in the terminal); others no |
-| Read My Mind                                      | Yes    | No                                                   |
+| Read My Mind                                      | Yes    | Codex (local sessions, from its own rollout); others no |
 | Ralph loop and its task tracker                   | Yes    | No                                                   |
 | Subagent and team windows                         | Yes    | No                                                   |
 | Model, effort, advisor, and ultracode controls    | Yes    | No                                                   |
@@ -351,7 +351,7 @@ rows are not modelled and read as part of the answer, and `--until stop` is refu
 every hook-less mode.
 
 **Not available.** Auto-resume on a usage limit, the Approvals Inbox, Read My Mind and the
-Ralph tracker, as for the other non-Claude CLIs.
+Ralph tracker, as for most other non-Claude CLIs (Read My Mind also covers Codex).
 
 Guide: [`docs/copilot-integration.md`](https://github.com/Ark0N/Codeman/blob/master/docs/copilot-integration.md).
 

@@ -159,7 +159,7 @@ The right side of the header. Almost all of these are off until you enable them 
 | Plan usage chip        | On, desktop only   | Live subscription usage: Claude (needs its telemetry exporter, which the same setting installs), Codex limits and the Copilot monthly quota. |
 | Session Manager        | Off                | The full session list, live and historical.                                      |
 | Approvals bell         | Off                | Cross-session queue of prompts waiting on a human. Appears only when the count is above zero. Never shown on phones. |
-| Read My Mind 🧠        | Off                | Predicts your next prompt for this case. Claude-only.                            |
+| Read My Mind 🧠        | Off                | Predicts your next prompt for this case. Claude and Codex sessions.              |
 | Attachments            | Off                | Registered external files.                                                       |
 | Away Digest            | Off                | What happened while you were gone.                                               |
 | Last Response          | Off                | Readable view of the agent's last answer, useful on phones.                      |

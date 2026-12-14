@@ -70,6 +70,7 @@ import { AUTH_SESSION_TTL_MS } from '../../config/auth-config.js';
 import { resolveTerminalHistoryConfig } from '../../config/terminal-history.js';
 import { agentInboxPersistence } from '../agent-inbox-persistence.js';
 import { agentInbox } from '../agent-inbox.js';
+import { intentStore } from '../../intent-store.js';
 
 /**
  * Defaults for `POST /api/deepseek/install-profile`.
@@ -1219,6 +1220,11 @@ export function registerSystemRoutes(
       // Agent inbox snapshot (default OFF). From `merged` like the toggles above: a
       // partial PUT that omits the key must not switch it off and delete the file.
       agentInboxPersistence.setEnabled(merged.agentInboxPersistEnabled === true);
+
+      // Read My Mind capture is never retroactive: turning it on stamps the moment, turning it
+      // off clears it (intent-store.ts). From `merged`, compared with the stored value before
+      // this PUT, so a partial PUT that omits the key changes nothing.
+      intentStore.noteCaptureSetting(merged.readMyMindEnabled === true, existing.readMyMindEnabled === true);
 
       // Handle image watcher toggle dynamically
       toggleService((merged.imageWatcherEnabled as boolean) ?? false, imageWatcher, 'Image watcher', () => {
