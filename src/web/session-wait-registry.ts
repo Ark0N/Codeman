@@ -212,6 +212,12 @@ export interface HookCapabilityOptions {
    * infinite-wait-dressed-as-a-timeout this predicate exists to prevent.
    */
   adopted?: boolean;
+  /**
+   * True for a remote-SSH session whose hooks do not reach this server: its pane was
+   * launched without the reverse-forwarded hooks socket (see `remote-hooks.ts`). Read
+   * for `hooks: 'always'` CLIs, which post nothing from another machine without it.
+   */
+  remoteUnhooked?: boolean;
 }
 
 /**
@@ -254,8 +260,8 @@ export function hooksAvailableForMode(mode: SessionMode, options: HookCapability
   switch (getCli(mode)?.capabilities.hooks) {
     case 'always':
       // The CLI installs Codeman's own hooks block into its workspace (claude), so the
-      // signals are unconditional.
-      return true;
+      // signals are unconditional, except from a remote host with no way back here.
+      return options.remoteUnhooked !== true;
     case 'supervised':
       // The CLI REPORTS its own state to a supervisor and Codeman is that supervisor
       // (deepseek, via deepseek-status-shim.ts) — definitive signals rather than inferred
@@ -284,12 +290,14 @@ export function sessionHookOptions(session: {
   deepSeekStatusReporting?: boolean;
   docker?: unknown;
   remote?: unknown;
+  remoteHooksArmed?: boolean;
   adopt?: unknown;
 }): HookCapabilityOptions {
   return {
     deepSeekStatusReporting: session.deepSeekStatusReporting,
     deepSeekBridgeUnreachable: Boolean(session.docker || session.remote),
     adopted: Boolean(session.adopt),
+    remoteUnhooked: Boolean(session.remote) && session.remoteHooksArmed !== true,
   };
 }
 
@@ -391,8 +399,11 @@ export function resolveWaitSignals(
               `a remote host, where the local status bridge cannot reach the harness. Use idle or exit.`
             : `Signal(s) ${rejected.join(', ')} never fire for this deepseek session: its status bridge is off ` +
               `(deepSeekConfig.statusReporting: false), so nothing posts hook events. Use idle or exit.`
-          : `Signal(s) ${rejected.join(', ')} never fire for ${options.mode} sessions (no Claude Code hooks). ` +
-            `Use ${unsupported.has('blocked') ? 'idle or exit' : 'idle, blocked or exit'}.`,
+          : options.remoteUnhooked && getCli(options.mode)?.capabilities.hooks === 'always'
+            ? `Signal(s) ${rejected.join(', ')} never fire for this remote session: its hooks do not reach this ` +
+              `server (see docs/remote-sessions.md). Use ${unsupported.has('blocked') ? 'idle or exit' : 'idle, blocked or exit'}.`
+            : `Signal(s) ${rejected.join(', ')} never fire for ${options.mode} sessions (no Claude Code hooks). ` +
+              `Use ${unsupported.has('blocked') ? 'idle or exit' : 'idle, blocked or exit'}.`,
     };
   }
   return { until: parsed.signals, error: null };

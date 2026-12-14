@@ -47,6 +47,12 @@ export interface MuxSession {
   workingDir: string;
   /** Remote execution metadata for local tmux sessions wrapping SSH */
   remote?: SessionRemote;
+  /**
+   * The remote pane was launched with the reverse-forwarded hooks socket, so this
+   * remote-SSH session's hook events reach the server (`remote-hooks.ts`). Persisted:
+   * the pane's ssh outlives a server restart.
+   */
+  remoteHooks?: boolean;
   /** Docker execution metadata for local tmux sessions wrapping `docker exec` */
   docker?: SessionDocker;
   /**
@@ -437,6 +443,9 @@ export interface TerminalMultiplexer extends EventEmitter {
 
   /** Stop the pane-exit watcher. */
   stopPaneExitWatcher?(): void;
+
+  /** Record whether a remote-SSH session's hook events reach this server. */
+  setRemoteHooks?(sessionId: string, armed: boolean): void;
 
   /** Respawn a dead pane with a fresh command. Returns the new PID or null on failure. */
   respawnPane(options: RespawnPaneOptions): Promise<number | null>;

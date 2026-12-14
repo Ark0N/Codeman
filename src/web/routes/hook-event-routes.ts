@@ -105,6 +105,9 @@ export function registerHookEventRoutes(
     // could never legitimately emit one is now dropped instead of steering another
     // agent's control flow.
     const waitSession = ctx.sessions.get(sessionId);
+    // A real event is the proof that this remote session's hooks arrive, whichever way
+    // they travel (the ssh forward, or a tunnel the user wired up).
+    if (waitSession?.remote) ctx.mux.setRemoteHooks?.(sessionId, true);
     // An approval-only session (omp) reports dialogs and nothing else, so it reaches the
     // `blocked` half of the gate and never the `stop` half.
     const approvalOnly =
@@ -143,7 +146,9 @@ export function registerHookEventRoutes(
     // Whether the conversation moved since the previous prompt. The statusline can adopt a `/clear`
     // successor before this hook arrives, so this hook's own report may show no change.
     const conversationMoved = event === 'prompt_submitted' && takeConversationMove(ctx.sessions.get(sessionId));
-    if (event === 'prompt_submitted' && data && typeof data.session_id === 'string' && data.session_id) {
+    // A remote session's events arrive without a conversation id (remote-hooks-listener.ts).
+    const fromPane = typeof data?.session_id === 'string' && !!data.session_id;
+    if (event === 'prompt_submitted' && data && (fromPane || ctx.sessions.get(sessionId)?.remote)) {
       // Repairs `lastSubmitAt` for a pane driven straight from tmux: it was
       // bumped only by input that flowed through Codeman's own write path, so
       // it read 0 forever for those panes and every consumer of "when did this

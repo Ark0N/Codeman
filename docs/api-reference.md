@@ -233,8 +233,10 @@ default set and echoes the narrowed set back as `wait.until`. Three more places 
 missing even in `claude` mode: a **Docker case** needs
 `CODEMAN_DOCKER_BRIDGE_HOOKS=1`, since a container cannot reach a loopback-bound
 Codeman (without it, only `idle` / `working` / `exit` work); a **remote-SSH
-case** runs the agent on another host, whose hooks may never reach this server at
-all; and a case whose hook config was written by **Codeman < 1.13.0 against an
+session** has `stop` / `blocked` once its hook forward has answered for the current
+connection (see [remote-sessions.md](remote-sessions.md#hook-signals-from-the-remote-host)):
+asking for them explicitly before that, or where it cannot work, is a `400`, while a
+connection that drops afterwards just times out; and a case whose hook config was written by **Codeman < 1.13.0 against an
 `--https` install** carries hook curls without `-k`, which TLS-fail silently (the
 hook line ends in `|| true`). Codeman now writes `curl -sk` and repairs a stale
 case config the next time a session starts in that case. When in doubt, ask for

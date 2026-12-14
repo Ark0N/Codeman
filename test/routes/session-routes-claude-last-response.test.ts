@@ -792,6 +792,22 @@ describe('GET /api/sessions/:id/last-response (claude conversation pinning)', ()
     expect(pane.adoptClaudeSessionId).toHaveBeenCalledWith('after-clear');
   });
 
+  it('never adopts a local conversation for a remote pane, and a remote pane competes for none', async () => {
+    const remote = addPane('pane-1', 'remote-conversation', NOW);
+    Object.assign(remote, { remote: { host: 'vm' } });
+    writeTranscript('local-conversation', 'a local answer', NOW + 500);
+    writeHistory([{ sessionId: 'local-conversation', timestamp: NOW }]);
+
+    expect(await getLastResponse('pane-1')).toEqual({ text: '', timestamp: '' });
+    expect(remote.adoptClaudeSessionId).not.toHaveBeenCalled();
+
+    // A local pane in the same folder is not outbid by the remote pane's closer submit.
+    const local = addPane('pane-2', 'before-clear', NOW + 900);
+    writeTranscript('before-clear', 'answer before clear', NOW - 60_000);
+    await getLastResponse('pane-2');
+    expect(local.adoptClaudeSessionId).toHaveBeenCalledWith('local-conversation');
+  });
+
   it('stays put when the pane has never submitted through Codeman', async () => {
     const pane = addPane('pane-1', 'pane-conversation', 0);
     writeTranscript('pane-conversation', 'my own answer', NOW - 60_000);

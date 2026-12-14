@@ -53,6 +53,22 @@ back in the same live conversation.
 The remote session name is deliberately chosen so that a Codeman **running on the target
 host** will not adopt it as one of its own. Two Codemans, one host, no interference.
 
+## Notifications and waits
+
+A remote Claude session reports when it finishes a turn or needs your approval, like a
+local one: tab alerts, the [Approvals Inbox](Notifications-And-Approvals) and
+`codeman agent wait --until stop` work. The signals come back over the session's own SSH
+connection, so nothing new is opened on your network.
+
+The remote host needs `curl` (7.55 or newer) and an SSH server that allows forwarding
+(`AllowTcpForwarding` must not be `no`). Without them the session works as before, and a
+wait for `stop` is refused straight away instead of hanging. A Claude that was already
+running when you upgraded gets this the next time it is started.
+
+This applies to Claude sessions Codeman launched, not to sessions you attached to, other
+CLIs, or a host with its own `claude` command override. Turning off workspace hooks in
+App Settings turns it off from the next launch or reconnect.
+
 ## Auto-reconnect
 
 A watcher with bounded backoff notices a dead SSH pane and quietly reattaches to the still

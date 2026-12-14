@@ -410,6 +410,61 @@ describe('pinning a conversation onto a relaunch', () => {
 
     expect(calls[0].resumeSessionId).toBeUndefined();
   });
+
+  it('reattaches a remote session once when two callers ask at the same time', async () => {
+    const { mux, calls } = recordingMux();
+    const session = localSession(
+      { remote: { hostId: 'h1', label: 'box', host: 'box', username: 'dev', remotePath: '/tmp' } },
+      mux
+    );
+
+    expect(await Promise.all([session.reattachRemote(), session.reattachRemote()])).toEqual([true, true]);
+    expect(calls).toHaveLength(1);
+    // The next drop reattaches again.
+    await session.reattachRemote();
+    expect(calls).toHaveLength(2);
+  });
+});
+
+describe('a close that lands while the launch is in flight', () => {
+  // `createSession` takes seconds for a remote host (hook prepare, ssh), so a
+  // close can arrive before the mux record it has to deal with exists.
+  async function launchAndClose(detaching: boolean) {
+    const { mux, calls } = vanishedSessionMux();
+    const killed: string[] = [];
+    let session: Session | null = null;
+    Object.assign(mux, {
+      killSession: async (id: string) => {
+        killed.push(id);
+        return true;
+      },
+      createSession: async (options: CreateSessionOptions) => {
+        calls.push(options);
+        session!.markClosing(true, detaching);
+        return muxSession('codeman-recreated');
+      },
+    });
+    session = localSession({}, mux);
+    await expect(session.startInteractive()).rejects.toThrow('being closed');
+    await session.stop(false);
+    return { killed, id: session.id };
+  }
+
+  it('takes the new mux session down on a close', async () => {
+    const { killed, id } = await launchAndClose(false);
+    expect(killed).toEqual([id]);
+  });
+
+  it('leaves it running on a detach', async () => {
+    expect((await launchAndClose(true)).killed).toEqual([]);
+  });
+});
+
+describe('a persisted remote hooks flag', () => {
+  it('counts by itself, so hooks the user forwards work without the listener', () => {
+    const session = localSession({ muxSession: { ...muxSession(), remoteHooks: true } });
+    expect(session.remoteHooksArmed).toBe(true);
+  });
 });
 
 describe('what the pin renders', () => {

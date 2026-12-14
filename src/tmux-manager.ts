@@ -98,6 +98,13 @@ import {
   withRemoteTmuxPath,
 } from './remote-hosts.js';
 import {
+  buildRemoteHooksCleanupCommand,
+  pingRemoteHooks,
+  prepareRemoteHooks,
+  type RemoteHooksLaunch,
+} from './remote-hooks.js';
+import { readWorkspaceHooksEnabled } from './hooks-config.js';
+import {
   buildDockerBaseArgs,
   buildDockerCreateArgs,
   containerApiUrl,
@@ -1378,6 +1385,20 @@ export function buildSpawnCommand(options: {
  */
 const REMOTE_TMUX_SOCKET = 'codeman-remote';
 
+/** The launch-time ping retries while the pane's ssh is still connecting. */
+const REMOTE_HOOKS_PING_DELAYS_MS = [500, 1_000, 3_000, 6_000];
+/** How long a launch waits for that ping before going on without the answer. */
+const REMOTE_HOOKS_LAUNCH_WAIT_MS = 2_500;
+
+/**
+ * Whether a remote session's claude gets hooks: one we launch ourselves with the stock
+ * command. A non-owned attach runs someone else's agent, and a `commands.claude`
+ * override is the host's own command line.
+ */
+export function wantsRemoteHooks(mode: SessionMode, remote: SessionRemote): boolean {
+  return mode === 'claude' && remote.owned !== false && !remote.commands?.claude;
+}
+
 /**
  * Deterministic, reattach-stable remote tmux session name for a Codeman session.
  *
@@ -1453,8 +1474,10 @@ export function buildRemoteLaunchCommand(options: {
   /** OMP only — resume/continue overrides for the remote omp relaunch (dead-pane respawn). */
   ompConfig?: OmpConfig;
   resumeSessionId?: string;
+  /** The hooks forward, when the prepare step armed it (claude only). */
+  hooks?: RemoteHooksLaunch;
 }): string {
-  const { mode, remote, sessionId, claudeMode, allowedTools, ompConfig, resumeSessionId } = options;
+  const { mode, remote, sessionId, claudeMode, allowedTools, ompConfig, resumeSessionId, hooks } = options;
   // §6.3: honor the session's EFFECTIVE claude permission mode on remote instead of
   // hardcoding --dangerously-skip-permissions, so a non-granted multi-user user's
   // downgraded 'auto' actually reaches the remote agent (the default command otherwise
@@ -1481,7 +1504,7 @@ export function buildRemoteLaunchCommand(options: {
     // `commands.claude` override stays authoritative (admin's explicit
     // choice) and skips this entirely.
     const permFlags = buildClaudePermissionFlags(claudeMode, allowedTools);
-    const cmd = `claude${permFlags}`;
+    const cmd = `claude${permFlags}${hooks ? ` --settings ${shellescape(hooks.settingsPath)}` : ''}`;
     // Defense in depth, mirroring claudeDockerPaneCommand's own belt-and-braces check:
     // sessionId is server-minted and always safe in practice, but this command is built
     // as a single shellescaped string and then executed as shell code on the remote
@@ -1593,11 +1616,19 @@ export function buildRemoteLaunchCommand(options: {
   // the tmux-prereq probe connect IDENTICALLY. `-t` is inserted right after
   // `ssh -o BatchMode=yes` (preserving the historical token order), then the rest
   // of the connection args, then the target and the quoted tmux invocation.
+  // The hooks forward belongs to this pane's connection only, never to
+  // `buildSshConnectionArgs` (probes and file reads must not forward). `=no` comes
+  // first so an ssh config's `ExitOnForwardFailure yes` cannot turn a failed forward
+  // into a lost session.
+  const forward = hooks
+    ? ['-o ExitOnForwardFailure=no', `-R ${shellescape(`${hooks.remoteSocket}:${hooks.localSocket}`)}`]
+    : [];
   const [ssh, batchMode, ...connectionArgs] = buildSshConnectionArgs(remote);
   const sshParts = [
     ssh,
     batchMode,
     '-t',
+    ...forward,
     ...connectionArgs,
     remoteSshTarget(remote),
     shellescape(withRemoteTmuxPath(tmuxInvocation)),
@@ -1613,10 +1644,17 @@ export function buildRemoteLaunchCommand(options: {
  * quota). This is fired best-effort on session kill; the shared connection args
  * carry the default `-o ConnectTimeout=10` so an unreachable host fails fast.
  */
-export function buildRemoteKillCommand(options: { remote: SessionRemote; sessionId: string }): string {
-  const { remote, sessionId } = options;
+export function buildRemoteKillCommand(options: {
+  remote: SessionRemote;
+  sessionId: string;
+  /** Also remove the session's hook files from the remote host. */
+  removeHooks?: boolean;
+}): string {
+  const { remote, sessionId, removeHooks } = options;
   const remoteName = remoteTmuxSessionName(sessionId);
-  const killCmd = `tmux -L ${REMOTE_TMUX_SOCKET} kill-session -t ${shellescape(remoteName)}`;
+  const cleanup = removeHooks ? buildRemoteHooksCleanupCommand(sessionId) : null;
+  const killCmd =
+    `tmux -L ${REMOTE_TMUX_SOCKET} kill-session -t ${shellescape(remoteName)}` + (cleanup ? `; ${cleanup}` : '');
   const [ssh, ...connectionArgs] = buildSshConnectionArgs(remote);
   return [ssh, ...connectionArgs, remoteSshTarget(remote), shellescape(withRemoteTmuxPath(killCmd))].join(' ');
 }
@@ -2028,6 +2066,7 @@ function buildRemoteSessionCommand(options: {
   /** OMP only — resume/continue overrides for a remote omp relaunch. */
   ompConfig?: OmpConfig;
   resumeSessionId?: string;
+  hooks?: RemoteHooksLaunch;
 }): string {
   const { remote, sessionId } = options;
   if (remote.owned === false) {
@@ -2278,6 +2317,8 @@ export class TmuxManager extends EventEmitter implements TerminalMultiplexer {
    * processes per dead session.
    */
   private remoteAliveInFlight: Set<string> = new Set();
+  /** Remote sessions in the prepare step of their first launch (see `createSession`). */
+  private launchingRemote: Set<string> = new Set();
 
   private trueColorConfigured = false;
   /** tmux 3.7+ can resize pane history after creation; older releases cannot. */
@@ -2395,6 +2436,71 @@ export class TmuxManager extends EventEmitter implements TerminalMultiplexer {
     } catch (err) {
       console.error('[TmuxManager] Failed to save sessions:', err);
     }
+  }
+
+  /** Best-effort `ssh … tmux kill-session`, taking the session's hook files with it. */
+  private _killRemoteSession(mode: SessionMode, remote: SessionRemote, sessionId: string): void {
+    try {
+      const command = buildRemoteKillCommand({ remote, sessionId, removeHooks: wantsRemoteHooks(mode, remote) });
+      exec(command, { timeout: EXEC_TIMEOUT_MS }, () => {});
+    } catch {
+      // Best-effort — a failure here must not affect the local kill result.
+    }
+  }
+
+  /**
+   * Write the hook files on the remote host before a launch, or say why this launch
+   * goes without hooks (`wait --until stop` then answers 400 for the session).
+   */
+  private async _prepareRemoteHooks(
+    mode: SessionMode,
+    remote: SessionRemote,
+    sessionId: string
+  ): Promise<RemoteHooksLaunch | undefined> {
+    if (IS_TEST_MODE || !wantsRemoteHooks(mode, remote) || !(await readWorkspaceHooksEnabled())) return undefined;
+    const result = await prepareRemoteHooks({
+      remote,
+      sessionId,
+      tmuxSocket: REMOTE_TMUX_SOCKET,
+      tmuxSessionName: remoteTmuxSessionName(sessionId),
+    });
+    if ('launch' in result) return result.launch;
+    console.log(`[remote-hooks] ${sessionId.slice(0, 8)} on ${remote.host}: no hooks (${result.reason})`);
+    return undefined;
+  }
+
+  /**
+   * Arm the session once the forward is seen to reach the listener. Until then
+   * `wait --until stop` answers 400: sshd may refuse forwarding, and a promised
+   * signal that never arrives is the worse answer. The launch waits a short while, so
+   * that a session is normally armed by the time its create call returns.
+   */
+  private async _awaitRemoteHooks(sessionId: string, remote: SessionRemote): Promise<void> {
+    let timer: NodeJS.Timeout | undefined;
+    const bound = new Promise<void>((resolve) => {
+      timer = setTimeout(resolve, REMOTE_HOOKS_LAUNCH_WAIT_MS);
+    });
+    await Promise.race([this._confirmRemoteHooks(sessionId, remote), bound]);
+    clearTimeout(timer);
+  }
+
+  private async _confirmRemoteHooks(sessionId: string, remote: SessionRemote): Promise<void> {
+    for (const delay of REMOTE_HOOKS_PING_DELAYS_MS) {
+      await new Promise((resolve) => setTimeout(resolve, delay));
+      const session = this.sessions.get(sessionId);
+      // Closed, or a hook event already proved the path.
+      if (!session || session.remoteHooks) return;
+      if (await pingRemoteHooks(remote, sessionId)) return this.setRemoteHooks(sessionId, true);
+    }
+    console.log(`[remote-hooks] ${sessionId.slice(0, 8)} on ${remote.host}: the forwarded socket does not answer`);
+  }
+
+  /** Record whether a remote session's hook events reach this server. */
+  setRemoteHooks(sessionId: string, armed: boolean): void {
+    const session = this.sessions.get(sessionId);
+    if (!session?.remote || (session.remoteHooks === true) === armed) return;
+    session.remoteHooks = armed || undefined;
+    this.saveSessions();
   }
 
   /**
@@ -2785,6 +2891,15 @@ export class TmuxManager extends EventEmitter implements TerminalMultiplexer {
 
     const config = niceConfig || DEFAULT_NICE_CONFIG;
     const cmd = wrapWithNice(baseCmd, config);
+    // The prepare step is an ssh round trip with no record of this session yet, so a
+    // close that arrives meanwhile is noted by `killSession` and ends the launch here.
+    if (remote) this.launchingRemote.add(sessionId);
+    const remoteHooks = remote ? await this._prepareRemoteHooks(mode, remote, sessionId) : undefined;
+    if (remote && !this.launchingRemote.delete(sessionId)) {
+      // Take back what the prepare step wrote; nothing was launched.
+      if (remoteHooks) this._killRemoteSession(mode, remote, sessionId);
+      throw new Error('The session was closed while it was being launched');
+    }
 
     try {
       // Build the full command to run inside tmux
@@ -2802,6 +2917,7 @@ export class TmuxManager extends EventEmitter implements TerminalMultiplexer {
                 allowedTools,
                 ompConfig,
                 resumeSessionId,
+                hooks: remoteHooks,
               })
             : localFullCmd;
 
@@ -2944,6 +3060,7 @@ export class TmuxManager extends EventEmitter implements TerminalMultiplexer {
       this.sessions.set(sessionId, session);
       this.saveSessions();
       this.emit('sessionCreated', session);
+      if (remote && remoteHooks) await this._awaitRemoteHooks(sessionId, remote);
 
       return session;
     } catch (err) {
@@ -3110,13 +3227,28 @@ export class TmuxManager extends EventEmitter implements TerminalMultiplexer {
     });
     const config = niceConfig || DEFAULT_NICE_CONFIG;
     const cmd = wrapWithNice(baseCmd, config);
+    const remoteHooks = remote ? await this._prepareRemoteHooks(mode, remote, sessionId) : undefined;
+    // Killed during that ssh round trip: there is nothing to respawn into any more.
+    if (remote && this.sessions.get(sessionId) !== session) {
+      if (remoteHooks) this._killRemoteSession(mode, remote, sessionId);
+      return null;
+    }
     const localFullCmd = `${buildNofileLimitCommand()} && ${pathExport}${envExportsStr} && ${cmd}`;
     const fullCmd = adopt
       ? buildAdoptSessionCommand(adopt, sessionId)
       : docker
         ? buildDockerLaunchCommand(resolveDockerLaunchOptions(mode, docker, sessionId, resumeSessionId))
         : remote
-          ? buildRemoteSessionCommand({ mode, remote, sessionId, claudeMode, allowedTools, ompConfig, resumeSessionId })
+          ? buildRemoteSessionCommand({
+              mode,
+              remote,
+              sessionId,
+              claudeMode,
+              allowedTools,
+              ompConfig,
+              resumeSessionId,
+              hooks: remoteHooks,
+            })
           : localFullCmd;
 
     try {
@@ -3152,11 +3284,19 @@ export class TmuxManager extends EventEmitter implements TerminalMultiplexer {
       this.clearPaneExit(muxName);
       const pid = this.getPanePid(muxName);
       if (pid) session.pid = pid;
-      if (session.statusLine !== statusLine || session.idleCompactionOff !== idleCompactionOff) {
+      if (
+        session.statusLine !== statusLine ||
+        session.idleCompactionOff !== idleCompactionOff ||
+        // The new connection has to prove itself again.
+        session.remoteHooks
+      ) {
         session.statusLine = statusLine;
         session.idleCompactionOff = idleCompactionOff;
+        session.remoteHooks = undefined;
         this.saveSessions();
       }
+      // In the background: a reconnect should not wait on it.
+      if (remote && remoteHooks) void this._confirmRemoteHooks(sessionId, remote);
       return pid;
     } catch (err) {
       console.error('[TmuxManager] Failed to respawn pane:', err);
@@ -3414,6 +3554,7 @@ export class TmuxManager extends EventEmitter implements TerminalMultiplexer {
    * In test mode: removes from memory only (no real kill).
    */
   async killSession(sessionId: string): Promise<boolean> {
+    this.launchingRemote.delete(sessionId);
     const session = this.sessions.get(sessionId);
     if (!session) {
       return false;
@@ -3575,14 +3716,7 @@ export class TmuxManager extends EventEmitter implements TerminalMultiplexer {
     // orphan the remote agent forever. Fire a best-effort `ssh … tmux kill-session`
     // — fire-and-forget so it NEVER blocks or throws the local kill (bounded by the
     // shared ConnectTimeout on an unreachable host).
-    if (session.remote) {
-      try {
-        const remoteKillCmd = buildRemoteKillCommand({ remote: session.remote, sessionId });
-        exec(remoteKillCmd, { timeout: EXEC_TIMEOUT_MS }, () => {});
-      } catch {
-        // Best-effort — a failure here must not affect the local kill result.
-      }
-    }
+    if (session.remote) this._killRemoteSession(session.mode, session.remote, sessionId);
 
     // Strategy 3c: Docker sessions run a DURABLE in-container tmux session. Kill
     // ONLY this session's in-container tmux session (best-effort). The container is

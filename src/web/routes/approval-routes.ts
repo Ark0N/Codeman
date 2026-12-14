@@ -115,7 +115,9 @@ export function registerApprovalRoutes(app: FastifyInstance, ctx: SessionPort): 
         `${getCli(session.mode)?.label ?? session.mode} approvals must be answered in the terminal: the dialog belongs to a TUI whose keystrokes Codeman cannot verify.`
       );
     }
-    if (!hooksAvailableForMode(session.mode, sessionHookOptions(session))) {
+    // A remote session's card was delivered by its own hooks, so it stays answerable
+    // while a reconnect is still confirming the forward.
+    if (!session.remote && !hooksAvailableForMode(session.mode, sessionHookOptions(session))) {
       return createErrorResponse(ApiErrorCode.CONFLICT, 'Session mode cannot have pending approvals');
     }
 

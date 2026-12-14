@@ -449,7 +449,8 @@ Every one of these has cost somebody real time.
   explicitly is a `400`; omitting `until` is safe, since the server drops them from
   the default set and echoes what it actually waited on as `wait.until`. Even in
   `claude` mode, a Docker case needs `CODEMAN_DOCKER_BRIDGE_HOOKS=1` for hooks to
-  reach the server at all, a remote-SSH case's hooks may never arrive, and a case
+  reach the server at all, a remote-SSH session has them once its ssh hook
+  forward has answered (before that, asking for them is a `400`), and a case
   written by Codeman < 1.13.0 against an `--https` install carries hook curls
   without `-k` that TLS-fail silently — a 1.13.0+ server rewrites them the next
   time a session starts in that case.
