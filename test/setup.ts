@@ -58,6 +58,10 @@ delete process.env.CODEMAN_BASE_URL;
 // (found at merge of #467: test/session-custom-model-restart.test.ts went red).
 delete process.env.CLAUDE_CONFIG_DIR;
 
+// Claude Code's root guard (#897): a shell or container that exports IS_SANDBOX=1 would flip
+// the stubbed-root command lines in test/root-launch.test.ts to the honoured branch.
+delete process.env.IS_SANDBOX;
+
 // Instance selection is PROCESS-WIDE and is what `src/config/instance.ts` derives
 // both the data dir and the tmux socket from, so a shell that exports any of these
 // three reaches straight past the temp HOME above and undoes the isolation this

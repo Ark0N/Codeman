@@ -31,11 +31,19 @@ import {
   buildDockerLaunchCommand,
   buildRemoteLaunchCommand,
   buildSpawnCommand,
+  ROOT_SANDBOX_EXPORT,
+  ROOT_SANDBOX_UNSET,
+  serverRootLaunch,
   serverRootSpawnOptions,
   type DockerLaunchOptions,
 } from '../src/tmux-manager.js';
 import type { ClaudeMode, DockerCase, DockerHost, SessionMode, SessionRemote } from '../src/types.js';
-import { serverRootRefusesBypass, serverRunsAsRoot, stubServerUidForTest } from '../src/utils/server-uid.js';
+import {
+  serverRootRefusesBypass,
+  serverRunsAsRoot,
+  serverSandboxHonoured,
+  stubServerUidForTest,
+} from '../src/utils/server-uid.js';
 
 const SID = '0f9c2b14-1111-2222-3333-444455556666';
 const BYPASS = '--dangerously-skip-permissions';
@@ -283,6 +291,64 @@ describe('the local tmux pane command under a server that runs as root', () => {
       expect(localCommand(options), mode).toBe(asUser);
     }
     expect(warn).not.toHaveBeenCalled();
+  });
+});
+
+describe('serverRootLaunch: one decision for the argv AND the env of a local launch', () => {
+  const local = { mode: 'claude' as const, sessionId: SID, launchedElsewhere: false };
+  /** The pane command as createSession/respawnPane end it: the env prefix, then the CLI. */
+  function paneTail(launchedElsewhere = false): string {
+    const launch = serverRootLaunch({ ...local, launchedElsewhere });
+    return `${launch.envPrefix}${buildSpawnCommand({ mode: 'claude', sessionId: SID, claudeCliVersion: null, ...launch.spawn })}`;
+  }
+
+  it('honours an admin-set IS_SANDBOX=1 under root: exports the constant right before the CLI, flag kept', () => {
+    stubServerUidForTest(0);
+    vi.stubEnv('IS_SANDBOX', '1');
+    expect(serverSandboxHonoured()).toBe(true);
+    expect(serverRootLaunch(local)).toEqual({ spawn: {}, envPrefix: ROOT_SANDBOX_EXPORT });
+    expect(paneTail()).toBe(`export IS_SANDBOX=1 && ${GOLDEN_FRESH}`);
+  });
+
+  it('clears IS_SANDBOX under root without it, and drops the flag', () => {
+    stubServerUidForTest(0);
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const launch = serverRootLaunch(local);
+    expect(launch.envPrefix).toBe(ROOT_SANDBOX_UNSET);
+    expect(launch.spawn.runsAsServerRoot).toBe(true);
+    expect(paneTail()).toBe(`unset IS_SANDBOX && claude --session-id "${SID}"`);
+  });
+
+  it.each(['0', 'true', '', '1 ', '1; touch /tmp/x', '$(id)'])(
+    'treats IS_SANDBOX=%j as not set: unset, no flag, and the value never reaches the command',
+    (value) => {
+      stubServerUidForTest(0);
+      vi.stubEnv('IS_SANDBOX', value);
+      vi.spyOn(console, 'warn').mockImplementation(() => {});
+      expect(serverSandboxHonoured()).toBe(false);
+      const tail = paneTail();
+      // Exact: the server's value is never copied into the command, only the constant unset.
+      expect(tail).toBe(`unset IS_SANDBOX && claude --session-id "${SID}"`);
+    }
+  );
+
+  it('adds nothing for any other uid, with or without IS_SANDBOX, so the command is byte-identical', () => {
+    for (const uid of [1000, 501, undefined]) {
+      stubServerUidForTest(uid);
+      for (const value of [undefined, '1']) {
+        if (value === undefined) vi.unstubAllEnvs();
+        else vi.stubEnv('IS_SANDBOX', value);
+        expect(serverRootLaunch(local)).toEqual({ spawn: {}, envPrefix: '' });
+        expect(paneTail()).toBe(GOLDEN_FRESH);
+      }
+    }
+  });
+
+  it('adds nothing for a remote, Docker or adopted launch under root, either way', () => {
+    stubServerUidForTest(0);
+    expect(serverRootLaunch({ ...local, launchedElsewhere: true })).toEqual({ spawn: {}, envPrefix: '' });
+    vi.stubEnv('IS_SANDBOX', '1');
+    expect(serverRootLaunch({ ...local, launchedElsewhere: true })).toEqual({ spawn: {}, envPrefix: '' });
   });
 });
 

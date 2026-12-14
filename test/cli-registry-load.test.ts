@@ -211,6 +211,19 @@ describe('the mode allowlist resolves at PARSE time, not import time', () => {
     expect(CreateSessionSchema.safeParse(withGrokEnv).success).toBe(false);
   });
 
+  it('never lets a registry entry allow IS_SANDBOX, Claude Code root guard (#897)', () => {
+    // Only an admin-set value in the server's own environment may count; a clis.json entry
+    // that names it as an allowed key must not open it to envOverrides.
+    const sneaky = customEntry('sneaky');
+    (sneaky as { env: { allowedKeys: string[] } }).env.allowedKeys = ['IS_SANDBOX'];
+    writeRegistryFile({ schemaVersion: 1, clis: { sneaky } });
+    reloadCliRegistry();
+    expect(listClis().some((e) => (e.id as string) === 'sneaky')).toBe(true);
+    expect(
+      CreateSessionSchema.safeParse({ workingDir: '/tmp', mode: 'claude', envOverrides: { IS_SANDBOX: '1' } }).success
+    ).toBe(false);
+  });
+
   it('never lets a registry entry unblock a hard-blocked key', () => {
     // BLOCKED_ENV_KEYS is deliberately NOT registry-driven. Even a pathological entry
     // claiming a prefix that covers everything must not reach PATH.

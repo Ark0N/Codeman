@@ -292,6 +292,8 @@ const BLOCKED_ENV_KEYS = new Set([
   'CODEMAN_MUX_NAME',
   'CODEMAN_TMUX',
   'OPENCODE_SERVER_PASSWORD', // Security-sensitive: server auth password
+  // Claude Code's root guard: only an admin-set value in the server's own env counts (#897).
+  'IS_SANDBOX',
 ]);
 
 /**

@@ -82,7 +82,7 @@ import {
 import { keepWarmOn } from './prompt-cache-keepwarm.js';
 import type { CliEntry } from './config/cli-registry/types.js';
 import { describeRootValueChanges, type RootValueChange } from './config/cli-registry/root-launch.js';
-import { serverRootRefusesBypass } from './utils/server-uid.js';
+import { serverRunsAsRoot, serverSandboxHonoured } from './utils/server-uid.js';
 import {
   resolveStatusLineCliCommand,
   readPlanUsageTelemetryEnabled,
@@ -1285,17 +1285,47 @@ export interface ServerRootSpawnOptions {
  * same refusal with `overlays.docker.rootCommand`, by the CONTAINER's uid.
  * ⚠️ Not root returns `{}`, so the command line stays byte-identical. So does root with
  * `IS_SANDBOX=1` in the server's environment: Claude Code accepts the bypass there.
+ * The env half of the same decision is {@link serverRootLaunch}; a launch site takes both
+ * from that one call.
  */
 export function serverRootSpawnOptions(o: {
   mode: SessionMode;
   sessionId: string;
   launchedElsewhere: boolean;
 }): ServerRootSpawnOptions {
-  if (o.launchedElsewhere || !serverRootRefusesBypass()) return {};
+  return serverRootLaunch(o).spawn;
+}
+
+/** What a local launch prepends to its command under a root server: see {@link serverRootLaunch}. */
+export const ROOT_SANDBOX_EXPORT = 'export IS_SANDBOX=1 && ';
+export const ROOT_SANDBOX_UNSET = 'unset IS_SANDBOX && ';
+
+/**
+ * The ONE root decision of a local tmux launch, as argv options AND the env prefix of its
+ * command, so the two can never disagree:
+ *  - not root, or launched elsewhere (remote, Docker, adopted): nothing, byte-identical;
+ *  - root with an admin-set `IS_SANDBOX=1` (`serverSandboxHonoured()`): the configured mode
+ *    is kept and the command starts with the CONSTANT `export IS_SANDBOX=1`, never the
+ *    server's value, since the pane inherits the tmux SERVER's environment from when that
+ *    server started, which can predate the variable (the tmux server outlives a service
+ *    restart);
+ *  - any other root: the `rootValue` swap plus `unset IS_SANDBOX`, so a stale value in the
+ *    tmux server's environment cannot let the CLI take the bypass Codeman did not grant.
+ * Never `setenv -g`: that would reach every other pane on the socket.
+ */
+export function serverRootLaunch(o: { mode: SessionMode; sessionId: string; launchedElsewhere: boolean }): {
+  spawn: ServerRootSpawnOptions;
+  envPrefix: string;
+} {
+  if (o.launchedElsewhere || !serverRunsAsRoot()) return { spawn: {}, envPrefix: '' };
+  if (serverSandboxHonoured()) return { spawn: {}, envPrefix: ROOT_SANDBOX_EXPORT };
   const what = `${getCli(o.mode)?.label ?? o.mode} session ${o.sessionId.slice(0, 8)}`;
   return {
-    runsAsServerRoot: true,
-    onRootValue: (changes) => console.warn(`[TmuxManager] ${describeRootValueChanges(what, changes)}`),
+    spawn: {
+      runsAsServerRoot: true,
+      onRootValue: (changes) => console.warn(`[TmuxManager] ${describeRootValueChanges(what, changes)}`),
+    },
+    envPrefix: ROOT_SANDBOX_UNSET,
   };
 }
 
@@ -2758,6 +2788,7 @@ export class TmuxManager extends EventEmitter implements TerminalMultiplexer {
     // can wrap it. Only worth discovering when we're actually injecting.
     const userStatusLineCommand = statusLineCommand ? await findEffectiveUserStatusLineCommand(workingDir) : undefined;
 
+    const rootLaunch = serverRootLaunch({ mode, sessionId, launchedElsewhere: !!(remote || docker || adopt) });
     const baseCmd = buildSpawnCommand({
       mode,
       sessionId,
@@ -2780,8 +2811,8 @@ export class TmuxManager extends EventEmitter implements TerminalMultiplexer {
       statusLineCommand,
       idleCompactionOff,
       sessionName: cliName,
-      // A local launch under a server that runs as root: see serverRootSpawnOptions.
-      ...serverRootSpawnOptions({ mode, sessionId, launchedElsewhere: !!(remote || docker || adopt) }),
+      // A local launch under a server that runs as root: see serverRootLaunch.
+      ...rootLaunch.spawn,
     });
 
     const config = niceConfig || DEFAULT_NICE_CONFIG;
@@ -2789,7 +2820,7 @@ export class TmuxManager extends EventEmitter implements TerminalMultiplexer {
 
     try {
       // Build the full command to run inside tmux
-      const localFullCmd = `${buildNofileLimitCommand()} && ${pathExport}${envExportsStr} && ${cmd}`;
+      const localFullCmd = `${buildNofileLimitCommand()} && ${pathExport}${envExportsStr} && ${rootLaunch.envPrefix}${cmd}`;
       const fullCmd = adopt
         ? buildAdoptSessionCommand(adopt, sessionId)
         : docker
@@ -3084,6 +3115,7 @@ export class TmuxManager extends EventEmitter implements TerminalMultiplexer {
     const idleCompactionOff = await this._resolveIdleCompactionOptOut(mode, statusLine, keepWarm, spawnedByAgent);
     const userStatusLineCommand = statusLineCommand ? await findEffectiveUserStatusLineCommand(workingDir) : undefined;
 
+    const rootLaunch = serverRootLaunch({ mode, sessionId, launchedElsewhere: !!(remote || docker || adopt) });
     const baseCmd = buildSpawnCommand({
       mode,
       sessionId,
@@ -3107,11 +3139,11 @@ export class TmuxManager extends EventEmitter implements TerminalMultiplexer {
       idleCompactionOff,
       sessionName: cliName,
       // Same as createSession: a respawn under a root server must not bring the refused value back.
-      ...serverRootSpawnOptions({ mode, sessionId, launchedElsewhere: !!(remote || docker || adopt) }),
+      ...rootLaunch.spawn,
     });
     const config = niceConfig || DEFAULT_NICE_CONFIG;
     const cmd = wrapWithNice(baseCmd, config);
-    const localFullCmd = `${buildNofileLimitCommand()} && ${pathExport}${envExportsStr} && ${cmd}`;
+    const localFullCmd = `${buildNofileLimitCommand()} && ${pathExport}${envExportsStr} && ${rootLaunch.envPrefix}${cmd}`;
     const fullCmd = adopt
       ? buildAdoptSessionCommand(adopt, sessionId)
       : docker

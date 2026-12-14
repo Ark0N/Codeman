@@ -205,6 +205,7 @@ import { SseEvent } from './sse-events.js';
 import { MAX_ROUTE_PARAM_LENGTH } from './route-helpers.js';
 import { mutateSettingsFile } from './settings-writer.js';
 import { migrateAgentSkillDefault } from './agent-skill-default-migration.js';
+import { serverSandboxHonoured } from '../utils/server-uid.js';
 import {
   getLatestPlanUsage,
   setLatestAntigravityPlanUsage,
@@ -3609,6 +3610,14 @@ export class WebServer extends EventEmitter {
     // settings (2 s cache) and before listen, so no session create can see the old value.
     if (!this.testMode && (await migrateAgentSkillDefault()) === 'switched-on') {
       this._settingsCache = null;
+    }
+
+    // Said once, so a root server that keeps the bypass is never silent about why (#897).
+    if (serverSandboxHonoured()) {
+      console.warn(
+        '[Server] Running as root with IS_SANDBOX=1 in the environment: local Claude Code sessions keep the ' +
+          'permission bypass. Remove IS_SANDBOX from the service environment to have them ask instead.'
+      );
     }
 
     // Restore mux sessions BEFORE accepting connections

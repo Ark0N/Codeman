@@ -758,6 +758,87 @@ describe('TmuxManager (unit)', () => {
     return module.TmuxManager;
   }
 
+  describe('a local launch under a root server (IS_SANDBOX, #897)', () => {
+    beforeEach(() => {
+      mockedExecSync.mockImplementation((cmd: string) => {
+        if (typeof cmd === 'string' && cmd.includes('which tmux')) return '/usr/bin/tmux\n';
+        if (typeof cmd === 'string' && cmd.includes('display-message') && cmd.includes('#{pane_pid}')) return '4242\n';
+        return '';
+      });
+    });
+    afterEach(() => {
+      vi.unstubAllEnvs();
+    });
+
+    /** Every tmux command line the manager ran, sync and async. */
+    async function allCommands(): Promise<string[]> {
+      const { exec: currentExec } = await import('node:child_process');
+      return [...mockedExecSync.mock.calls, ...vi.mocked(currentExec).mock.calls].map(([cmd]) => String(cmd));
+    }
+
+    async function launch(
+      uid: number,
+      isSandbox?: string
+    ): Promise<{ create: string; respawn: string; all: string[] }> {
+      if (isSandbox !== undefined) vi.stubEnv('IS_SANDBOX', isSandbox);
+      const NonTestTmuxManager = await importWithTmuxCommandsEnabled();
+      // The module registry was reset, so stub the uid on the instance the manager reads.
+      const { stubServerUidForTest } = await import('../src/utils/server-uid.js');
+      stubServerUidForTest(uid);
+      const manager = new NonTestTmuxManager();
+      try {
+        await manager.createSession({
+          sessionId: 'abc12345-1234-5678-90ab-cdef1234aaaa',
+          workingDir: '/w',
+          mode: 'shell',
+        });
+        const create = (await allCommands()).find((c) => c.includes(' respawn-pane '))!;
+        mockedExecSync.mockClear();
+        const { exec: currentExec } = await import('node:child_process');
+        vi.mocked(currentExec).mockClear();
+        await manager.respawnPane({
+          sessionId: 'abc12345-1234-5678-90ab-cdef1234aaaa',
+          workingDir: '/w',
+          mode: 'shell',
+        });
+        const all = await allCommands();
+        const respawn = all.find((c) => c.includes(' respawn-pane '))!;
+        return { create, respawn, all };
+      } finally {
+        stubServerUidForTest(null);
+        manager.destroy();
+      }
+    }
+
+    it('exports the constant IS_SANDBOX=1 on create AND respawn when an admin set it', async () => {
+      const { create, respawn, all } = await launch(0, '1');
+      for (const line of [create, respawn]) {
+        expect(line.split('export IS_SANDBOX=1 && ').length - 1).toBe(1);
+        expect(line).not.toContain('unset IS_SANDBOX');
+      }
+      expect(all.some((c) => / setenv -g /.test(c))).toBe(false);
+    });
+
+    it('clears IS_SANDBOX on create AND respawn under root without it', async () => {
+      const { create, respawn } = await launch(0);
+      for (const line of [create, respawn]) {
+        expect(line).toContain('unset IS_SANDBOX && ');
+        expect(line).not.toContain('export IS_SANDBOX');
+      }
+    });
+
+    it('treats a value other than exactly 1 as not set', async () => {
+      const { create } = await launch(0, '1; touch /tmp/pwned');
+      expect(create).toContain('unset IS_SANDBOX && ');
+      expect(create).not.toContain('pwned');
+    });
+
+    it('leaves the command untouched for any other uid', async () => {
+      const { create, respawn } = await launch(1000, '1');
+      for (const line of [create, respawn]) expect(line).not.toContain('IS_SANDBOX');
+    });
+  });
+
   describe('prefix table on the codeman socket', () => {
     it("reduces the socket's prefix table to send-prefix before the agent starts", async () => {
       // Browser keystrokes reach the attach client; with the stock table Ctrl+B ) or s
