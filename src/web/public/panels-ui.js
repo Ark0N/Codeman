@@ -936,7 +936,8 @@ Object.assign(CodemanApp.prototype, {
                 record.workingDir,
                 undefined,
                 s.mode,
-                s.resumeId
+                s.resumeId,
+                s.sessionId
               );
             }
           },

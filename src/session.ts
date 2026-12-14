@@ -2613,6 +2613,7 @@ export class Session extends EventEmitter {
     respawnPaneOptions: import('./mux-interface.js').RespawnPaneOptions;
     createSessionOptions: import('./mux-interface.js').CreateSessionOptions;
     spawnErrLabel: string;
+    attachOnly?: boolean;
   }): Promise<{ isRestored: boolean; respawnedResumeId?: string; respawnedDeadPane: boolean }> {
     return this._withPaneLifecycle(() => this._doSetupOrAttachMuxSession(options));
   }
@@ -2621,6 +2622,7 @@ export class Session extends EventEmitter {
     respawnPaneOptions: import('./mux-interface.js').RespawnPaneOptions;
     createSessionOptions: import('./mux-interface.js').CreateSessionOptions;
     spawnErrLabel: string;
+    attachOnly?: boolean;
   }): Promise<{ isRestored: boolean; respawnedResumeId?: string; respawnedDeadPane: boolean }> {
     const mux = this._mux!;
 
@@ -2635,6 +2637,9 @@ export class Session extends EventEmitter {
       this._muxSession = null;
       muxSessionVanished = true;
     }
+    if (options.attachOnly && !this._muxSession) {
+      throw new Error('The original tmux session is no longer available. Start a new session from the case.');
+    }
 
     // Check if session exists but pane is dead (remain-on-exit keeps it alive)
     // Respawn the pane instead of creating a whole new session — preserves tmux scrollback
@@ -2642,6 +2647,9 @@ export class Session extends EventEmitter {
     let respawnedDeadPane = false;
     let respawnedResumeId: string | undefined;
     if (this._muxSession && mux.isPaneDead(this._muxSession.muxName)) {
+      if (options.attachOnly) {
+        throw new Error('The original tmux pane has exited. Start a new session from the case.');
+      }
       console.log('[Session] Dead pane detected, respawning:', this._muxSession.muxName);
       // A new agent process: asked first (see `_launchGuard`). A refusal leaves the pane as it is.
       await this._assertLaunchAllowed();
@@ -3241,12 +3249,15 @@ export class Session extends EventEmitter {
     throw new Error(message);
   }
 
-  async startInteractive(): Promise<void> {
+  async startInteractive({ attachOnly = false } = {}): Promise<void> {
     if (this.ptyProcess) {
       throw new Error('Session already has a running process');
     }
     if (this._closing) {
       throw new Error('Session is being closed');
+    }
+    if (attachOnly && (!this._useMux || !this._mux || !this._muxSession)) {
+      throw new Error('The original tmux session is no longer available. Start a new session from the case.');
     }
 
     await this._refreshCliNamePin();
@@ -3397,6 +3408,7 @@ export class Session extends EventEmitter {
             owner: this._owner,
           }),
           spawnErrLabel: 'mux attachment',
+          attachOnly,
         });
 
         // Set claudeSessionId — when resuming, the Claude conversation ID is the
@@ -3480,7 +3492,7 @@ export class Session extends EventEmitter {
       } catch (err) {
         // A refused launch is an answer, not a tmux failure: it must not fall through to
         // the direct PTY below, which would start the very process that was refused.
-        if (err instanceof LaunchRefusedError) throw err;
+        if (attachOnly || err instanceof LaunchRefusedError) throw err;
         if (this._adopt) this._failAdoptedStart(err);
         console.error('[Session] Failed to create mux session, falling back to direct PTY:', err);
         this._useMux = false;
@@ -5887,8 +5899,15 @@ export class Session extends EventEmitter {
         } catch (err) {
           console.warn('[Session] Failed to send SIGKILL to process group (may not exist):', err);
         }
+      } else if (this._docker && this._muxSession) {
+        // This PTY owns only a tmux attach client. Release it so repeated tab
+        // detach/reattach does not accumulate clients on the surviving pane.
+        try {
+          this.ptyProcess.kill();
+        } catch (err) {
+          console.warn('[Session] Failed to close the tmux attach client:', err);
+        }
       } else {
-        // Server shutdown: just detach — the process lives on inside tmux
         console.log('[Session] Detaching from PTY (server shutdown) — mux session preserved');
       }
 

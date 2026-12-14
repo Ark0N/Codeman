@@ -1262,6 +1262,27 @@ the caller's case space, a linked case's exact path, or a Claude worktree of eit
 session, the create response carries `tabLayout` as it does for `tabGroupId`. Deleting the
 case forgets the value; existing sessions never move.
 
+## Reattaching a Docker session
+
+`POST /api/v1/sessions/:id/reattach` reopens a Codeman-managed Docker session
+after a detach while its original tmux pane is still running. Use the original
+Codeman session ID, such as `sessionId` from `GET /api/v1/sessions/unified`.
+The endpoint attaches to the existing pane without launching an agent.
+
+The optional JSON body is `{ workingDir?: string }`. If the caller has only a
+transcript and the server has no session record for the ID, `workingDir` lets the
+server recognize a Docker workspace and refuse recovery when it cannot identify
+the original session.
+
+| HTTP | Result | Meaning |
+| ---- | ------ | ------- |
+| 200 | `data: { session }` | The Docker session was reattached or was already live. The returned session has the original ID. |
+| 200 | `data: {}` | There is no Docker session to reattach. A client may continue its normal history-resume flow. |
+| 422 | `OPERATION_FAILED` | Reattachment was refused, for example because the original pane is unavailable or the history path matches a Docker case without an identifiable session. |
+| 404 | `NOT_FOUND` | The caller cannot access the session under the multi-user ownership rules. |
+
+These results use the standard [response envelope](#response-envelope).
+
 ## Adopting a foreign tmux session
 
 A tmux session someone started by hand (`tmux new -s work`) lives on its own socket,
