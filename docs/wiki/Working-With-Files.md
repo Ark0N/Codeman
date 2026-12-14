@@ -56,7 +56,10 @@ folder inside them; the folder button in the panel header makes one at the top o
 Both ask for one name, keep the entry in its folder, and never replace something that already
 has the name (you get an error instead). They refuse the same things delete refuses (symbolic
 links, `.git`, sensitive files and folders such as `.env` or `.ssh`) and are not offered for
-remote (SSH) sessions or for tmux sessions opened from outside Codeman.
+remote (SSH) sessions or for tmux sessions opened from outside Codeman. A folder that a live
+session works in cannot be renamed until that session is stopped (the error names it), and
+nothing in Codeman's own data folder (`~/.codeman`) or Claude's configuration folder
+(`~/.claude`) can be renamed, deleted or created from the panel.
 
 It renders what it can:
 
