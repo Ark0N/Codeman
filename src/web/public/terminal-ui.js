@@ -4119,6 +4119,7 @@ Object.assign(CodemanApp.prototype, {
       this.terminal.focus();
     } catch (err) {
       this.terminal.writeln(`\x1b[1;31m Error: ${err.message}\x1b[0m`);
+      this.showToast(err.message, 'error');
     }
   },
 

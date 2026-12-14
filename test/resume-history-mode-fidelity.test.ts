@@ -57,6 +57,7 @@ function makeApp() {
     getEffortSetting: () => undefined,
     getAdvisorSetting: () => undefined,
     selectSession: vi.fn(async () => {}),
+    showToast: vi.fn(),
   };
 }
 
@@ -180,4 +181,20 @@ describe('resumeHistorySession: row retirement is gated on actual continuation',
 
     expect(deleteCalls(fetchMock)).toEqual([]);
   });
+});
+
+it('shows a session creation error where it is visible from the home screen', async () => {
+  const app = makeApp();
+  const error = 'Codex CLI not found. Install with: npm install -g @openai/codex';
+  const fetchMock = vi.fn(async () => ({
+    status: 422,
+    json: async () => ({ success: false, error, errorCode: 'OPERATION_FAILED' }),
+  }));
+  currentFetch = fetchMock;
+
+  await app.resumeHistorySession('codeman-uuid', '/repo', 'w1-repo', 'codex');
+
+  expect(app.showToast).toHaveBeenCalledWith(error, 'error');
+  expect(fetchMock).toHaveBeenCalledTimes(1);
+  expect(app.selectSession).not.toHaveBeenCalled();
 });
