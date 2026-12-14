@@ -198,6 +198,40 @@ describe('scanCodexSessionsHistory', () => {
     expect(codexThreadBySessionId(rows).get('sess-g')).toBe('12121212-1212-7121-8121-121212121212');
   });
 
+  it('leaves out a guardian review that carries only thread_source, without the sub-agent object', async () => {
+    await writeRollout(
+      '18181818-1818-7181-8181-181818181818',
+      [
+        sessionMeta({
+          id: '18181818-1818-7181-8181-181818181818',
+          cwd: '/repo/h',
+          source: 'cli',
+          threadSource: 'user',
+          originator: 'codeman_sess-h',
+        }),
+        itemCompletedUser('the conversation the pane is on'),
+      ],
+      new Date('2026-09-04T00:00:00Z')
+    );
+    await writeRollout(
+      '19191919-1919-7191-8191-191919191919',
+      [
+        sessionMeta({
+          id: '19191919-1919-7191-8191-191919191919',
+          cwd: '/repo/h',
+          threadSource: 'guardian_review',
+          originator: 'codeman_sess-h',
+        }),
+        itemCompletedUser('review this command before it runs'),
+      ],
+      new Date('2026-09-05T00:00:00Z')
+    );
+
+    const rows = await scanCodexSessionsHistory();
+    expect(rows.map((r) => r.sessionId)).toEqual(['18181818-1818-7181-8181-181818181818']);
+    expect(codexThreadBySessionId(rows).get('sess-h')).toBe('18181818-1818-7181-8181-181818181818');
+  });
+
   it('leaves out a thread whose source is a sub-agent object even when thread_source is absent', async () => {
     await writeRollout('14141414-1414-7141-8141-141414141414', [
       sessionMeta({

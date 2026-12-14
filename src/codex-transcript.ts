@@ -124,16 +124,31 @@ interface RolloutIdentity {
 }
 
 /**
+ * A thread codex spawned for itself: a `thread_spawn` worker or a guardian review.
+ * Guardian reviews normally carry the `{ subagent: ... }` source object as well, but
+ * `thread_source: 'guardian_review'` alone is enough: such a thread inherits the
+ * originator of the pane that asked for it, so letting it through would hand that
+ * pane's conversation to the review.
+ */
+function isCodexSpawnedThread(identity: RolloutIdentity): boolean {
+  return identity.threadSource === 'subagent' || identity.threadSource === 'guardian_review';
+}
+
+/**
  * A rollout nobody resumes: a thread codex spawned for itself (`thread_spawn`
  * workers, guardian reviews), or a non-interactive `codex exec` run. Exec runs
  * stamp `thread_source: 'user'` like a conversation, so they are told apart by
  * `source` / `originator`. A blocklist on purpose: `cli`, `vscode` and any host
  * codex adds later stay visible.
+ *
+ * `session_meta` is written once, so an exec run that someone later continues
+ * with `codex resume <id>` (in the TUI, or in a Codeman pane through
+ * `codexConfig.resumeSessionId`) still reads as exec and stays out of Past
+ * Sessions. Accepted: it is rare, and the alternative is reading every rollout
+ * past its head.
  */
 function isInternalRollout(identity: RolloutIdentity): boolean {
-  return (
-    identity.threadSource === 'subagent' || identity.sessionSource === 'exec' || identity.originator === 'codex_exec'
-  );
+  return isCodexSpawnedThread(identity) || identity.sessionSource === 'exec' || identity.originator === 'codex_exec';
 }
 
 /**
@@ -551,7 +566,7 @@ export async function resolveCodexPaneThreads(
       exhaustedAt = file.mtimeMs;
       break;
     }
-    if (identity.threadSource === 'subagent' || !identity.threadId) continue;
+    if (isCodexSpawnedThread(identity) || !identity.threadId) continue;
     const owner = live.find((p) => p.originator === identity.originator);
     if (!owner) continue;
     if (!owner.best) {
@@ -582,7 +597,7 @@ export async function resolveCodexPaneThreads(
 
     // Verified from the rollout itself, whichever way it was found.
     const identity = await identityOf(chosen);
-    if (!identity || identity.threadId !== chosen.threadId || identity.threadSource === 'subagent') continue;
+    if (!identity || identity.threadId !== chosen.threadId || isCodexSpawnedThread(identity)) continue;
     if (!CODEX_THREAD_ID.test(chosen.threadId)) continue;
     if (!identity.cwd || !(await sameDirectory(identity.cwd, p.req.workingDir))) continue;
     out.set(p.req.sessionId, chosen.threadId);
