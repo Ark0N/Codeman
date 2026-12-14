@@ -915,7 +915,7 @@ function claudeConfigDirs(sessions: Iterable<{ claudeConfigDir?: () => string | 
 
 /**
  * The ONE check every Files panel write makes on the host side of its target (rename, new
- * folder). `paths` are the target's real path and the path as the client named it;
+ * folder, delete). `paths` are the target's real path and the path as the client named it;
  * `workspaceRoots` are the session folder and the outside worktree's root, real.
  *
  * - Codeman's data dir (`getDataDir()`) and Claude's config dirs are refused at or under the
@@ -2499,6 +2499,13 @@ export function registerFileRoutes(app: FastifyInstance, ctx: SessionPort & Even
       { resolvedPath, namedPath, relativePath },
       await loadAttachmentGuardConfig(),
       { blocked: 'Deleting this file is blocked', git: 'Files under .git cannot be deleted' }
+    );
+    // Codeman's data dir and Claude's config dirs: a workspace of `$HOME` reaches `~/.codeman/clis.json`.
+    await refuseOccupiedFileTarget(
+      ctx,
+      req,
+      { paths: [resolvedPath, namedPath], workspaceRoots: await realWorkspaceRoots(scope) },
+      { verb: 'Deleting' }
     );
     await lstatNamedEntry(namedPath, resolvedPath, {
       symlink:
