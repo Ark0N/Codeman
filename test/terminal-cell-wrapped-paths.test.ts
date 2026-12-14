@@ -250,6 +250,7 @@ describe('terminal link provider with cell-wrapped paths', () => {
       openLogViewerWindow: vi.fn(),
       _openTerminalUrl: proto._openTerminalUrl,
       _resolveLinkedFilePath: proto._resolveLinkedFilePath,
+      _openTerminalFilePath: proto._openTerminalFilePath,
       _isExternalPreviewPath: () => false,
       _isOutsideWorktreePath: () => false,
       registerFilePathLinkProvider: proto.registerFilePathLinkProvider,

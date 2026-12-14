@@ -128,6 +128,13 @@ function mintCalls(fetchMock: ReturnType<typeof makeFetch>) {
 }
 
 describe('rendersAsPage', () => {
+  it('keeps an OSC 8 HTML fragment on the sandboxed page and detached URL', async () => {
+    const { app, body, fetchMock } = loadApp('ok');
+    await app.openFilePreview(PAGE_PATH, 's1', null, { fragment: '#stage4' });
+    expect(mintCalls(fetchMock)[0].body.path).toBe(PAGE_PATH);
+    expect(body.querySelector('iframe')?.getAttribute('src')).toBe(`${PAGE_URL}#stage4`);
+    expect(app.filePreviewDetachUrl).toBe(`${PAGE_URL}#stage4`);
+  });
   it('names exactly the extensions the html-view route renders', () => {
     const context = vm.createContext({});
     vm.runInContext(`${constantsJs}\nglobalThis.__page = { rendersAsPage, HTML_PAGE_EXTENSIONS };`, context, {
