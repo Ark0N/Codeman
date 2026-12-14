@@ -1,13 +1,13 @@
 {
-  "version": "1.52.1",
+  "version": "1.53.0",
   "highlights": [
-    "Claude sessions start when Codeman runs as root (#863)",
-    "Multi-user mode can sign people in through a reverse proxy (#854, experimental)",
-    "A chat view for Claude sessions (#859, first part, opt-in)",
-    "Codex sessions can open the files they link in Codeman's preview (#850, opt-in)",
-    "Prompt uploads take `.html` and `.htm` (#869, from #868)",
-    "Markdown table columns no longer shrink to one letter per line (#866)",
-    "The installer gets past sudo in a headless run (#863)",
-    "Mac app: a server tab can be dragged into the last place"
+    "The chat view gets a message box (#872, opt-in)",
+    "Antigravity limits in the plan usage chip (#870)",
+    "Reboot restore offers Codex sessions (#893)",
+    "Resume reattaches a detached Docker session (#884)",
+    "Home lists your open sessions on tablets and unfolded foldables (#888)",
+    "A root server with `IS_SANDBOX=1` keeps your Startup Mode (#897)",
+    "Resume errors are shown (#883)",
+    "Past Sessions leaves out Codex threads nobody resumes (#882)"
   ]
 }
