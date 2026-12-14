@@ -359,8 +359,10 @@ Only when the ordinary check refuses, the workspace is under `/mnt/<one letter>/
 candidate is on the same drive and its prefix differs from the workspace path in letter
 case alone, the validator `lstat`s both spellings and accepts the path only when they are
 the same directory (equal, non-zero inode and device numbers). The answer is re-spelled
-under the workspace path and checked again, so it always lies inside the workspace. Both
-paths were already resolved by the `realpath` calls, so the extra `lstat`s touch nothing new.
+under the workspace path, resolved by `realpath` again and checked again, so the validator only
+ever returns a realpath result inside the workspace and the inode check is never the only thing
+keeping it there (a symlink under the workspace that the re-spelling walks through is resolved
+and refused if it leaves).
 
 A local session has one more root while its agent works in a git worktree of the
 same repository OUTSIDE its folder (published as `outsideWorktree`). An absolute path inside

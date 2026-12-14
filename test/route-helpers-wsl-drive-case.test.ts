@@ -25,6 +25,8 @@ const fakeLstat =
     if (!hit) throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
     return hit;
   };
+/** The made-up /mnt/c paths below exist nowhere, so the final realpath is the identity there. */
+const sameRealpath = (path: string) => path;
 
 describe('isWslDriveCaseVariant', () => {
   const ws = '/mnt/c/Users/Me/app';
@@ -70,26 +72,26 @@ describe('confineToCaseAlias', () => {
 
   it('accepts when both spellings are the same directory, answering in the workspace spelling', () => {
     const lstat = fakeLstat({ [ws]: dir(2814749768149897n), [alias]: dir(2814749768149897n) });
-    expect(confineToCaseAlias(ws, `${alias}/img/shot.png`, lstat)).toEqual({
+    expect(confineToCaseAlias(ws, `${alias}/img/shot.png`, lstat, sameRealpath)).toEqual({
       resolvedPath: `${ws}/img/shot.png`,
       relativePath: join('img', 'shot.png'),
     });
-    expect(confineToCaseAlias(ws, alias, lstat)).toEqual({ resolvedPath: ws, relativePath: '' });
+    expect(confineToCaseAlias(ws, alias, lstat, sameRealpath)).toEqual({ resolvedPath: ws, relativePath: '' });
   });
 
   it('refuses two directories with different inodes', () => {
     const lstat = fakeLstat({ [ws]: dir(1n), [alias]: dir(2n) });
-    expect(confineToCaseAlias(ws, `${alias}/x`, lstat)).toBeNull();
+    expect(confineToCaseAlias(ws, `${alias}/x`, lstat, sameRealpath)).toBeNull();
   });
 
   it('refuses the same inode on a different device', () => {
     const lstat = fakeLstat({ [ws]: dir(1n, 70n), [alias]: dir(1n, 71n) });
-    expect(confineToCaseAlias(ws, `${alias}/x`, lstat)).toBeNull();
+    expect(confineToCaseAlias(ws, `${alias}/x`, lstat, sameRealpath)).toBeNull();
   });
 
   it('refuses an inode of zero (a filesystem that reports none proves nothing)', () => {
     const lstat = fakeLstat({ [ws]: dir(0n), [alias]: dir(0n) });
-    expect(confineToCaseAlias(ws, `${alias}/x`, lstat)).toBeNull();
+    expect(confineToCaseAlias(ws, `${alias}/x`, lstat, sameRealpath)).toBeNull();
   });
 
   it('refuses when either side is not a directory (a symlink lstat reports as a link)', () => {
@@ -103,7 +105,7 @@ describe('confineToCaseAlias', () => {
 
   it('refuses a candidate whose prefix runs on past the workspace name', () => {
     const lstat = fakeLstat({ [ws]: dir(1n), '/mnt/c/users/me/app': dir(1n) });
-    expect(confineToCaseAlias(ws, '/mnt/c/users/me/appx/secret', lstat)).toBeNull();
+    expect(confineToCaseAlias(ws, '/mnt/c/users/me/appx/secret', lstat, sameRealpath)).toBeNull();
   });
 });
 
@@ -131,6 +133,31 @@ describe('confineToCaseAlias on a case-sensitive filesystem', () => {
     writeFileSync(join(ws, 'a.txt'), 'a\n');
     symlinkSync(ws, join(linkRoot, 'ws'), 'dir');
     expect(confineToCaseAlias(ws, join(linkRoot, 'ws', 'a.txt'))).toBeNull();
+  });
+
+  it('resolves the re-spelled path: a symlink under the workspace that leaves it is refused', () => {
+    // A case-sensitive tree where `ws` and `Ws` are two directories, and a stubbed lstat that
+    // (wrongly) reports them as one. `ws/link/secret.txt` is a real file, so it is its own
+    // realpath; re-spelled under `Ws` it walks the symlink `Ws/link -> ../outside`. The inode
+    // check alone would return `Ws/link/secret.txt`; resolving it again must refuse it.
+    const tree = join(root, 'respell');
+    const ws = join(tree, 'Ws');
+    const alias = join(tree, 'ws');
+    mkdirSync(join(tree, 'outside'), { recursive: true });
+    mkdirSync(ws);
+    mkdirSync(join(alias, 'link'), { recursive: true });
+    writeFileSync(join(tree, 'outside', 'secret.txt'), 'secret\n');
+    writeFileSync(join(alias, 'link', 'secret.txt'), 'decoy\n');
+    symlinkSync('../outside', join(ws, 'link'), 'dir');
+    const lstat = fakeLstat({ [ws]: dir(7n), [alias]: dir(7n) });
+    expect(confineToCaseAlias(ws, join(alias, 'link', 'secret.txt'), lstat)).toBeNull();
+    // The same stub with a file that stays inside once resolved is still accepted.
+    writeFileSync(join(ws, 'in.txt'), 'in\n');
+    writeFileSync(join(alias, 'in.txt'), 'decoy\n');
+    expect(confineToCaseAlias(ws, join(alias, 'in.txt'), lstat)).toEqual({
+      resolvedPath: join(ws, 'in.txt'),
+      relativePath: 'in.txt',
+    });
   });
 
   it('accepts the same directory under the same spelling through the real lstat', () => {

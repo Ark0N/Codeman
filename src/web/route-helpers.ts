@@ -109,7 +109,7 @@ export function validateSessionFilePath(
 }
 
 /** A workspace on a WSL Windows drive mount: `/mnt/<one letter>/...`. */
-const WSL_DRIVE_ROOT = /^\/mnt\/[a-z]\//i;
+const WSL_DRIVE_ROOT = /^\/mnt\/[a-z]\//;
 
 /**
  * Whether `candidate` (a realpath) starts with a spelling of `root` (a realpath) that differs from
@@ -131,20 +131,23 @@ export function isWslDriveCaseVariant(root: string, candidate: string): boolean 
 /**
  * Accept `candidate` as inside `root` when its first `root.length` characters name the very same
  * directory as `root`: both `lstat` as directories (never through a symlink) with equal, non-zero
- * inode and device numbers (bigint, since drvfs inode numbers exceed 2^53). The answer is the
- * candidate re-spelled under `root`, and the final {@link confineToRoot} refuses anything that does
- * not then lie inside the workspace (a prefix that ran on into `appx/`).
- * Both paths were already resolved by `realpathSync` in the same call, so this touches nothing
- * the caller had not. Any error or doubt refuses.
+ * inode and device numbers (bigint, since drvfs inode numbers exceed 2^53). The candidate is then
+ * re-spelled under `root` and resolved by `realpathSync` once more, and {@link confineToRoot} judges
+ * THAT: the inode check alone must never be what keeps the answer inside the workspace (a symlink
+ * under `root` that the re-spelling now walks through is resolved here and refused if it leaves),
+ * and the validator only ever returns a realpath result. On WSL `realpathSync` keeps the casing it is
+ * given, so the answer is in the workspace spelling. A prefix that ran on into `appx/` is refused by
+ * the same final check. Any error or doubt refuses.
  *
  * Only for the refusal branch of {@link validateSessionFilePath}, behind
- * {@link isWslDriveCaseVariant}. `lstat` is injectable for tests only.
+ * {@link isWslDriveCaseVariant}. `lstat` and `realpath` are injectable for tests only.
  */
 export function confineToCaseAlias(
   root: string,
   candidate: string,
   lstat: (path: string) => { isDirectory(): boolean; ino: bigint; dev: bigint } = (path) =>
-    lstatSync(path, { bigint: true })
+    lstatSync(path, { bigint: true }),
+  realpath: (path: string) => string = realpathSync
 ): { resolvedPath: string; relativePath: string } | null {
   const alias = candidate.slice(0, root.length);
   try {
@@ -155,7 +158,14 @@ export function confineToCaseAlias(
   } catch {
     return null;
   }
-  return confineToRoot(root, root + candidate.slice(root.length));
+  const respelled = root + candidate.slice(root.length);
+  let real: string;
+  try {
+    real = realpath(respelled);
+  } catch {
+    return null;
+  }
+  return confineToRoot(root, real);
 }
 
 /**
