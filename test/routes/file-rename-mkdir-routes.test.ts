@@ -20,6 +20,7 @@ import {
   readdirSync,
   readFileSync,
   realpathSync,
+  linkSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -348,6 +349,19 @@ describe('Files panel rename and new folder (real fs)', () => {
       }
       expect(readdirSync(workDir)).toEqual(['.git']);
       expect(readdirSync(join(workDir, '.git'))).toEqual([]);
+    });
+  });
+
+  describe('a hard link is not a case-only rename', () => {
+    it('refuses renaming a to b when both name one file, and leaves both names', async () => {
+      writeFileSync(join(workDir, 'a.txt'), 'shared');
+      linkSync(join(workDir, 'a.txt'), join(workDir, 'b.txt'));
+
+      const res = await rename('a.txt', 'b.txt');
+
+      expect(res.statusCode).toBe(409);
+      expect(readdirSync(workDir).sort()).toEqual(['a.txt', 'b.txt']);
+      expect(lstatSync(join(workDir, 'a.txt')).ino).toBe(lstatSync(join(workDir, 'b.txt')).ino);
     });
   });
 

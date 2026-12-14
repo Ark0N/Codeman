@@ -815,7 +815,9 @@ async function lstatNamedEntry(
  *   `to` in it (a non-empty one fails ENOTEMPTY, a file ENOTDIR), and for the fallback a file
  *   created in it, the same check-then-use window every file route accepts.
  * `to` naming the SAME inode as `from` is a case-only rename on a case-insensitive filesystem
- * (`readme.md` to `README.md` on macOS): that one is a plain `rename()`.
+ * (`readme.md` to `README.md` on macOS): that one is a plain `rename()`, taken ONLY when the two
+ * names differ by case alone. Otherwise the same inode is a second hard link of the file, where
+ * POSIX `rename()` does nothing and reports success, so it is `exists` like any other name.
  */
 async function renameNoReplace(
   from: string,
@@ -824,7 +826,7 @@ async function renameNoReplace(
 ): Promise<'renamed' | 'exists'> {
   const existing = await fs.lstat(to).catch(() => undefined);
   if (existing) {
-    if (existing.ino === source.ino && existing.dev === source.dev) {
+    if (existing.ino === source.ino && existing.dev === source.dev && differsByCaseOnly(from, to)) {
       await fs.rename(from, to);
       return 'renamed';
     }
@@ -853,6 +855,13 @@ async function renameNoReplace(
   }
   await fs.rename(from, to);
   return 'renamed';
+}
+
+/** Two names of one folder that are different strings but the same name with case folded. */
+function differsByCaseOnly(from: string, to: string): boolean {
+  const a = pathBasename(from);
+  const b = pathBasename(to);
+  return a !== b && (a.toLowerCase() === b.toLowerCase() || a.toUpperCase() === b.toUpperCase());
 }
 
 /**
