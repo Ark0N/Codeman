@@ -15,7 +15,7 @@ import { compareVersions } from './utils/dependency-checker.js';
 import { dataPath } from './config/instance.js';
 import { getCli } from './config/cli-registry/registry.js';
 import { applyRootValues, describeRootValueChanges } from './config/cli-registry/root-launch.js';
-import { serverRunsAsRoot } from './utils/server-uid.js';
+import { serverRootRefusesBypass } from './utils/server-uid.js';
 
 /** Narrow a registry value back to the wire type; anything else keeps the caller's own mode. */
 function isClaudeMode(value: unknown): value is ClaudeMode {
@@ -52,10 +52,10 @@ export function directLaunchClaudeMode(
  *
  * ⚠️ Both direct launches (`buildInteractiveArgs`, `buildPromptArgs`) get their flags here,
  * so this is where the root downgrade is applied for them: see `directLaunchClaudeMode`.
- * The uid is asked at call time (`serverRunsAsRoot()`), never cached.
+ * The uid is asked at call time (`serverRootRefusesBypass()`, which lets root with `IS_SANDBOX=1` through), never cached.
  */
 function buildPermissionArgs(configuredMode: ClaudeMode, allowedTools?: string): string[] {
-  const claudeMode = directLaunchClaudeMode(configuredMode, serverRunsAsRoot(), (line) =>
+  const claudeMode = directLaunchClaudeMode(configuredMode, serverRootRefusesBypass(), (line) =>
     console.warn(`[Session] ${line}`)
   );
   switch (claudeMode) {

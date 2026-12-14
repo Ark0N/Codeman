@@ -35,7 +35,7 @@ import {
   type DockerLaunchOptions,
 } from '../src/tmux-manager.js';
 import type { ClaudeMode, DockerCase, DockerHost, SessionMode, SessionRemote } from '../src/types.js';
-import { serverRunsAsRoot, stubServerUidForTest } from '../src/utils/server-uid.js';
+import { serverRootRefusesBypass, serverRunsAsRoot, stubServerUidForTest } from '../src/utils/server-uid.js';
 
 const SID = '0f9c2b14-1111-2222-3333-444455556666';
 const BYPASS = '--dangerously-skip-permissions';
@@ -65,6 +65,7 @@ function localCommand(extra: Partial<Parameters<typeof buildSpawnCommand>[0]> = 
 afterEach(() => {
   stubServerUidForTest(null);
   vi.restoreAllMocks();
+  vi.unstubAllEnvs();
 });
 
 describe('serverRunsAsRoot', () => {
@@ -84,6 +85,21 @@ describe('serverRunsAsRoot', () => {
     expect(serverRunsAsRoot()).toBe(false);
     stubServerUidForTest(null);
     expect(serverRunsAsRoot()).toBe(false);
+  });
+});
+
+describe('serverRootRefusesBypass', () => {
+  it('is true for root only, and root with IS_SANDBOX=1 is let through', () => {
+    stubServerUidForTest(0);
+    vi.stubEnv('IS_SANDBOX', '');
+    expect(serverRootRefusesBypass()).toBe(true);
+    vi.stubEnv('IS_SANDBOX', '1');
+    expect(serverRootRefusesBypass()).toBe(false);
+    // Only the exact value Claude Code documents counts.
+    vi.stubEnv('IS_SANDBOX', '0');
+    expect(serverRootRefusesBypass()).toBe(true);
+    stubServerUidForTest(1000);
+    expect(serverRootRefusesBypass()).toBe(false);
   });
 });
 
@@ -169,6 +185,15 @@ describe('the local tmux pane command under a server that runs as root', () => {
     vi.spyOn(console, 'warn').mockImplementation(() => {});
     expect(localCommand()).toBe(`claude --session-id "${SID}"`);
     expect(localCommand({ claudeMode: 'dangerously-skip-permissions' })).toBe(`claude --session-id "${SID}"`);
+  });
+
+  it('keeps the bypass flag when the server environment has IS_SANDBOX=1', () => {
+    stubServerUidForTest(0);
+    vi.stubEnv('IS_SANDBOX', '1');
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    expect(localCommand()).toBe(GOLDEN_FRESH);
+    expect(localCommand({ resumeSessionId: 'abc-123-def' })).toBe(GOLDEN_RESUME);
+    expect(warn).not.toHaveBeenCalled();
   });
 
   it('drops the flag from BOTH halves of the resume fallback', () => {
@@ -381,6 +406,15 @@ describe('claude processes the server starts directly (direct PTY fallback, one-
     expect(buildPromptArgs('hello')).toEqual(['-p', '--verbose', '--output-format', 'stream-json', 'hello']);
     expect(warn).toHaveBeenCalledTimes(2);
     expect(String(warn.mock.calls[0][0])).toMatch(/^\[Session\] .*runs as root \(uid 0\)/);
+  });
+
+  it('keep the bypass flag under root when IS_SANDBOX=1', () => {
+    stubServerUidForTest(0);
+    vi.stubEnv('IS_SANDBOX', '1');
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    expect(buildInteractiveArgs(SID, 'dangerously-skip-permissions')).toEqual([BYPASS, '--session-id', SID]);
+    expect(buildPromptArgs('hello')).toEqual(['-p', '--verbose', BYPASS, '--output-format', 'stream-json', 'hello']);
+    expect(warn).not.toHaveBeenCalled();
   });
 
   it('are unchanged under any other uid', () => {

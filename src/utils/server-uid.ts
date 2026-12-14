@@ -30,6 +30,17 @@ export function serverRunsAsRoot(): boolean {
   return typeof process.getuid === 'function' && process.getuid() === 0;
 }
 
+/**
+ * True when a CLI this server starts locally would be refused its root-unsafe flags: the
+ * server runs as root and `IS_SANDBOX=1` is not in its environment. Claude Code accepts
+ * `--dangerously-skip-permissions` under root when `IS_SANDBOX=1` is set (its documented
+ * escape hatch for sandboxed root environments such as an LXC container), and the children
+ * inherit it, so there the configured mode is kept. Codeman only READS the variable; it never sets it.
+ */
+export function serverRootRefusesBypass(): boolean {
+  return serverRunsAsRoot() && process.env.IS_SANDBOX !== '1';
+}
+
 /** Test seam: answer as if the server ran under `uid`; `null` puts the hermetic default back. */
 export function stubServerUidForTest(uid: number | undefined | null): void {
   stubbedUid = uid;

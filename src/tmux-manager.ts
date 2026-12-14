@@ -82,7 +82,7 @@ import {
 import { keepWarmOn } from './prompt-cache-keepwarm.js';
 import type { CliEntry } from './config/cli-registry/types.js';
 import { describeRootValueChanges, type RootValueChange } from './config/cli-registry/root-launch.js';
-import { serverRunsAsRoot } from './utils/server-uid.js';
+import { serverRootRefusesBypass } from './utils/server-uid.js';
 import {
   resolveStatusLineCliCommand,
   readPlanUsageTelemetryEnabled,
@@ -1283,14 +1283,15 @@ export interface ServerRootSpawnOptions {
  * ⚠️ `launchedElsewhere` (remote, Docker, adopted) returns nothing: that CLI runs under
  * another account, and the local command built for it is never used. Docker answers the
  * same refusal with `overlays.docker.rootCommand`, by the CONTAINER's uid.
- * ⚠️ Not root returns `{}`, so the command line stays byte-identical.
+ * ⚠️ Not root returns `{}`, so the command line stays byte-identical. So does root with
+ * `IS_SANDBOX=1` in the server's environment: Claude Code accepts the bypass there.
  */
 export function serverRootSpawnOptions(o: {
   mode: SessionMode;
   sessionId: string;
   launchedElsewhere: boolean;
 }): ServerRootSpawnOptions {
-  if (o.launchedElsewhere || !serverRunsAsRoot()) return {};
+  if (o.launchedElsewhere || !serverRootRefusesBypass()) return {};
   const what = `${getCli(o.mode)?.label ?? o.mode} session ${o.sessionId.slice(0, 8)}`;
   return {
     runsAsServerRoot: true,
