@@ -324,7 +324,9 @@ command itself (a remote tmux session that is gone) affects that session only.
 When the 30 s run out, the next read is a probe: the load waits for it at most
 1.5 s before using the local capture, other loads for that host keep the local
 capture while it is in flight, and its result decides the host (back to normal
-if the script ran there, another 30 s if the transport failed again). A host
+if the script ran there, another 30 s if the transport failed again; if it never
+got a slot in the busy ssh pool, the host stays as it was and the next load
+probes again). A host
 whose NEW ssh sessions hang (seen with a wedged systemd or dbus on the remote,
 where each new session took minutes while established ones still worked) would
 otherwise cost the full 5 s again on the first load after every back-off, which

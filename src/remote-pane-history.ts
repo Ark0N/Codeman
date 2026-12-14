@@ -244,7 +244,8 @@ const execRunner: RemoteScrollbackRunner = async (command, opts) =>
 /**
  * The outcome of one round trip. `host` says what it showed about the HOST:
  * `down` (a transport failure), `up` (the script ran there, whatever tmux said),
- * or `unknown` (it never ran: no slot in the shared ssh pool).
+ * or `unknown` (it never ran: no slot in the shared ssh pool, or the command
+ * could not be built).
  */
 interface ReadOutcome {
   value: RemoteScrollback | null;
@@ -258,13 +259,17 @@ async function readRemoteScrollback(
   maxBytes: number,
   runner: RemoteScrollbackRunner
 ): Promise<ReadOutcome> {
-  const marker = newScrollbackMarker();
-  const tailBytes = remoteTailBytes(maxBytes);
-  const command = buildRemoteScrollbackCommand(remote, sessionId, historyLines, tailBytes, marker);
+  // Built inside the `try`, so a throw here also comes back as an outcome: a
+  // probe always settles (clearing `state.probe`) and the caller never throws.
+  let command: string | undefined;
   try {
+    const marker = newScrollbackMarker();
+    const tailBytes = remoteTailBytes(maxBytes);
+    command = buildRemoteScrollbackCommand(remote, sessionId, historyLines, tailBytes, marker);
+    const builtCommand = command;
     const stdout = await runWithRemoteSshLimit(
       () =>
-        runner(command, {
+        runner(builtCommand, {
           timeout: REMOTE_HISTORY_TIMEOUT_MS,
           maxBuffer: (tailBytes > 0 ? tailBytes : UNBOUNDED_READ_MAX_BYTES) + REMOTE_HISTORY_SLACK_BYTES,
         }),
@@ -294,6 +299,11 @@ async function readRemoteScrollback(
     }
     return { value: parsed, host: 'up' };
   } catch (err) {
+    // The command was never built, so nothing ran: this says nothing about the host.
+    if (command === undefined) {
+      console.warn(`[remote-history] ${remote.label}: could not build the scrollback read; using the local capture`);
+      return { value: null, host: 'unknown' };
+    }
     // A busy pool says nothing about the host.
     if (err instanceof RemoteSshSlotTimeoutError) return { value: null, host: 'unknown' };
     const e = err as { killed?: boolean; code?: unknown };
@@ -331,7 +341,8 @@ function delay(ms: number): { promise: Promise<null>; clear: () => void } {
  * `REMOTE_HISTORY_PROBE_WAIT_MS`): the request waits for it at most 1.5 s, other
  * reads for that host keep the local capture while it is in flight, and its
  * result decides the host: back to normal if the script ran there, another
- * back-off if the transport failed again. A healthy host never takes this path.
+ * back-off if the transport failed again, and nothing if it never ran (no slot
+ * in the busy ssh pool), so the next read probes again. A healthy host never takes this path.
  *
  * `run` is a test seam: without it nothing runs under vitest, as in
  * remote-files.ts / remote-hosts.ts.

@@ -32,6 +32,19 @@ import {
 import { findFrameInScreen, joinScrollbackAndFrame, remoteTmuxLocation } from '../src/tmux-manager.js';
 import type { SessionRemote } from '../src/types/session.js';
 
+/** Set to make building the ssh command throw (no validated host record does today). */
+const sshArgs = vi.hoisted(() => ({ throwOnBuild: false }));
+vi.mock('../src/remote-hosts.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../src/remote-hosts.js')>();
+  return {
+    ...actual,
+    buildSshConnectionArgs: (...args: Parameters<typeof actual.buildSshConnectionArgs>) => {
+      if (sshArgs.throwOnBuild) throw new Error('bad host record');
+      return actual.buildSshConnectionArgs(...args);
+    },
+  };
+});
+
 const SESSION_ID = '663e3eae-8da6-4c7f-9231-611eb2840641';
 const remote: SessionRemote = {
   hostId: 'h1',
@@ -409,6 +422,7 @@ describe('fetchRemoteScrollback', () => {
 
   beforeEach(() => {
     resetRemoteScrollbackBackoff();
+    sshArgs.throwOnBuild = false;
     vi.spyOn(console, 'warn').mockImplementation(() => {});
   });
 
@@ -573,6 +587,58 @@ describe('fetchRemoteScrollback', () => {
       await expireBackoff();
       const gone = vi.fn(async () => Promise.reject(execError({ code: 1 })));
       expect(await fetchRemoteScrollback(remote, SESSION_ID, 100, 1024, gone)).toBeNull();
+      expect(await healthyRead('other-session')).toEqual(READ);
+    });
+
+    it('a probe whose command cannot be built settles: no throw, and the next read probes again', async () => {
+      await expireBackoff();
+      sshArgs.throwOnBuild = true;
+      const never = vi.fn(OK);
+      expect(await fetchRemoteScrollback(remote, SESSION_ID, 100, 1024, never)).toBeNull();
+      expect(never).not.toHaveBeenCalled();
+      sshArgs.throwOnBuild = false;
+      // The probe cleared, and nothing ran, so the host is neither stuck nor backed off.
+      const next = vi.fn(OK);
+      expect(await fetchRemoteScrollback(remote, SESSION_ID, 100, 1024, next)).toEqual(READ);
+      expect(next).toHaveBeenCalledOnce();
+    });
+
+    it('a probe that waited out a busy ssh pool (unknown) leaves the host as it was: the next read probes again', async () => {
+      await expireBackoff();
+      const gates = Array.from({ length: getRemoteSshLimit() }, () => {
+        let release!: () => void;
+        const promise = new Promise<void>((r) => {
+          release = r;
+        });
+        return { promise, release };
+      });
+      const holders = gates.map((gate) => runWithRemoteSshLimit(() => gate.promise));
+      await Promise.resolve();
+
+      const queued = vi.fn(OK);
+      const pending = fetchRemoteScrollback(remote, SESSION_ID, 100, 1024, queued);
+      await vi.advanceTimersByTimeAsync(1500);
+      expect(await pending).toBeNull();
+      expect(queued).not.toHaveBeenCalled();
+      for (const gate of gates) gate.release();
+      await Promise.all(holders);
+
+      // Not a fresh 30 s back-off, and not a stuck probe: the very next read
+      // probes (a hanging one, so it is cut at the probe wait, not run as normal).
+      const { run, settle } = hangingRunner();
+      let cut = false;
+      const probe = fetchRemoteScrollback(remote, SESSION_ID, 100, 1024, run).then((v) => {
+        cut = true;
+        return v;
+      });
+      await vi.advanceTimersByTimeAsync(1500);
+      expect(run).toHaveBeenCalledOnce();
+      const wasCut = cut;
+      settle(() => OK(run.mock.calls[0][0] as string));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(wasCut).toBe(true);
+      expect(await probe).toBeNull();
+      // That probe reached the host, so the host is back to normal.
       expect(await healthyRead('other-session')).toEqual(READ);
     });
 
