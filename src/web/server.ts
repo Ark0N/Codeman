@@ -55,7 +55,9 @@ import { readRemoteHosts, rehydrateRemoteHostFields } from '../remote-hosts.js';
 import type { RemoteWakeRegistry } from '../remote-wake.js';
 import { normalizeBasePath, stripBasePath, joinBasePath } from '../config/base-path.js';
 import { GLYPH, palette } from '../cli-style.js';
-import { getHookSecret } from '../config/hook-secret.js';
+import { getHookSecret, HOOK_SECRET_HEADER } from '../config/hook-secret.js';
+import { remoteHooksLocalSocketPath } from '../remote-hooks.js';
+import { startRemoteHooksListener, type RemoteHooksListener } from './remote-hooks-listener.js';
 import { EventEmitter } from 'node:events';
 import { Session, isExternalCliMode, type BackgroundTask } from '../session.js';
 import type { ClaudeMode, SessionAttachmentHistoryItem, SessionState, WorkflowRunInfo } from '../types.js';
@@ -404,7 +406,7 @@ export class WebServer extends EventEmitter {
    * The edit history panel's reader (edit-history-sync.ts). Reads only when the panel asks.
    * A local session's main transcript is the one the transcript watcher follows (hook-reported
    * path), or, before the first hook after a restart, a lookup under the session's claude
-   * config dir. A remote session sends no hooks: its host is asked over ssh for the transcript
+   * config dir. A remote session's hooks name no transcript: its host is asked over ssh for the one
    * the pane's claude writes, else the stored conversation's (`remoteTranscriptIds`), and is
    * never woken for it (remote-files.ts).
    */
@@ -635,6 +637,7 @@ export class WebServer extends EventEmitter {
   private _eventLoopMonitor: EventLoopMonitorHandle | null = null;
   /** Opt-in hooks-only listener on the docker bridge gateway (CODEMAN_DOCKER_BRIDGE_HOOKS). */
   private _dockerBridgeServer: import('node:http').Server | import('node:https').Server | null = null;
+  private _remoteHooksListener: RemoteHooksListener | null = null;
   private teamWatcherHandlers: {
     teamCreated: (config: unknown) => void;
     teamUpdated: (config: unknown) => void;
@@ -1745,7 +1748,7 @@ export class WebServer extends EventEmitter {
     // raced this cleanup would launch a CLI in a tmux session whose record is
     // about to be deleted, leaving an orphan the next boot rediscovers.
     const session = this.sessions.get(sessionId);
-    session?.markClosing(true);
+    session?.markClosing(true, !killMux);
 
     try {
       await this._doCleanupSession(sessionId, killMux, reason);
@@ -3558,6 +3561,15 @@ export class WebServer extends EventEmitter {
       this._settingsCache = null;
     }
 
+    // Remote-SSH sessions post hooks to their own hooks-only Unix socket, reached through
+    // the `ssh -R` of each session's pane (docs/remote-hooks-plan.md). Bound before any
+    // session is created or restored, so a launch knows whether it can arm them.
+    if (!this.testMode) {
+      await this._startRemoteHooksListener().catch((err) =>
+        console.error(`[remote-hooks] listener error: ${err?.message || err}`)
+      );
+    }
+
     // Restore mux sessions BEFORE accepting connections
     // This prevents race conditions where clients connect before state is ready
     // CRITICAL: Skip in test mode to prevent tests from picking up user sessions
@@ -3567,6 +3579,13 @@ export class WebServer extends EventEmitter {
       const restoredMail = agentInboxPersistence.load(await this.getAgentInboxPersistEnabled());
       if (restoredMail > 0) console.log(`[AgentInbox] restored ${restoredMail} pending message(s)`);
       const restored = await this.restoreMuxSessions();
+      // Armed last run over a forward that has nowhere to end now. An event the user
+      // forwards some other way arms the session again.
+      if (!this._remoteHooksListener) {
+        for (const s of this.mux.getSessions()) {
+          if (s.remoteHooks) this.mux.setRemoteHooks?.(s.sessionId, false);
+        }
+      }
       await this.finalizeRestoredState(restored);
       void this.discordBridge
         .release()
@@ -4743,6 +4762,31 @@ export class WebServer extends EventEmitter {
     );
   }
 
+  private async _startRemoteHooksListener(): Promise<void> {
+    this._remoteHooksListener = await startRemoteHooksListener({
+      socketPath: remoteHooksLocalSocketPath(),
+      secret: getHookSecret,
+      isRemoteSession: (sessionId) => {
+        const remote = this.sessions.get(sessionId)?.remote;
+        return !!remote && remote.owned !== false;
+      },
+      deliver: async (event) => {
+        // Bound before the restore, so a launch can be armed. An event that arrives before
+        // the server listens is dropped (hooks are edge-triggered): `inject` would ready
+        // the app too early.
+        if (!this.app.server.listening) return;
+        // Through the normal route, so it behaves like a local hook in every respect.
+        const res = await this.app.inject({
+          method: 'POST',
+          url: '/api/hook-event',
+          headers: { host: 'localhost', [HOOK_SECRET_HEADER.toLowerCase()]: getHookSecret() },
+          payload: { ...event },
+        });
+        if (res.statusCode >= 400) throw new Error(`hook route answered ${res.statusCode}`);
+      },
+    });
+  }
+
   async stop(): Promise<void> {
     getLifecycleLog().log({ event: 'server_stopped', sessionId: '*' });
     // Set stopping flag to prevent new timer creation during shutdown
@@ -4762,6 +4806,9 @@ export class WebServer extends EventEmitter {
       this._dockerBridgeServer.close();
       this._dockerBridgeServer = null;
     }
+
+    this._remoteHooksListener?.close();
+    this._remoteHooksListener = null;
 
     // The background `dsh web` is detached so its whole plugin tree can be
     // signalled at once, which also means it would OUTLIVE Codeman and hold its

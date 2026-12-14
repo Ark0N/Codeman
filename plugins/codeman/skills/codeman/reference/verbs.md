@@ -49,9 +49,10 @@ key survive, and a malformed settings file is left alone.
 The gate is the synced **`workspaceHooksEnabled`** setting, **default ON** (an absent
 key counts as ON). Turned OFF, the old behavior returns exactly: an existing Codeman
 block is still refreshed when stale, but one is never added, and the boot sweep is
-skipped. Three cases stay hook-less regardless: **remote SSH sessions** (their
-`workingDir` is a path on another host), **docker cases that opted out**, and any
-workspace Codeman cannot write to.
+skipped. **Docker cases that opted out** and any workspace Codeman cannot write to
+stay hook-less regardless. A **remote SSH session** gets its hooks over its own ssh
+connection instead (no file in the workspace); where that forward cannot work, an
+explicit `until=stop` or `until=blocked` is a `400`: ask for `idle,exit` or use markers.
 
 Until this landed, hooks existed only where Codeman created the directory, and the
 gap was invisible: a worker in a linked case never resolved a parked

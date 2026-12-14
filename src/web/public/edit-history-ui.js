@@ -369,7 +369,7 @@ Object.assign(CodemanApp.prototype, {
       return;
     }
     if (data.state === 'unavailable') {
-      // A remote host sends no hooks: its transcript is only ever found by the lookup over ssh.
+      // Remote hooks name no transcript: it is only ever found by the lookup over ssh.
       const note =
         data.reason !== 'no-transcript'
           ? t('Showing saved entries only: {reason}', { reason: data.reason || '' })

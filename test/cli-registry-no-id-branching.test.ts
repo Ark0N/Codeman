@@ -111,9 +111,10 @@ const ALLOWED_BRANCHES: Record<string, Allowance> = {
 
   // --- Claude's remote/docker command construction ---
   "tmux-manager.ts::mode === 'claude'": allow(
-    2,
+    3,
     "claude's remote pane command carries per-session permission flags, and its docker form is " +
-      '`--session-id … || resume`; neither fits a static overlays.command string'
+      '`--session-id … || resume`; neither fits a static overlays.command string. The third is ' +
+      'which remote sessions get `--settings <hooks file>` in that same command (wantsRemoteHooks)'
   ),
   "tmux-manager.ts::mode === 'omp'": allow(
     1,

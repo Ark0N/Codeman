@@ -862,7 +862,7 @@ export async function applyWorkspaceHooks(workspace: string, install?: boolean):
  * setting, and OFF for them would mean no tab alerts, no Approvals Inbox and no
  * respawn idle signals in every workspace Codeman did not scaffold itself.
  */
-async function readWorkspaceHooksEnabled(): Promise<boolean> {
+export async function readWorkspaceHooksEnabled(): Promise<boolean> {
   try {
     const parsed = JSON.parse(await readFile(dataPath('settings.json'), 'utf-8')) as Record<string, unknown>;
     return parsed.workspaceHooksEnabled !== false;

@@ -265,8 +265,9 @@ silently degraded to `idle`, which flaps mid-turn. Nothing rejected your request
 session **mode**, and the mode really is `claude`. Hooks are installed into every
 claude workspace at session create (synced `workspaceHooksEnabled`, default ON) and
 swept across recovered sessions at boot, so a linked case or a raw `workingDir` gets
-them too; with the setting off, on a remote session, or on a session from an older
-server, they are absent, see the table under
+them too; with the setting off or on a session from an older
+server, they are absent (a remote session without its ssh forward rejects an explicit
+`until=stop` with a `400` instead), see the table under
 [Signals by mode](#signals-by-mode). Measured before that changed: on a
 linked case whose `.claude/settings.local.json` carries env/model/permissions/statusLine
 and no `hooks` block, a `wait?until=stop,exit` parked for twelve consecutive 60 s rounds
@@ -672,7 +673,8 @@ is now installed by default rather than depending on who created the directory:
 |------------------------|-------|--------------------|------------------|
 | any claude workspace, with `workspaceHooksEnabled` ON (the default) | installed at session create, add-only merge | fire | send-and-wait on `stop` |
 | the same, with the setting OFF and no block already on disk | none added | never fire | `wait-output` markers only |
-| a remote SSH session, a docker case that opted out, a workspace Codeman cannot write | none | never fire | `wait-output` markers only |
+| a remote SSH claude session whose ssh forward works | passed to claude at launch, nothing in the workspace | fire | send-and-wait on `stop` |
+| a remote SSH session without it, a docker case that opted out, a workspace Codeman cannot write | none | never fire | `wait-output` markers only (an explicit `until=stop` on the remote one is a `400`) |
 | a session created by a pre-1.19.0 server and never restarted since | whatever it had | only if present | check, then choose |
 
 The install is an add-only merge, so a user's own hook entries survive and a malformed
@@ -704,8 +706,8 @@ long ago. Synchronize hook-less modes with `wait-output` markers instead.
 
 Two more places hooks go missing even in claude mode: **Docker cases** need
 `CODEMAN_DOCKER_BRIDGE_HOOKS=1` on the server (without it only `idle`/`working`/
-`exit` arrive), and **remote-SSH cases** run the agent on another host whose hooks may
-never reach this server. When unsure, ask for `stop,idle,exit`.
+`exit` arrive), and **remote-SSH cases** have them only while their ssh hook forward works
+(an explicit `stop` / `blocked` without it is a `400`). When unsure, ask for `stop,idle,exit`.
 
 ⚠️ **Signals are edge-triggered with no history.** A signal that fires while no
 waiter is registered is gone; no later wait can observe it (`until=stop` on a worker

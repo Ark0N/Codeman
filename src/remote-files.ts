@@ -538,7 +538,8 @@ function claudeConfigDirLines(): string[] {
  * Shell lines that set `live` to the conversation the claude in `pane` is writing NOW,
  * or leave it empty; they need `cfg` ({@link claudeConfigDirLines}). Codeman launches a
  * remote claude with `--session-id <id>`, but a `/clear` (or a resume picked inside claude)
- * starts a new conversation, and with no hooks from a remote host Codeman never hears of it.
+ * starts a new conversation, and a remote host's hooks carry no conversation id, so Codeman never
+ * hears of it.
  * claude itself keeps `<config dir>/sessions/<pid>.json` with the current `sessionId`, so: the
  * pane's pid, its children and grandchildren (a wrapper shell may sit in between), the first
  * of those with such a file. Only `[A-Za-z0-9._-]` survives the `sed`, the id pattern, so

@@ -309,6 +309,47 @@ unreachable host answers "unknown", which also means do not revive. The answer
 is cached per session and cleared whenever the pane is next seen alive, so a
 stale `true` from one transport drop can never revive the NEXT clean exit.
 
+## Hook signals from the remote host
+
+A claude on another machine cannot reach the loopback-bound API, so the pane's own
+`ssh -t` carries a Unix-socket forward back:
+
+```
+remote: claude hook -> curl --unix-socket ~/.codeman-remote-hooks/s/<id8>-<nonce>.sock
+                          |  ssh -R (this session's pane, nothing else)
+hub:    <data dir>/remote-hooks.sock (0600) -> app.inject('/api/hook-event')
+```
+
+- **Which sessions.** Owned claude sessions with the stock command. Not attached
+  (`owned:false`) sessions, not a `commands.claude` override, not other CLIs, and
+  nothing while `workspaceHooksEnabled` is off.
+- **Launch.** A prepare step pipes a script into `/bin/sh -s` (`remote-hooks.ts`) that
+  writes `settings.json`, `header` and `sock` under
+  `~/.codeman-remote-hooks/<sessionId>/` (owner-only). Claude gets the hooks as
+  `--settings <file>`, so **nothing is written into the remote repository**. Secrets
+  travel on stdin and in files, never on a command line.
+- **Armed.** `MuxSession.remoteHooks` is set once an authenticated `curl .../ping`
+  from the remote host answers, or a hook event arrives. Without it the session is
+  hook-less and an explicit `until=stop` / `blocked` is a `400`. A failure to set the
+  forward up costs the hooks, never the session (`ExitOnForwardFailure=no`); the reason
+  is in the server log under `[remote-hooks]`.
+  Losing the connection later does not disarm it: a wait then times out.
+- **Listener** (`web/remote-hooks-listener.ts`). Serves `POST /api/hook-event` and
+  `GET /ping` only. Each session has its own token, `HMAC(hook-secret, sessionId)`;
+  the instance secret never leaves the hub. The payload is rebuilt from an allowlist:
+  no `transcript_path`, `cwd` or `session_id`, since the hub reads its own disk by
+  those.
+- **Reconnect.** Each connect uses a new socket name and rewrites `sock`; a running
+  claude reads it at its next hook. A claude started without `--settings` (attached to
+  an older remote tmux session) is detected from the pane's start command and stays
+  hook-less until it is started again.
+- **Remote host needs** `curl` 7.55 or newer, and an sshd that allows forwarding.
+  ⚠️ OpenSSH refuses a remote socket forward when `AllowTcpForwarding no`, even with
+  `AllowStreamLocalForwarding yes` (Alpine's default).
+- **Still local-only** for remote sessions: Read My Mind, the plan-usage statusline,
+  subagent windows, and following a `/clear` to the new conversation id.
+- Events fired while the connection is down are lost.
+
 ## Terminal history from the remote tmux
 
 The local pane runs the ssh attach, so it only sees the remote tmux client's

@@ -263,6 +263,38 @@ describe('hook-event-routes', () => {
       expect(session.submittedPrompts).toEqual(['fix the login bug', undefined, undefined]);
     });
 
+    it('records a remote session submit, which arrives without a conversation id', async () => {
+      const session = harness.ctx._session;
+      (session as unknown as { remote: unknown; remoteHooksArmed: boolean }).remote = { host: 'vm' };
+      (session as unknown as { remoteHooksArmed: boolean }).remoteHooksArmed = true;
+
+      await harness.app.inject({
+        method: 'POST',
+        url: '/api/hook-event',
+        payload: { event: 'prompt_submitted', sessionId: harness.ctx._sessionId, data: { prompt: 'hi' } },
+      });
+
+      expect(session.submittedPrompts).toEqual(['hi']);
+    });
+
+    it('arms a remote session from the first event that arrives for it', async () => {
+      const setRemoteHooks = vi.fn();
+      Object.assign(harness.ctx.mux, { setRemoteHooks });
+      const send = () =>
+        harness.app.inject({
+          method: 'POST',
+          url: '/api/hook-event',
+          payload: { event: 'stop', sessionId: harness.ctx._sessionId, data: {} },
+        });
+
+      await send();
+      expect(setRemoteHooks).not.toHaveBeenCalled(); // a local session
+
+      (harness.ctx._session as unknown as { remote: unknown }).remote = { host: 'vm' };
+      await send();
+      expect(setRemoteHooks).toHaveBeenCalledWith(harness.ctx._sessionId, true);
+    });
+
     it('records a /clear successor in the chain and persists it, without duplicating a repeat', async () => {
       const session = harness.ctx._session;
       const submit = async (conversationId: string) =>

@@ -2898,6 +2898,10 @@ export function registerSessionRoutes(
     // closes the hole below for a pane driven straight from tmux: it never
     // reaches `if (!submitAt)`.
     if (session.claudeSessionIdIsFirstHand) return null;
+    // A remote pane's conversations are in the remote host's history, never in this
+    // one. Its `workingDir` is a path over there and its submit times are reported
+    // by that host, so a match here would hand it somebody's local transcript.
+    if (session.remote) return null;
 
     const submitAt = session.lastSubmitAt;
     if (!submitAt) return null; // no anchor at all — nothing to credit
@@ -2910,7 +2914,7 @@ export function registerSessionRoutes(
     const otherClaudeIds = new Set<string>();
     const otherSubmits: number[] = [];
     for (const s of ctx.sessions.values()) {
-      if (s.id === session.id || s.workingDir !== session.workingDir) continue;
+      if (s.id === session.id || s.remote || s.workingDir !== session.workingDir) continue;
       if (s.claudeSessionId) otherClaudeIds.add(s.claudeSessionId);
       if (s.lastSubmitAt) otherSubmits.push(s.lastSubmitAt);
     }

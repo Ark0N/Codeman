@@ -205,7 +205,7 @@ Every topology in the next section is this protocol plus a wiring diagram.
    non-`w<N>-` `sessionName` (the `--name` gate above). Session create installs the hooks block into the workspace
    whatever kind it is, so a linked case and a raw `POST /api/sessions` path both get
    `stop`/`blocked` by default. ⚠️ Not unconditionally: the operator can turn
-   `workspaceHooksEnabled` off, remote SSH sessions never get hooks, and a session from
+   `workspaceHooksEnabled` off, a remote SSH session whose ssh forward fails has none, and a session from
    an older server may have none, and without them every synchronization below degrades
    to output markers. Grep `<casePath>/.claude/settings.local.json` for
    `/api/hook-event` at spawn rather than inferring it from how the directory got there.

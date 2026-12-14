@@ -586,6 +586,8 @@ Docker cases (1.4.0) run a session inside a per‑case container instead of on t
 
 Full feature guide: [`docker-cases.md`](docker-cases.md).
 
+**Remote‑SSH hook socket.** A remote case's hooks reach the server through `ssh -R` of a Unix socket on that session's own connection, ending at `<data dir>/remote-hooks.sock` (0600, started with the server, no TCP port). The far end is another machine and is treated as such: it gets only `POST /api/hook-event` and `GET /ping`, authenticates with a per‑session `HMAC(hook-secret, sessionId)` checked before any body is read, can speak only for its own owned remote session, and its payload is rebuilt from an allowlist (no `transcript_path`, `cwd` or `session_id`). The instance hook secret never leaves the host. What a compromised remote host can do is forge signals for its own session (a false `stop`, a false approval card, rate‑limited pushes; with respawn on, a false `stop` or idle prompt also makes the respawn controller type into that pane early). Detail: [`remote-sessions.md`](remote-sessions.md#hook-signals-from-the-remote-host).
+
 ---
 
 ## 10a. Multi‑user mode (opt‑in)

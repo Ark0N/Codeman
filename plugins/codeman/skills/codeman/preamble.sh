@@ -363,7 +363,7 @@ spawn_worker() {
   [ "$mode" = claude ] || { printf '%s\n' "$sid"; return 0; }   # no other mode draws a composer to wait on
   # The server installs hooks into every claude workspace now, so this grep normally
   # passes; it stays because the install is gated on a setting the operator can turn
-  # off, remote sessions never get hooks, and a session created by an older server
+  # off, a remote session has no hooks file here, and a session created by an older server
   # still has none. No marker means sendwait would false-resolve on flapping idle,
   # possibly inside the user's REAL repo: refuse rather than run the job there.
   cp=$(jq -r '.data.casePath // empty' <<<"$q")

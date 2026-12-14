@@ -809,6 +809,8 @@ export class Session extends EventEmitter {
    * begin (see {@link markClosing}).
    */
   private _closing = false;
+  /** The close under way is a detach: the mux session is meant to survive it. */
+  private _detaching = false;
   /**
    * This session was rebuilt from the tmux socket rather than from Codeman's
    * own records, so its `remote`/`docker` metadata is missing rather than known
@@ -1366,6 +1368,11 @@ export class Session extends EventEmitter {
     return this._docker;
   }
 
+  /** True when this remote-SSH session's hook events reach the server. */
+  get remoteHooksArmed(): boolean {
+    return this._muxSession?.remoteHooks === true;
+  }
+
   /** Remote-SSH metadata when this session runs on a remote host, else undefined. */
   get remote(): SessionRemote | undefined {
     return this._remote;
@@ -1564,9 +1571,10 @@ export class Session extends EventEmitter {
    * refuse to run. A start that raced a close would otherwise launch a CLI in a
    * tmux session whose record is about to be deleted (Ark0N/Codeman#446).
    */
-  markClosing(closing: boolean): void {
+  markClosing(closing: boolean, detaching: boolean = false): void {
     if (this._closing !== closing) this._guardedPaneRevision++;
     this._closing = closing;
+    this._detaching = closing && detaching;
   }
 
   /** Run one pane start, attach or relaunch with {@link paneLifecycleInFlight} raised. */
@@ -2651,6 +2659,9 @@ export class Session extends EventEmitter {
       this._pinOmpRespawnId();
       const respawnOptions = await this._buildRespawnPaneOptionsWithResumePin();
       const newPid = await mux.respawnPane(respawnOptions);
+      // A remote respawn takes seconds: a close that arrived meanwhile must not be
+      // answered with a new session.
+      if (this._closing) throw new Error('Session is being closed');
       if (!newPid) {
         console.error('[Session] Failed to respawn pane, will create new session');
         needsNewSession = true;
@@ -2702,6 +2713,11 @@ export class Session extends EventEmitter {
       // A new agent process: asked first (see `_launchGuard`).
       await this._assertLaunchAllowed();
       this._muxSession = await mux.createSession(options.createSessionOptions);
+      // Closed while launching: the close may have run before this one was registered.
+      if (this._closing) {
+        if (!this._detaching) await mux.killSession(this.id);
+        throw new Error('Session is being closed');
+      }
       console.log('[Session] Created mux session:', this._muxSession.muxName);
       // No extra sleep — createSession() already waits for tmux readiness
     }
@@ -2760,7 +2776,18 @@ export class Session extends EventEmitter {
    *
    * @returns true if the pane was respawned (reattach issued), false otherwise.
    */
+  private _reattaching: Promise<boolean> | null = null;
+
   async reattachRemote(): Promise<boolean> {
+    // Single-flight: the reconnect watcher and a wake can ask at once, and a second
+    // `respawn-pane -k` would cut off the connection the first one just made.
+    this._reattaching ??= this._doReattachRemote().finally(() => {
+      this._reattaching = null;
+    });
+    return this._reattaching;
+  }
+
+  private async _doReattachRemote(): Promise<boolean> {
     if (!this._remote) return false; // not a remote session
     if (!this._useMux || !this._mux || !this._muxSession) return false;
     const mux = this._mux;
@@ -3480,7 +3507,8 @@ export class Session extends EventEmitter {
       } catch (err) {
         // A refused launch is an answer, not a tmux failure: it must not fall through to
         // the direct PTY below, which would start the very process that was refused.
-        if (err instanceof LaunchRefusedError) throw err;
+        // A close that arrived mid-launch must not fall back to a direct PTY either.
+        if (err instanceof LaunchRefusedError || this._closing) throw err;
         if (this._adopt) this._failAdoptedStart(err);
         console.error('[Session] Failed to create mux session, falling back to direct PTY:', err);
         this._useMux = false;
@@ -4504,7 +4532,8 @@ export class Session extends EventEmitter {
         }
       } catch (err) {
         // As in startInteractive(): a refused launch never falls back to a direct PTY.
-        if (err instanceof LaunchRefusedError) throw err;
+        // A close that arrived mid-launch must not fall back to a direct PTY either.
+        if (err instanceof LaunchRefusedError || this._closing) throw err;
         if (this._adopt) this._failAdoptedStart(err);
         console.error('[Session] Failed to create mux session, falling back to direct PTY:', err);
         this._useMux = false;
