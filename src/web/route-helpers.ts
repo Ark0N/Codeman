@@ -6,7 +6,7 @@
  */
 
 import { join, resolve, relative, isAbsolute } from 'node:path';
-import { realpathSync, existsSync, mkdirSync } from 'node:fs';
+import { realpathSync, lstatSync, existsSync, mkdirSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import type { z } from 'zod';
 import type { FastifyReply, FastifyRequest } from 'fastify';
@@ -86,6 +86,10 @@ export async function readJsonConfig<T>(filePath: string, logLabel: string, defa
  * macOS (`/tmp` -> `/private/tmp`), as do symlinked project dirs and bind-mounted
  * case paths. Canonicalizing the base only makes the comparison honest; escapes
  * are still refused, since the candidate keeps its own realpath.
+ *
+ * One more spelling of "inside" is accepted on WSL: a candidate under `/mnt/<letter>/` that
+ * reaches the workspace through a letter-case variant of its path, when the filesystem says the
+ * variant IS the workspace directory (see {@link confineToCaseAlias}).
  */
 export function validateSessionFilePath(
   sessionWorkingDir: string,
@@ -99,7 +103,59 @@ export function validateSessionFilePath(
   } catch {
     return null;
   }
-  return confineToRoot(resolvedWorkingDir, resolvedPath);
+  const confined = confineToRoot(resolvedWorkingDir, resolvedPath);
+  if (confined || !isWslDriveCaseVariant(resolvedWorkingDir, resolvedPath)) return confined;
+  return confineToCaseAlias(resolvedWorkingDir, resolvedPath);
+}
+
+/** A workspace on a WSL Windows drive mount: `/mnt/<one letter>/...`. */
+const WSL_DRIVE_ROOT = /^\/mnt\/[a-z]\//i;
+
+/**
+ * Whether `candidate` (a realpath) starts with a spelling of `root` (a realpath) that differs from
+ * it only in letter case, with both under the same `/mnt/<letter>/` drive mount (the drive segment
+ * itself must match exactly). Windows filesystems are case-insensitive and WSL's realpath keeps
+ * whatever casing the caller supplied, so `/mnt/c/users/me/app/x.png` can name a file inside a
+ * workspace recorded as `/mnt/c/Users/Me/app`. Spelling alone proves nothing (a directory can
+ * have per-directory case sensitivity turned on): {@link confineToCaseAlias} decides.
+ */
+export function isWslDriveCaseVariant(root: string, candidate: string): boolean {
+  if (!WSL_DRIVE_ROOT.test(root)) return false;
+  if (!candidate.startsWith(root.slice(0, '/mnt/c/'.length))) return false;
+  if (candidate.length < root.length) return false;
+  if (candidate.length > root.length && candidate[root.length] !== '/') return false;
+  const alias = candidate.slice(0, root.length);
+  return alias !== root && alias.toLowerCase() === root.toLowerCase();
+}
+
+/**
+ * Accept `candidate` as inside `root` when its first `root.length` characters name the very same
+ * directory as `root`: both `lstat` as directories (never through a symlink) with equal, non-zero
+ * inode and device numbers (bigint, since drvfs inode numbers exceed 2^53). The answer is the
+ * candidate re-spelled under `root`, and the final {@link confineToRoot} refuses anything that does
+ * not then lie inside the workspace (a prefix that ran on into `appx/`).
+ * Both paths were already resolved by `realpathSync` in the same call, so this touches nothing
+ * the caller had not. Any error or doubt refuses.
+ *
+ * Only for the refusal branch of {@link validateSessionFilePath}, behind
+ * {@link isWslDriveCaseVariant}. `lstat` is injectable for tests only.
+ */
+export function confineToCaseAlias(
+  root: string,
+  candidate: string,
+  lstat: (path: string) => { isDirectory(): boolean; ino: bigint; dev: bigint } = (path) =>
+    lstatSync(path, { bigint: true })
+): { resolvedPath: string; relativePath: string } | null {
+  const alias = candidate.slice(0, root.length);
+  try {
+    const original = lstat(root);
+    const other = lstat(alias);
+    if (!original.isDirectory() || !other.isDirectory()) return null;
+    if (!original.ino || original.ino !== other.ino || original.dev !== other.dev) return null;
+  } catch {
+    return null;
+  }
+  return confineToRoot(root, root + candidate.slice(root.length));
 }
 
 /**
