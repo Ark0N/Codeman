@@ -1,8 +1,10 @@
 /**
- * First coverage for `clampExternalCliBypassForOwner` (session-routes.ts), the
+ * First coverage for `clampExternalCliBypassForOwner` (session-env-clamp.ts), the
  * multi-user §6.3 gate that keeps a NON-GRANTED owner from launching an external
- * CLI with its safety switches off. It backs both `POST /api/sessions` and
- * `POST /api/quick-start` and, until pi was added, had no tests at all.
+ * CLI with its safety switches off. It backs `POST /api/sessions`,
+ * `POST /api/quick-start` and the reboot-restore rebuild and, until pi was added,
+ * had no tests at all. These tests drive it through `_clampExternalCliBypassForOwner`,
+ * the positional test hook that session-routes.ts keeps for them.
  *
  * The helper has two shapes and the difference is the whole point:
  *  - only-if-sent (codex, antigravity, grok): an ABSENT config already spawns safe, so
