@@ -425,6 +425,15 @@ export interface CodexPaneThreadRequest {
   createdAt: number;
   /** The thread the pane was launched to resume (`codexConfig.resumeSessionId`), if any. */
   resumeId?: string;
+  /**
+   * The pane's last Enter (`SessionState.lastSubmitAt`), in ms; absent or 0 when it never
+   * submitted. A thread switched with `/resume` inside the TUI is neither an owned
+   * rollout nor the launch resume id, but the Enter that switched it, and every prompt
+   * after it, is later than the last write to the rollout the pane LEFT. So a chosen
+   * rollout written before this (by more than {@link SUBMIT_WRITE_TOLERANCE_MS}) is
+   * not the pane's thread, and the answer is `null`.
+   */
+  lastSubmitAt?: number;
 }
 
 /**
@@ -459,6 +468,15 @@ const PREFIX_BYTES = 4096;
 
 /** A rollout created by a pane cannot predate the pane by more than clock skew. */
 const PANE_CLOCK_SKEW_MS = 60_000;
+
+/**
+ * How much later than the chosen rollout's last write the pane's last Enter may be
+ * and still be the thread it was on. Codex writes the submitted message to the
+ * rollout as the turn starts, so a prompt sent to this thread leaves an mtime AFTER
+ * the stamp; the slack only covers an Enter that wrote nothing at once (a menu key,
+ * an approval answer) and filesystem timestamp granularity.
+ */
+export const SUBMIT_WRITE_TOLERANCE_MS = 5_000;
 
 const CODEX_THREAD_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -495,8 +513,12 @@ async function sameDirectory(a: string, b: string): Promise<boolean> {
  * When both exist, or `/new` inside the TUI left several owned rollouts, the
  * pane was on the one written last, which is the rule `codexThreadBySessionId()`
  * applies. Two candidates written in the same millisecond, a candidate whose
- * `cwd` is another directory, or a budget that ran out before the store was
- * read far enough back all answer `null`, and the session is not offered.
+ * `cwd` is another directory, a candidate last written before the pane's last
+ * Enter (the pane moved to another thread with `/resume` inside the TUI, which
+ * leaves no originator stamp; see {@link CodexPaneThreadRequest.lastSubmitAt}),
+ * or a budget that ran out before the store was read far enough back all answer
+ * `null`, and the session is not offered. An aborted `options.signal` answers
+ * `null` for every pane and stops the walk at its next read.
  *
  * Bounded: the walk stops at the oldest session's creation time (minus clock
  * skew), owned rollouts are recognised from a {@link PREFIX_BYTES} prefix, and
@@ -505,12 +527,17 @@ async function sameDirectory(a: string, b: string): Promise<boolean> {
  */
 export async function resolveCodexPaneThreads(
   requests: readonly CodexPaneThreadRequest[],
-  budget: CodexPaneThreadBudget = DEFAULT_CODEX_PANE_THREAD_BUDGET
+  budget: CodexPaneThreadBudget = DEFAULT_CODEX_PANE_THREAD_BUDGET,
+  options: { signal?: AbortSignal } = {}
 ): Promise<Map<string, string | null>> {
-  const out = new Map<string, string | null>(requests.map((r) => [r.sessionId, null]));
+  const allNull = () => new Map<string, string | null>(requests.map((r) => [r.sessionId, null]));
+  const out = allNull();
   if (requests.length === 0) return out;
+  // A caller that gave up (the boot deadline) has answered null already; stop reading.
+  const aborted = () => options.signal?.aborted === true;
 
   const files = await listRollouts(codexSessionsRoot());
+  if (aborted()) return allNull();
   let prefixReads = 0;
   let headReads = 0;
 
@@ -562,6 +589,7 @@ export async function resolveCodexPaneThreads(
       if (pending.every((p) => p.settled || file.mtimeMs < p.floor)) break;
       continue;
     }
+    if (aborted()) return allNull();
     if (prefixReads >= budget.maxPrefixReads) {
       exhaustedAt = file.mtimeMs;
       break;
@@ -606,6 +634,12 @@ export async function resolveCodexPaneThreads(
     const chosen = candidates[0];
     if (candidates.length > 1 && candidates[1].mtimeMs === chosen.mtimeMs) continue;
 
+    // A pane that switched threads with `/resume` inside the TUI submitted after the
+    // last write to the thread it left: that thread is not the one it was on.
+    const submitAt = p.req.lastSubmitAt ?? 0;
+    if (submitAt > chosen.mtimeMs + SUBMIT_WRITE_TOLERANCE_MS) continue;
+
+    if (aborted()) return allNull();
     // Verified from the rollout itself, whichever way it was found.
     const identity = await identityOf(chosen);
     if (!identity || identity.threadId !== chosen.threadId || isCodexSpawnedThread(identity)) continue;
@@ -614,7 +648,7 @@ export async function resolveCodexPaneThreads(
     out.set(p.req.sessionId, chosen.threadId);
   }
 
-  return out;
+  return aborted() ? allNull() : out;
 }
 
 /** Test seam: drop the per-path identity cache. */

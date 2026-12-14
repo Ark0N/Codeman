@@ -88,7 +88,13 @@ async function writeRollout(opts: {
 
 const owned = (sessionId = PANE) => `codeman_${sessionId}`;
 const request = (
-  over: Partial<{ sessionId: string; workingDir: string; createdAt: number; resumeId: string }> = {}
+  over: Partial<{
+    sessionId: string;
+    workingDir: string;
+    createdAt: number;
+    resumeId: string;
+    lastSubmitAt: number;
+  }> = {}
 ) => ({
   sessionId: PANE,
   workingDir: workspace,
@@ -304,5 +310,69 @@ describe('resolveCodexPaneThreads: the workspace is probed bounded (#516)', () =
     await writeFile(file, 'x');
     await writeRollout({ id, originator: owned(), cwd: file, mtime: T0 + 5 * MIN });
     expect((await resolveCodexPaneThreads([request({ workingDir: file })])).get(PANE)).toBeNull();
+  });
+});
+
+describe('resolveCodexPaneThreads: a thread switched with /resume inside the TUI', () => {
+  // Codex appends to a thread resumed from inside the TUI without restamping its
+  // session_meta, so the thread the pane moved to is neither owned nor the launch
+  // resume id. What gives it away is the pane's last Enter: later than the last
+  // write to the thread it left.
+  it('answers null for an owned rollout last written before the pane last submitted', async () => {
+    await writeRollout({ originator: owned(), mtime: T0 + 5 * MIN });
+    // The thread the pane moved to: another pane's, or a plain codex-tui one.
+    await writeRollout({ originator: 'codex-tui', mtime: T0 + 20 * MIN });
+    const out = await resolveCodexPaneThreads([request({ lastSubmitAt: T0 + 19 * MIN })]);
+    expect(out.get(PANE)).toBeNull();
+  });
+
+  it('answers null for the launch resume id in the same case', async () => {
+    const resumed = threadId();
+    await writeRollout({ id: resumed, mtime: T0 + 2 * MIN });
+    await writeRollout({ originator: 'codex-tui', mtime: T0 + 20 * MIN });
+    const out = await resolveCodexPaneThreads([request({ resumeId: resumed, lastSubmitAt: T0 + 19 * MIN })]);
+    expect(out.get(PANE)).toBeNull();
+  });
+
+  it('still names an ordinary idle pane, whose rollout was written after its last Enter', async () => {
+    const id = threadId();
+    await writeRollout({ id, originator: owned(), mtime: T0 + 5 * MIN });
+    expect((await resolveCodexPaneThreads([request({ lastSubmitAt: T0 + 4 * MIN })])).get(PANE)).toBe(id);
+  });
+
+  it('allows an Enter a few seconds after the last write (a menu key, an approval answer)', async () => {
+    const id = threadId();
+    await writeRollout({ id, originator: owned(), mtime: T0 + 5 * MIN });
+    const out = await resolveCodexPaneThreads([request({ lastSubmitAt: T0 + 5 * MIN + 4_000 })]);
+    expect(out.get(PANE)).toBe(id);
+  });
+
+  it('still names a pane that never submitted (no lastSubmitAt)', async () => {
+    const id = threadId();
+    await writeRollout({ id, originator: owned(), mtime: T0 + 5 * MIN });
+    expect((await resolveCodexPaneThreads([request({ lastSubmitAt: 0 })])).get(PANE)).toBe(id);
+  });
+});
+
+describe('resolveCodexPaneThreads: a caller that gave up', () => {
+  it('answers null for every pane once its signal is aborted', async () => {
+    await writeRollout({ originator: owned(), mtime: T0 + 5 * MIN });
+    const controller = new AbortController();
+    controller.abort();
+    const out = await resolveCodexPaneThreads([request()], undefined, { signal: controller.signal });
+    expect(out.get(PANE)).toBeNull();
+  });
+
+  it('looks at the signal before every rollout it reads, so a give-up stops the reads', async () => {
+    for (let i = 0; i < 20; i++) await writeRollout({ originator: 'codex-tui', mtime: T0 + (30 - i) * MIN });
+    let looks = 0;
+    const signal = {
+      get aborted() {
+        looks++;
+        return false;
+      },
+    } as AbortSignal;
+    await resolveCodexPaneThreads([request()], undefined, { signal });
+    expect(looks).toBeGreaterThanOrEqual(20);
   });
 });
