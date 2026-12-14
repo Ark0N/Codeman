@@ -17,8 +17,9 @@ export interface SessionPort {
   lastResponseFor?: (session: Session, context?: string) => Promise<{ text: string; timestamp?: string }>;
   /**
    * The rollout a codex-rollout session owns (stamped with its originator, its resume id, or its
-   * last submit in codex's history), never a same-folder guess; null when none. `sinceMs` skips
-   * rollouts not written since then. Filled in when the session routes register.
+   * last submit in codex's history), never a same-folder guess; null when none. `sinceMs` (the
+   * session's start) skips rollouts not written since then, and the date folders created before
+   * it (a resumed rollout is still found by its id). Filled in when the session routes register.
    */
   codexRolloutPathFor?: (session: Session, sinceMs?: number) => Promise<string | null>;
   /**

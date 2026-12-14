@@ -14,6 +14,7 @@ import fastifyCookie from '@fastify/cookie';
 import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { codexDateDirBefore } from '../../src/codex-rollout-format.js';
 import { installRouteErrorHandler } from '../../src/web/route-error-handler.js';
 import { registerSessionRoutes } from '../../src/web/routes/session-routes.js';
 import { createMockRouteContext, type MockRouteContext } from '../mocks/index.js';
@@ -38,9 +39,16 @@ describe('codexRolloutPathFor (owned rollouts only)', () => {
   let dayDir: string;
   let workdir: string;
 
-  /** A rollout whose session_meta names `cwd` and, optionally, a Codeman originator. */
-  function rollout(uuid: string, originator: string | undefined, mtimeSec: number): string {
-    const file = join(dayDir, `rollout-2026-12-01T12-00-00-${uuid}.jsonl`);
+  /**
+   * A rollout whose session_meta names `cwd` and, optionally, a Codeman originator. Codex files a
+   * rollout under the date it was created: by default the date of `mtimeSec`, else `createdDir`.
+   */
+  function rollout(uuid: string, originator: string | undefined, mtimeSec: number, createdDir?: string): string {
+    const dir =
+      createdDir ??
+      join(home, '.codex', 'sessions', ...new Date(mtimeSec * 1000).toISOString().slice(0, 10).split('-'));
+    mkdirSync(dir, { recursive: true });
+    const file = join(dir, `rollout-2026-12-01T12-00-00-${uuid}.jsonl`);
     const meta = {
       timestamp: '2026-12-01T12:00:00Z',
       type: 'session_meta',
@@ -151,5 +159,47 @@ describe('codexRolloutPathFor (owned rollouts only)', () => {
     rollout('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', 'codex_cli_rs', 1_800_000_000);
     session.codexConfig = { resumeSessionId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa' };
     expect(await lookup(1_800_000_000 * 1000 + 1)).toBeNull();
+  });
+
+  it('does not list date folders created before the session', async () => {
+    // Written now, but filed under a day long before the session started: no rollout this
+    // session stamped can be there, so the walk never opens the folder.
+    const misfiled = rollout('bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb', `codeman_${session.id}`, 1_800_000_000, dayDir);
+    expect(await lookup(1_800_000_000 * 1000 - 1)).toBeNull();
+    // Without a floor the whole store is walked, as the response viewer does.
+    expect(await lookup()).toBe(misfiled);
+  });
+
+  it('still finds a resumed rollout in a date folder older than the session', async () => {
+    const resumedId = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+    const resumed = rollout(resumedId, 'codex_cli_rs', 1_800_000_000, dayDir);
+    session.codexConfig = { resumeSessionId: resumedId };
+    expect(await lookup(1_800_000_000 * 1000 - 1)).toBe(resumed);
+    // Its path is remembered, and checked again on the next lookup.
+    expect(await lookup(1_800_000_000 * 1000 - 1)).toBe(resumed);
+    rmSync(resumed);
+    expect(await lookup(1_800_000_000 * 1000 - 1)).toBeNull();
+  });
+});
+
+describe('codexDateDirBefore', () => {
+  const floor = Date.UTC(2026, 11, 10, 12, 0, 0);
+
+  it('skips only folders whose every day is more than a day before the floor', () => {
+    expect(codexDateDirBefore(['2026', '12', '07'], floor)).toBe(true);
+    expect(codexDateDirBefore(['2026', '11'], floor)).toBe(true);
+    expect(codexDateDirBefore(['2025'], floor)).toBe(true);
+    // A day of margin for the time zone codex named the folder in.
+    expect(codexDateDirBefore(['2026', '12', '09'], floor)).toBe(false);
+    expect(codexDateDirBefore(['2026', '12', '10'], floor)).toBe(false);
+    expect(codexDateDirBefore(['2026', '12'], floor)).toBe(false);
+    expect(codexDateDirBefore(['2026'], floor)).toBe(false);
+  });
+
+  it('never skips a folder that is not a date', () => {
+    expect(codexDateDirBefore(['archive'], floor)).toBe(false);
+    expect(codexDateDirBefore(['2020', 'x'], floor)).toBe(false);
+    expect(codexDateDirBefore(['2020', '01', '01', 'deeper'], floor)).toBe(false);
+    expect(codexDateDirBefore([], floor)).toBe(false);
   });
 });

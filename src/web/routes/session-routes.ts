@@ -215,6 +215,7 @@ import {
 } from '../../docker-hosts.js';
 import { resolveCaseRepository, resolveManagedWorktree } from '../../git-worktrees.js';
 import { LRUMap } from '../../utils/lru-map.js';
+import { codexDateDirBefore } from '../../codex-rollout-format.js';
 import { describeUnknownPath, probePathKind, type PathProbeOptions } from '../../utils/index.js';
 import { claudeProjectsDir } from '../../utils/claude-transcript.js';
 import { findLatestOmpSessionId } from '../../utils/omp-session-resolver.js';
@@ -3396,7 +3397,10 @@ export function registerSessionRoutes(
   // `ownedOnly` drops step 3: a reader that WRITES what it finds (Read My Mind's
   // intent capture) must not adopt an unstamped rollout from the same folder.
   // `minMtimeMs` stops the originator scan at rollouts older than that, since
-  // nothing written after it can be in them.
+  // nothing written after it can be in them. With both, the walk also skips the
+  // date folders created before it (`codexDateDirBefore`): an owned rollout is
+  // either stamped with this session's originator, so created after it started,
+  // or the resume id's, which is looked up by name (cached, else one full walk).
   async function findActiveCodexFile(
     session: {
       id: string;
@@ -3409,8 +3413,12 @@ export function registerSessionRoutes(
     const codexHome = process.env.CODEX_HOME || join(process.env.HOME || '/tmp', '.codex');
     const sessionsDir = join(codexHome, 'sessions');
 
-    const files: Array<{ path: string; mtimeMs: number }> = [];
-    const walk = async (dir: string): Promise<void> => {
+    const walk = async (
+      dir: string,
+      segments: string[],
+      out: Array<{ path: string; mtimeMs: number }>,
+      floorMs?: number
+    ): Promise<void> => {
       let entries: import('node:fs').Dirent[];
       try {
         entries = await fs.readdir(dir, { withFileTypes: true });
@@ -3420,23 +3428,47 @@ export function registerSessionRoutes(
       for (const entry of entries) {
         const fullPath = join(dir, entry.name);
         if (entry.isDirectory()) {
-          await walk(fullPath);
+          const next = [...segments, entry.name];
+          if (floorMs !== undefined && codexDateDirBefore(next, floorMs)) continue;
+          await walk(fullPath, next, out, floorMs);
           continue;
         }
         if (!entry.isFile() || !entry.name.endsWith('.jsonl')) continue;
         const st = await fs.stat(fullPath).catch(() => null);
         if (!st || st.size < 100) continue;
-        files.push({ path: fullPath, mtimeMs: st.mtimeMs });
+        out.push({ path: fullPath, mtimeMs: st.mtimeMs });
       }
     };
-    await walk(sessionsDir);
-    files.sort((a, b) => b.mtimeMs - a.mtimeMs);
 
     const rawResumeId = session.codexConfig?.resumeSessionId;
     const resumeId =
       rawResumeId && /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(rawResumeId)
         ? rawResumeId
         : undefined;
+    const isResumeFile = (f: { path: string }): boolean =>
+      !!resumeId && basename(f.path).endsWith(`-${resumeId}.jsonl`);
+
+    const dateFloor = options.ownedOnly ? options.minMtimeMs : undefined;
+    const files: Array<{ path: string; mtimeMs: number }> = [];
+    await walk(sessionsDir, [], files, dateFloor);
+    if (dateFloor !== undefined && resumeId && !files.some(isResumeFile)) {
+      // The resumed rollout keeps the folder of the day it was created: its last known path first.
+      const known = codexRolloutPathById.get(resumeId);
+      const st = known ? await fs.stat(known).catch(() => null) : null;
+      if (known && st && st.size >= 100) {
+        files.push({ path: known, mtimeMs: st.mtimeMs });
+      } else {
+        const all: Array<{ path: string; mtimeMs: number }> = [];
+        await walk(sessionsDir, [], all);
+        const hit = all.find(isResumeFile);
+        if (hit) files.push(hit);
+      }
+    }
+    files.sort((a, b) => b.mtimeMs - a.mtimeMs);
+    if (resumeId) {
+      const found = files.find(isResumeFile);
+      if (found) codexRolloutPathById.set(resumeId, found.path);
+    }
     const originator = `codeman_${session.id}`;
     const headBuf = Buffer.alloc(131072);
     const tooOld = (f: { mtimeMs: number }): boolean =>
@@ -3457,7 +3489,7 @@ export function registerSessionRoutes(
       }
     }
 
-    const idMatch = resumeId ? files.find((f) => basename(f.path).endsWith(`-${resumeId}.jsonl`)) : undefined;
+    const idMatch = resumeId ? files.find(isResumeFile) : undefined;
 
     // Scan newest-first for our originator; anything strictly older than the
     // id match can never beat it, so the head reads stop there (mtime ties are
@@ -3492,6 +3524,8 @@ export function registerSessionRoutes(
   // rewritten (verified: resume appends without touching it), so the parsed
   // identity of a given path can be cached forever. This turns the per-request
   // scan into stat calls plus head reads for new files only.
+  // A rollout's path by its id (the uuid in its file name): where a resumed one was last found.
+  const codexRolloutPathById = new LRUMap<string, string>({ maxSize: 1024 });
   const codexRolloutMetaCache = new LRUMap<string, { cwd?: string; originator?: string }>({ maxSize: 4096 });
   async function readCodexRolloutMetaCached(
     filePath: string,
