@@ -749,39 +749,62 @@ async function probedFileWriteScope(
  * also tested one level down (`isBlockedAttachmentDirectory()`): they describe file locations such
  * as `.ssh/<key>`, so that probe is what refuses moving or making `.ssh` itself.
  *
- * `foldCase` is for a name the write CREATES (a rename's new name, a new folder): its
- * last component is also tested lowercased, because on a case-insensitive volume (macOS's
- * default) `.GIT`, `.ENV` or `.SSH` IS the protected entry, and the patterns compare exactly. The
- * folders above it already exist, so their spelling is the real one.
+ * `foldCase` names the workspace roots (named and real spellings): every segment BELOW the root
+ * the path lies in is also tested lowercased, for the source of a write as well as what it
+ * creates, because on a case-insensitive volume (macOS's default) `.GIT`, `.ENV` or `.SSH` IS the
+ * protected entry and the patterns compare exactly. That holds for the folders above the last
+ * component too: Node's realpath keeps the spelling it was given for every component that is not
+ * a symbolic link, so `.GIT/config` validates as `.GIT/config`, never `.git/config`. The root
+ * itself keeps its spelling (`/Users/Me` stays as named).
  */
 function refuseProtectedFilePath(
   workingDir: string,
   target: { resolvedPath: string; namedPath: string; relativePath: string },
   guard: { blockedTrees: readonly string[] },
   messages: { blocked: string; git: string },
-  options: { folder?: boolean; foldCase?: boolean } = {}
+  options: { folder?: boolean; foldCase?: readonly string[] } = {}
 ): void {
   const blocked = (path: string) =>
     options.folder
       ? isBlockedAttachmentDirectory(path, guard.blockedTrees)
       : isSensitivePath(path) || isBlockedAttachmentPath(path, guard.blockedTrees);
-  const spellings = (path: string, separator: string) =>
-    options.foldCase ? [path, foldLastSegment(path, separator)] : [path];
-  if (spellings(target.resolvedPath, sep).some(blocked) || spellings(target.namedPath, sep).some(blocked)) {
+  const roots = options.foldCase;
+  const spellings = (path: string) => (roots ? [path, foldBelowRoots(path, roots)] : [path]);
+  if (spellings(target.resolvedPath).some(blocked) || spellings(target.namedPath).some(blocked)) {
     throwRouteError(403, ApiErrorCode.FORBIDDEN, messages.blocked);
   }
+  const relativeSpellings = (path: string) => (roots ? [path, foldRelative(path, roots)] : [path]);
   if (
-    spellings(target.relativePath, '/').some(isDeniedEditRelativePath) ||
-    spellings(relative(workingDir, target.namedPath).split(sep).join('/'), '/').some(isDeniedEditRelativePath)
+    relativeSpellings(target.relativePath).some(isDeniedEditRelativePath) ||
+    relativeSpellings(relative(workingDir, target.namedPath).split(sep).join('/')).some(isDeniedEditRelativePath)
   ) {
     throwRouteError(403, ApiErrorCode.FORBIDDEN, messages.git);
   }
 }
 
-/** `path` with its last component lowercased (`foldCase` in `refuseProtectedFilePath()`). */
-function foldLastSegment(path: string, separator: string): string {
-  const cut = path.lastIndexOf(separator);
+/**
+ * `path` with every segment below the deepest of `roots` it lies in lowercased; a path in none
+ * of them (never the case after confinement) has only its last component lowercased.
+ */
+function foldBelowRoots(path: string, roots: readonly string[]): string {
+  let root = '';
+  for (const r of roots) {
+    const abs = resolve(r);
+    if (isAtOrUnder(path, abs) && abs.length > root.length) root = abs;
+  }
+  if (root) return root + path.slice(root.length).toLowerCase();
+  const cut = path.lastIndexOf(sep);
   return path.slice(0, cut + 1) + path.slice(cut + 1).toLowerCase();
+}
+
+/** A workspace-relative path folded whole; an absolute one (an outside worktree) below its root. */
+function foldRelative(path: string, roots: readonly string[]): string {
+  return isAbsolute(path) ? foldBelowRoots(path, roots) : path.toLowerCase();
+}
+
+/** The roots `refuseProtectedFilePath()` folds below: the named session folder and worktree, and their real spellings. */
+function foldRoots(scope: { workingDir: string; liveWorktree?: LiveWorktree }, realRoots: readonly string[]): string[] {
+  return [scope.workingDir, ...(scope.liveWorktree?.outside ? [scope.liveWorktree.path] : []), ...realRoots];
 }
 
 /**
@@ -2535,17 +2558,19 @@ export function registerFileRoutes(app: FastifyInstance, ctx: SessionPort & Even
     const { resolvedPath, relativePath } = validated;
     // The path as the client named it: `resolve` keeps an absolute (outside worktree) path as is.
     const namedPath = resolve(session.workingDir, filePath);
+    const workspaceRoots = await realWorkspaceRoots(scope);
     refuseProtectedFilePath(
       session.workingDir,
       { resolvedPath, namedPath, relativePath },
       await loadAttachmentGuardConfig(),
-      { blocked: 'Deleting this file is blocked', git: 'Files under .git cannot be deleted' }
+      { blocked: 'Deleting this file is blocked', git: 'Files under .git cannot be deleted' },
+      { foldCase: foldRoots(scope, workspaceRoots) }
     );
     // Codeman's data dir and Claude's config dirs: a workspace of `$HOME` reaches `~/.codeman/clis.json`.
     await refuseOccupiedFileTarget(
       ctx,
       req,
-      { paths: [resolvedPath, namedPath], workspaceRoots: await realWorkspaceRoots(scope) },
+      { paths: [resolvedPath, namedPath], workspaceRoots },
       { verb: 'Deleting' }
     );
     await lstatNamedEntry(namedPath, resolvedPath, {
@@ -2605,8 +2630,11 @@ export function registerFileRoutes(app: FastifyInstance, ctx: SessionPort & Even
     const folder = source.isDirectory();
     const guard = await loadAttachmentGuardConfig();
     const messages = { blocked: 'Renaming this file or folder is blocked', git: 'Files under .git cannot be renamed' };
+    const workspaceRoots = await realWorkspaceRoots(scope);
+    const foldCase = foldRoots(scope, workspaceRoots);
     refuseProtectedFilePath(session.workingDir, { resolvedPath, namedPath, relativePath }, guard, messages, {
       folder,
+      foldCase,
     });
     // The last component is no link (refused above), so the real parent is the realpath's dirname.
     const target = {
@@ -2614,13 +2642,12 @@ export function registerFileRoutes(app: FastifyInstance, ctx: SessionPort & Even
       namedPath: join(dirname(namedPath), name),
       relativePath: pathPosix.join(pathPosix.dirname(relativePath.split(sep).join('/')), name),
     };
-    refuseProtectedFilePath(session.workingDir, target, guard, messages, { folder, foldCase: true });
+    refuseProtectedFilePath(session.workingDir, target, guard, messages, { folder, foldCase });
     if (target.resolvedPath === resolvedPath) {
       throwRouteError(400, ApiErrorCode.INVALID_INPUT, 'The new name is the same as the old one');
     }
     // Host state and folders in use: the source (for a folder, also what is under it) and the
     // new name, so nothing moves out of or into Codeman's data dir or Claude's config dir.
-    const workspaceRoots = await realWorkspaceRoots(scope);
     await refuseOccupiedFileTarget(
       ctx,
       req,
@@ -2685,17 +2712,18 @@ export function registerFileRoutes(app: FastifyInstance, ctx: SessionPort & Even
       namedPath: join(resolve(session.workingDir, parentPath), name),
       relativePath: pathPosix.join(validated.relativePath.split(sep).join('/'), name),
     };
+    const workspaceRoots = await realWorkspaceRoots(scope);
     refuseProtectedFilePath(
       session.workingDir,
       target,
       await loadAttachmentGuardConfig(),
       { blocked: 'Creating a folder here is blocked', git: 'Folders cannot be created under .git' },
-      { folder: true, foldCase: true }
+      { folder: true, foldCase: foldRoots(scope, workspaceRoots) }
     );
     await refuseOccupiedFileTarget(
       ctx,
       req,
-      { paths: [target.resolvedPath, target.namedPath], workspaceRoots: await realWorkspaceRoots(scope) },
+      { paths: [target.resolvedPath, target.namedPath], workspaceRoots },
       { verb: 'Creating a folder' }
     );
     try {

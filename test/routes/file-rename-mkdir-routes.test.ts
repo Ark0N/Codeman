@@ -373,6 +373,46 @@ describe('Files panel rename and new folder (real fs)', () => {
     });
   });
 
+  describe('protected folders in any case, at every segment below the workspace root', () => {
+    // On Linux `.GIT` and `.git` are two folders, which stands in for a case-insensitive volume:
+    // there realpath answers the spelling it was given, so `.GIT` validates as `.GIT`.
+    it('refuses a new folder in .GIT, renaming .GIT, and deleting .GIT/config', async () => {
+      mkdirSync(join(workDir, '.GIT'));
+      writeFileSync(join(workDir, '.GIT', 'config'), '[core]\n');
+
+      expect((await mkdir('.GIT', 'x')).statusCode).toBe(403);
+      expect((await rename('.GIT', 'moved')).statusCode).toBe(403);
+      expect((await rename('.GIT/config', 'c')).statusCode).toBe(403);
+      expect((await del('.GIT/config')).statusCode).toBe(403);
+      expect(readdirSync(join(workDir, '.GIT'))).toEqual(['config']);
+    });
+
+    it('refuses .SSH/id_ed25519 from a session whose folder is the home directory', async () => {
+      const home = homedir();
+      mkdirSync(join(home, '.SSH'), { recursive: true });
+      writeFileSync(join(home, '.SSH', 'id_ed25519'), 'key');
+      harness.ctx._session.workingDir = home;
+      try {
+        expect((await rename('.SSH/id_ed25519', 'k')).statusCode).toBe(403);
+        expect((await del('.SSH/id_ed25519')).statusCode).toBe(403);
+        expect(existsSync(join(home, '.SSH', 'id_ed25519'))).toBe(true);
+      } finally {
+        rmSync(join(home, '.SSH'), { recursive: true, force: true });
+      }
+    });
+
+    it('keeps the spelling of the workspace root itself (a project folder named .SSH still works)', async () => {
+      const root = join(base, '.SSH');
+      mkdirSync(root);
+      writeFileSync(join(root, 'notes.txt'), 'n');
+      harness.ctx._session.workingDir = root;
+
+      expect((await rename('notes.txt', 'notes2.txt')).statusCode).toBe(200);
+      expect((await mkdir(undefined, 'docs')).statusCode).toBe(200);
+      expect(readdirSync(root).sort()).toEqual(['docs', 'notes2.txt']);
+    });
+  });
+
   describe('protected names in any case (case-insensitive volumes)', () => {
     it('refuses .GIT, .ENV and .SSH as a new folder or a new name with 403', async () => {
       writeFileSync(join(workDir, 'notes.txt'), 'n');
