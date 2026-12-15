@@ -986,10 +986,44 @@ points to.
 | ------ | ---- |
 | `200`  | The file is gone. |
 | `400`  | A remote (SSH) session or an adopted session (both refused before any path is looked at), a missing or repeated `path`, a symbolic link, or anything that is not a regular file. |
-| `403`  | A sensitive file (`.env`, credentials and the like), a blocked attachment tree, or anything under `.git`. |
+| `403`  | A sensitive file (`.env`, credentials and the like), a blocked attachment tree, or anything under `.git`, in any letter case at every level below the workspace folder (`.GIT/config`). |
 | `404`  | No such file, a path outside the workspace (`../`, an absolute path elsewhere, a link leading out), a dangling link, or a session the caller does not own in multi-user mode. |
-| `409`  | The file was replaced between the checks and the delete; reload the listing. |
+| `409`  | The file was replaced between the checks and the delete; reload the listing. Or the file is in Codeman's data dir or Claude's config dir (`CONFLICT`). |
 | `422`  | The workspace's mount did not answer. |
+
+## Renaming a file or folder (`POST /api/v1/sessions/:id/files/rename`)
+
+The Files panel's rename. Body `{ "path": "<entry>", "name": "<new name>" }`: `path` is what the
+listing gave the row (relative to `workingDir`, or absolute inside the session's outside
+worktree), and `name` is ONE path segment that replaces the last part of it, so the entry stays
+in its folder. Answers `{ path }`, the new path in the spelling the request used. It never
+replaces anything at the new name and never follows a symbolic link.
+
+| Status | When |
+| ------ | ---- |
+| `200`  | Renamed. |
+| `400`  | A remote (SSH) or adopted session, a missing `path`, a `name` that is not one segment (`/`, `\`, `.`, `..`, control characters, leading or trailing whitespace, a leading `~`, over 255 bytes), the workspace or worktree root itself, a symbolic link, something that is neither a file nor a folder, or the same name. |
+| `403`  | A sensitive file or folder (`.env`, `.ssh` and the like), a blocked attachment tree, or anything under `.git`, at either the old or the new name, in any letter case at every level below the workspace folder (`.GIT`, `.ENV`, `.SSH/id_ed25519`) (`FORBIDDEN`); or a folder that is not writable. |
+| `404`  | No such entry, a path outside the workspace, a dangling link, or a session the caller does not own in multi-user mode. |
+| `409`  | Something already has the new name, a second hard link of the same file included, also one whose name differs only by case (`ALREADY_EXISTS`); or `CONFLICT`: the entry was replaced between the checks and the rename, the old or new name is at or under Codeman's data dir or Claude's config dir, or, for a folder, it contains one of them, a live session works in it (the message names the sessions you own), a case rename is moving it, a session is being created in it, or it is or holds (within three levels) a linked git worktree, whose `.git` is a file. |
+| `422`  | The workspace's mount did not answer. |
+| `429`  | More than 30 rename or new-folder requests a minute for this session from this address (`RATE_LIMITED`). |
+
+## Creating a folder in the Files panel (`POST /api/v1/sessions/:id/files/mkdir`)
+
+Body `{ "path": "<folder>", "name": "<new folder>" }`, `path` optional (absent or empty: the
+workspace). Makes ONE folder directly inside `path`, which must already exist (no parents are
+made on the way), and answers `{ path }`. `name` follows the rename rules above.
+
+| Status | When |
+| ------ | ---- |
+| `200`  | Created. |
+| `400`  | A remote (SSH) or adopted session, a `name` that is not one segment, or a `path` that is not a folder. |
+| `403`  | A sensitive or blocked location, or anything under `.git`, in any letter case at every level below the workspace folder (`FORBIDDEN`); or a folder that is not writable. |
+| `404`  | `path` does not exist or is outside the workspace, or a session the caller does not own. |
+| `409`  | Something already has that name, a dangling link included (`ALREADY_EXISTS`); or the new folder would be in Codeman's data dir or Claude's config dir, or in a folder a case rename is moving (`CONFLICT`). |
+| `422`  | The workspace's mount did not answer. |
+| `429`  | Shares the rename's limit (`RATE_LIMITED`). |
 
 ## New folder in the path picker
 ## New folder in the path picker

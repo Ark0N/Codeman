@@ -392,6 +392,9 @@
     Create: '创建',
     Add: '添加',
     Delete: '删除',
+    'New folder': '新建文件夹',
+    'New folder name:': '新文件夹名称：',
+    'Folders cannot be created here for this session': '此会话无法在这里新建文件夹',
     Remove: '移除',
     Edit: '编辑',
     Fetch: '拉取',
@@ -1819,6 +1822,14 @@
       [/^Delete the file ([\s\S]+)\? This cannot be undone\.$/, (_m, path) => `删除文件 ${path}？此操作无法撤销。`],
       [/^File deleted: ([\s\S]+)$/, (_m, path) => `已删除文件：${path}`],
       [/^Delete failed: ([\s\S]+)$/, (_m, why) => `删除失败：${why}`],
+      // The Files panel's rename and new folder (panels-ui.js): paths and names are user text, and the
+      // server's reason passes through untranslated.
+      [/^Rename ([\s\S]+) to:$/, (_m, path) => `将 ${path} 重命名为：`],
+      [/^Renamed to ([\s\S]+)$/, (_m, path) => `已重命名为：${path}`],
+      [/^Rename failed: ([\s\S]+)$/, (_m, why) => `重命名失败：${why}`],
+      [/^New folder in ([\s\S]+):$/, (_m, path) => `在 ${path} 中新建文件夹：`],
+      [/^Folder created: ([\s\S]+)$/, (_m, path) => `已创建文件夹：${path}`],
+      [/^New folder failed: ([\s\S]+)$/, (_m, why) => `新建文件夹失败：${why}`],
       // Group names are user text: they pass through untranslated.
       [/^Move to "(.+)"$/, (_m, group) => `移到“${group}”`],
       // Session names are user text too.
@@ -2130,7 +2141,9 @@
   global.codemanT = t;
   const nativeConfirm = typeof global.confirm === 'function' ? global.confirm.bind(global) : null;
   const nativeAlert = typeof global.alert === 'function' ? global.alert.bind(global) : null;
+  const nativePrompt = typeof global.prompt === 'function' ? global.prompt.bind(global) : null;
   if (nativeConfirm) global.confirm = (message) => nativeConfirm(t(String(message)));
   if (nativeAlert) global.alert = (message) => nativeAlert(t(String(message)));
+  if (nativePrompt) global.prompt = (message, value) => nativePrompt(t(String(message)), value);
   document.addEventListener('DOMContentLoaded', start, { once: true });
 })(window);
