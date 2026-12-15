@@ -28,8 +28,14 @@ export const SLASH_DESCRIPTION_MAX_CHARS = 200;
 /** Most commands one answer carries, whatever the sources hold. */
 export const SLASH_COMMANDS_MAX = 400;
 
-/** A name Claude Code accepts after `/`: letters, digits, `-`, `_`, `.` and `:` separators. */
-const COMMAND_NAME = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,99}$/;
+/**
+ * A name Claude Code accepts after `/`: letters, digits, `-`, `_`, `.` and `:` separators. A skill
+ * from a subfolder's `.claude` carries that folder in front (`apps/web:deploy`).
+ */
+const COMMAND_NAME = /^(?!.{201})(?:[A-Za-z0-9][A-Za-z0-9._-]*\/)*[A-Za-z0-9][A-Za-z0-9._:-]{0,99}$/;
+
+/** What follows a name in a listing row: an optional second name in parentheses, then `:` or the line's end. */
+const LISTING_NAME_END = /^(?: \([^()\n]*\))?(?::|\n|$)/;
 
 /**
  * The built-in commands worth offering from a message box, with the CLI's own descriptions
@@ -88,7 +94,9 @@ export function isCommandName(name: string): boolean {
 
 /**
  * The descriptions in one listing's `content`, which reads `- <name>: <description>` per skill,
- * in the order of `names`. A description runs until the next listed name's line.
+ * in the order of `names`. Some rows show a second name, `- ship-local (ship): …` (measured on
+ * 2.1.347). A description runs until the next listed name's line, so `names` must hold every
+ * listed name, the ones the menu leaves out included.
  */
 function listingDescriptions(content: string, names: string[]): Map<string, string> {
   const out = new Map<string, string>();
@@ -97,15 +105,17 @@ function listingDescriptions(content: string, names: string[]): Map<string, stri
   for (const name of names) {
     const marker = `- ${name}`;
     let at = content.indexOf(marker, from);
-    // The marker must open a line and end at `:` or the line's end, or `- foo` matches `- foobar`.
+    let end: string | undefined;
+    // The marker must open a line and end where a name ends, or `- foo` matches `- foobar`.
     while (at !== -1) {
-      const after = content[at + marker.length];
       const lineStart = at === 0 || content[at - 1] === '\n';
-      if (lineStart && (after === undefined || after === ':' || after === '\n')) break;
+      const after = at + marker.length;
+      end = lineStart ? LISTING_NAME_END.exec(content.slice(after, after + 200))?.[0] : undefined;
+      if (end !== undefined) break;
       at = content.indexOf(marker, at + 1);
     }
-    if (at === -1) continue;
-    const body = content[at + marker.length] === ':' ? at + marker.length + 1 : at + marker.length;
+    if (at === -1 || end === undefined) continue;
+    const body = at + marker.length + end.length;
     starts.push({ name, at, body });
     from = body;
   }
@@ -126,10 +136,12 @@ export function noteSkillListing(skills: Map<string, SlashCommand>, attachment: 
   if (!listing || typeof listing !== 'object' || listing.type !== 'skill_listing' || !Array.isArray(listing.names)) {
     return;
   }
-  const names = listing.names.filter((n): n is string => typeof n === 'string' && isCommandName(n));
+  const names = listing.names.filter((n): n is string => typeof n === 'string' && n !== '');
   const descriptions = listingDescriptions(typeof listing.content === 'string' ? listing.content : '', names);
   if (listing.isInitial === true) skills.clear();
-  for (const name of names) skills.set(name, { name, description: descriptions.get(name) ?? '', kind: 'skill' });
+  for (const name of names) {
+    if (isCommandName(name)) skills.set(name, { name, description: descriptions.get(name) ?? '', kind: 'skill' });
+  }
 }
 
 /**

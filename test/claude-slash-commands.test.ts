@@ -61,8 +61,29 @@ describe('parseSkillListings', () => {
     expect(byName.get('bare')).toBe('');
   });
 
-  it('drops names Claude Code would not accept after /', () => {
-    expect(parseSkillListings(row(['ok', 'bad name', '../x'], '- ok: fine', true)).map((c) => c.name)).toEqual(['ok']);
+  it('drops names Claude Code would not accept after /, and keeps their text out of the others', () => {
+    const transcript = row(['ok', 'bad name', '../x'], '- ok: fine\n- bad name: Not offered\n- ../x: Nor this', true);
+    expect(parseSkillListings(transcript)).toEqual([{ name: 'ok', description: 'fine', kind: 'skill' }]);
+  });
+
+  it('reads a row that shows a second name in parentheses (Claude Code 2.1.347)', () => {
+    const transcript = row(
+      ['simplify', 'ship-local'],
+      '- simplify: Cleanups\n- ship-local (ship): Commit and push',
+      true
+    );
+    expect(parseSkillListings(transcript)).toEqual([
+      { name: 'simplify', description: 'Cleanups', kind: 'skill' },
+      { name: 'ship-local', description: 'Commit and push', kind: 'skill' },
+    ]);
+  });
+
+  it("offers a subfolder's skill under its folder prefix", () => {
+    const transcript = row(['loop', 'apps/web:deploy'], '- loop: Repeat\n- apps/web:deploy: Deploy the web app', true);
+    expect(parseSkillListings(transcript)).toEqual([
+      { name: 'loop', description: 'Repeat', kind: 'skill' },
+      { name: 'apps/web:deploy', description: 'Deploy the web app', kind: 'skill' },
+    ]);
   });
 });
 

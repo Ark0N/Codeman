@@ -646,7 +646,8 @@ The route lists the slash commands the chat view's `/` menu offers for a session
 }
 ```
 
-`name` has no leading `/`, and a plugin's skill keeps its `plugin:` prefix. `kind` is
+`name` has no leading `/`. A plugin's skill keeps its `plugin:` prefix, and a subfolder's
+skill keeps its folder prefix (`apps/web:deploy`). `kind` is
 `builtin`, `skill` or `command`. A built-in whose bare form opens a picker or a panel
 inside Claude's terminal interface, such as `/model` or `/config`, also carries
 `opensTerminal: true`. Every other entry leaves the field out. The list merges three sources, and the first source to
@@ -662,8 +663,9 @@ name a command wins:
 The answer is sorted by name and carries at most 400 entries. The skill and command
 file reads are bounded: the route reads a capped number of entries per folder, folders
 only a few levels deep, a capped number of files per request, and the first 16 KiB of
-each file. The route reads the transcript whole, as `GET /api/sessions/:id/last-response`
-does, after a bounded probe of its path. Descriptions are text from files somebody else
+each file. The route reads the transcript through the same reader as
+`GET /api/sessions/:id/last-response`, which parses only what was appended since its last
+read, after a bounded probe of its path. Descriptions are text from files somebody else
 wrote, so render them as text.
 A session whose CLI does not write a Claude-format transcript (`capabilities.transcript`
 other than `claude-jsonl`) gets an empty list. So do remote SSH and adopted sessions.

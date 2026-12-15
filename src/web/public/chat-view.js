@@ -1165,8 +1165,6 @@ Object.assign(CodemanApp.prototype, {
     }
   },
 
-  // ─── Sending ─────────────────────────────────────────────────
-
   // ─── The `/` menu ──────────────────────────────────────────────
 
   /**
@@ -1326,6 +1324,8 @@ Object.assign(CodemanApp.prototype, {
     }
     return false;
   },
+
+  // ─── Sending ─────────────────────────────────────────────────
 
   async _chatViewSend() {
     const view = this._chatView;
