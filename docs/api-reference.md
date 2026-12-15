@@ -1044,9 +1044,9 @@ neither, an `X-Codeman-CSRF` header.
 | ------ | ---- |
 | `200`  | Saved. |
 | `400`  | A remote (SSH) or adopted session, a bad `path`, a `path` that is not a folder, a body that is not multipart, a part not named `file`, a bad file name, a type not on the list, an empty file (`Empty file`), or bytes that do not match the extension. |
-| `403`  | `filesPanelUploadEnabled` is off (`FORBIDDEN`, checked first); the CSRF check failed; a sensitive or blocked location or anything under `.git`, in any letter case (`FORBIDDEN`); or a folder that is not writable. |
+| `403`  | `filesPanelUploadEnabled` is off (`FORBIDDEN`, checked first); the CSRF check failed; a sensitive or blocked location or anything under `.git`, in any letter case at every level below the workspace folder (`FORBIDDEN`); or a folder that is not writable. |
 | `404`  | `path` does not exist or is outside the workspace, or a session the caller does not own. |
-| `409`  | Something already has that name, a dangling link included (`ALREADY_EXISTS`). Nothing is replaced. Or the folder is at or inside Codeman's data dir or a Claude config dir (`CONFLICT`, before the body is read). |
+| `409`  | Something already has that name, a dangling link included (`ALREADY_EXISTS`). Nothing is replaced. Or the folder is at or inside Codeman's data dir or a Claude config dir (`CONFLICT`, before the body is read). Or the folder no longer resolves to the same place once the body has arrived, for example it was replaced by a symbolic link (`CONFLICT`; nothing is written). |
 | `413`  | The file is over the upload cap (50MB, `MAX_PASTE_IMAGE_BYTES`). |
 | `422`  | The workspace's mount did not answer. |
 | `429`  | Shares the rename and new-folder limit (`RATE_LIMITED`). |
