@@ -29,7 +29,9 @@
  * classify every one of them. So the Past Sessions scan reads a
  * {@link FIRST_HEAD_BYTES} window first and stops parsing at the
  * `session_meta` line that marks a rollout internal; only a rollout that window
- * does not settle is read on to the full head window.
+ * does not settle is read on to the full head window. The scan keeps the next
+ * head read in flight while it handles the current one
+ * ({@link HEAD_READS_IN_FLIGHT}).
  *
  * ## Where the prompt text comes from
  *
@@ -100,6 +102,17 @@ const MAX_ROLLOUTS = 400;
  * first row that needed it.
  */
 const MAX_TAIL_READS = 100;
+
+/**
+ * Head reads the Past Sessions scan keeps in flight: the one it is waiting on
+ * and the next one. A head read is mostly open, read and close, each a trip
+ * through libuv's threadpool (4 workers by default, shared with every other
+ * `fs`, `dns.lookup` and `crypto` call), so overlapping two cut the first scan
+ * of a real store by about a third. Two and not more: a `CODEX_HOME` on a mount
+ * that stopped answering holds one worker per read in flight, and a wider
+ * window gained little more (measured with 3 and 4).
+ */
+const HEAD_READS_IN_FLIGHT = 2;
 
 /** Directory nesting under `sessions/` is year/month/day; stop well past that. */
 const MAX_WALK_DEPTH = 5;
@@ -420,13 +433,27 @@ export async function scanCodexSessionsHistory(): Promise<CodexHistorySession[]>
   const files = await listRollouts(codexSessionsRoot());
   const out: CodexHistorySession[] = [];
 
-  for (const file of files) {
+  // Head reads started ahead of the loop, by index. A read the loop never gets
+  // to (the row cap was reached first) settles on its own: it never rejects.
+  const ahead = new Map<number, Promise<RolloutIdentity>>();
+  let nextAhead = 0;
+  const needsHead = (path: string) => !internalRollouts.get(path) && !identityCache.get(path);
+
+  for (let i = 0; i < files.length; i++) {
+    const file = files[i];
     if (out.length >= MAX_ROLLOUTS) break;
+
+    for (const end = Math.min(files.length, i + HEAD_READS_IN_FLIGHT); nextAhead < end; nextAhead++) {
+      const path = files[nextAhead].path;
+      if (needsHead(path)) ahead.set(nextAhead, readScanIdentity(path));
+    }
+    const started = ahead.get(i);
+    ahead.delete(i);
 
     if (internalRollouts.get(file.path)) continue;
     let identity = identityCache.get(file.path);
     if (!identity) {
-      identity = await readScanIdentity(file.path);
+      identity = await (started ?? readScanIdentity(file.path));
       if (identity.threadId && isInternalRollout(identity)) {
         internalRollouts.set(file.path, true);
         continue;

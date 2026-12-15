@@ -7,6 +7,7 @@
  * that marks a rollout internal, and reads on to the 128 KiB head window only
  * when the first one did not settle it. These tests pin both halves, and that
  * a `session_meta` line larger than the first window still parses.
+ * It also pins how many head reads the scan keeps in flight.
  *
  * `node:fs/promises` is wrapped so the reads the scanner issues can be counted;
  * every call still goes to the real file system.
@@ -237,6 +238,20 @@ describe('Past Sessions scan head window', () => {
     ]);
 
     expect(await scanCodexSessionsHistory()).toEqual([]);
+  });
+
+  it('keeps two head reads in flight, never more', async () => {
+    // Overlapping the next head read with the current one is most of what is
+    // left of a first scan's cost; more than two would let a dead mount under
+    // CODEX_HOME hold more of libuv's shared threadpool.
+    for (let i = 0; i < 12; i++) {
+      const id = `a1000000-0000-7000-8000-${String(i).padStart(12, '0')}`;
+      await writeRollout(id, [sessionMeta({ id, size: 22000, source: 'exec' }), ...filler(40)]);
+    }
+
+    expect(await scanCodexSessionsHistory()).toEqual([]);
+    expect(reads).toHaveLength(12);
+    expect(maxInFlight).toBe(2);
   });
 
   it('decodes a character that straddles the first window boundary', async () => {
