@@ -1,5 +1,14 @@
 /**
  * @fileoverview Shared disk cache for expensive Office document previews.
+ *
+ * A LibreOffice conversion runs through `runOfficeConverter()`, the same runner
+ * `codeman doctor` uses: its own process group, and at the timeout SIGTERM to
+ * the whole group, then SIGKILL `OFFICE_KILL_ESCALATION_MS` later. A real
+ * install's direct child is the `soffice` script, which execs `oosplash`, which
+ * forks `soffice.bin`; `execFile`'s timeout signalled the direct child only, so
+ * a hung conversion left `soffice.bin` running after the preview gave up. The
+ * runner answers at the timeout, so the conversion-limiter slot is released
+ * then, while the group still has up to the escalation to die.
  */
 
 import { createHash } from 'node:crypto';
@@ -9,7 +18,12 @@ import { tmpdir } from 'node:os';
 import { basename, dirname, extname, join } from 'node:path';
 import { promisify } from 'node:util';
 import { runWithConversionLimit } from './document-conversion-limiter.js';
-import { officeConvertArgs, resolveOfficeConverterBin, stderrDetail } from './office-converter-runtime.js';
+import {
+  officeConvertArgs,
+  resolveOfficeConverterBin,
+  runOfficeConverter,
+  stderrDetail,
+} from './office-converter-runtime.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -246,17 +260,22 @@ async function convertLibreOfficeDocumentToCachedPdf(filePath: string, cachePath
     const profileDir = join(outDir, 'profile');
     await fs.mkdir(profileDir, { recursive: true });
 
-    const { stderr } = await runWithConversionLimit(() =>
-      execFileAsync(bin, officeConvertArgs(profileDir, outDir, filePath), {
-        timeout: OFFICE_CONVERSION_TIMEOUT_MS,
-        maxBuffer: 1024 * 1024,
-      })
+    // Never rejects: a spawn failure, a non-zero exit and a timeout come back in the result.
+    const result = await runWithConversionLimit(() =>
+      runOfficeConverter(bin, officeConvertArgs(profileDir, outDir, filePath), OFFICE_CONVERSION_TIMEOUT_MS)
     );
+    if (result.timedOut || result.error) {
+      const said = stderrDetail(result.stderr);
+      console.warn(
+        `[DocumentPreviewCache] Failed to convert Office file to PDF (${filePath}): ${result.error ?? 'failed'}${said ? `: ${said}` : ''}`
+      );
+      return null;
+    }
 
     // LibreOffice exits 0 when a conversion fails, so only a PDF in outDir counts.
     const converted = (await fs.readdir(outDir)).find((name) => name.toLowerCase().endsWith('.pdf'));
     if (!converted) {
-      const said = stderrDetail(String(stderr ?? ''));
+      const said = stderrDetail(result.stderr);
       console.warn(
         `[DocumentPreviewCache] LibreOffice (${bin}) produced no PDF for ${filePath}${said ? `: ${said}` : ''}`
       );

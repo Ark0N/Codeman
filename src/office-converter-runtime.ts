@@ -31,7 +31,8 @@
  * timeout, then SIGKILL `OFFICE_KILL_ESCALATION_MS` later, or at once if this
  * process exits first (the doctor calls `process.exit` right after its
  * report). The caller is answered AT the timeout. Same shape as `runFetch` in
- * git-fetch.ts. The preview converter keeps its own `execFile` spawn.
+ * git-fetch.ts. The preview converter (`document-preview-cache.ts`) runs its
+ * conversions through the same runner, with its own longer timeout.
  *
  * @module office-converter-runtime
  */
