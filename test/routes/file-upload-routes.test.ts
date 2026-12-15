@@ -19,6 +19,7 @@ import {
   readdirSync,
   readFileSync,
   realpathSync,
+  renameSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -26,6 +27,7 @@ import {
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import fsp from 'node:fs/promises';
+import { PassThrough } from 'node:stream';
 import { createRouteTestHarness, type RouteTestHarness } from './_route-test-utils.js';
 import {
   FILES_PANEL_UPLOAD_DISABLED_MESSAGE,
@@ -398,6 +400,46 @@ describe('Files panel upload (real fs)', () => {
     expect(res.statusCode).toBe(400);
     expect(readdirSync(workDir)).toEqual([]);
   });
+
+  it.each([
+    ['outside the workspace', 'outside'],
+    ['to another folder in the workspace', 'inside'],
+  ] as const)(
+    'refuses (409) when the folder is swapped for a symlink %s while the body streams in',
+    async (_l, where) => {
+      mkdirSync(join(workDir, 'docs'));
+      mkdirSync(join(workDir, 'other'));
+      const linkTo = where === 'outside' ? outsideDir : join(workDir, 'other');
+      const payload = body('notes.md', Buffer.from('# streamed\n'));
+      const head = payload.subarray(0, payload.length - 20);
+      const tail = payload.subarray(payload.length - 20);
+      const stream = new PassThrough();
+      stream.write(head);
+      // The route has run its early checks and is waiting on the rest of the body: move the folder
+      // aside and put a link to a folder outside the workspace in its place, then finish the body.
+      setTimeout(() => {
+        renameSync(join(workDir, 'docs'), join(workDir, 'docs-old'));
+        symlinkSync(linkTo, join(workDir, 'docs'));
+        stream.end(tail);
+      }, 300);
+
+      const res = await harness.app.inject({
+        method: 'POST',
+        url: `/api/sessions/${harness.ctx._sessionId}/files/upload?path=docs`,
+        headers: {
+          host: 'codeman.test',
+          origin: 'http://codeman.test',
+          'content-type': `multipart/form-data; boundary=${BOUNDARY}`,
+        },
+        payload: stream,
+      });
+
+      expect(res.statusCode).toBe(409);
+      expect(res.json().errorCode).toBe('CONFLICT');
+      expect(readdirSync(linkTo)).toEqual([]);
+      expect(readdirSync(join(workDir, 'docs-old'))).toEqual([]);
+    }
+  );
 
   it('removes the half-written file and answers 507 when the disk is full', async () => {
     const realOpen = fsp.open.bind(fsp);

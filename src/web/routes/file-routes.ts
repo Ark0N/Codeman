@@ -2944,6 +2944,13 @@ export function registerFileRoutes(app: FastifyInstance, ctx: SessionPort & Even
       { blocked: 'Uploading here is blocked', git: 'Files cannot be uploaded under .git' },
       { foldCase: foldRoots(scope, workspaceRoots) }
     );
+    // The body took a while to arrive: resolve the folder again right before the open, so a folder
+    // swapped for a symlink (or moved) while the bytes streamed in is refused, not written through.
+    // O_NOFOLLOW guards only the last component; this guards the folder above it.
+    const revalidated = validateLocalSessionFilePath(scope, parentPath);
+    if (!revalidated || revalidated.resolvedPath !== validated.resolvedPath) {
+      throwRouteError(409, ApiErrorCode.CONFLICT, 'The folder changed while the file was uploading; try again');
+    }
     let fh: import('node:fs/promises').FileHandle;
     try {
       fh = await fs.open(
