@@ -8,12 +8,27 @@
 import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import { confineToCaseAlias, isWslDriveCaseVariant, validateSessionFilePath } from '../src/web/route-helpers.js';
 
 const root = realpathSync(mkdtempSync(join(tmpdir(), 'codeman-drive-case-')));
 afterAll(() => rmSync(root, { recursive: true, force: true }));
+
+/**
+ * Whether the temp folder tells `CaseProbe` from `caseprobe`. On a case-insensitive one (the macOS
+ * default) a fixture that creates `Foo` next to `foo` throws EEXIST, and the cases that need two such
+ * directories cannot be built there at all, so they are skipped.
+ */
+const tmpIsCaseSensitive = (() => {
+  const probe = join(root, 'CaseProbe');
+  mkdirSync(probe);
+  try {
+    return !existsSync(join(root, 'caseprobe'));
+  } finally {
+    rmSync(probe, { recursive: true, force: true });
+  }
+})();
 
 type FakeStat = { isDirectory(): boolean; ino: bigint; dev: bigint };
 const dir = (ino: bigint, dev = 70n): FakeStat => ({ isDirectory: () => true, ino, dev });
@@ -97,44 +112,47 @@ describe('confineToCaseAlias', () => {
 
   it('refuses two directories with different inodes', () => {
     const lstat = fakeLstat({ [ws]: dir(1n), [alias]: dir(2n) });
-    expect(confineToCaseAlias(ws, `${alias}/x`, lstat)).toBeNull();
+    expect(confineToCaseAlias(ws, `${alias}/x`, lstat, identity)).toBeNull();
   });
 
   it('refuses the same inode on a different device', () => {
     const lstat = fakeLstat({ [ws]: dir(1n, 70n), [alias]: dir(1n, 71n) });
-    expect(confineToCaseAlias(ws, `${alias}/x`, lstat)).toBeNull();
+    expect(confineToCaseAlias(ws, `${alias}/x`, lstat, identity)).toBeNull();
   });
 
   it('refuses an inode of zero (a filesystem that reports none proves nothing)', () => {
     const lstat = fakeLstat({ [ws]: dir(0n), [alias]: dir(0n) });
-    expect(confineToCaseAlias(ws, `${alias}/x`, lstat)).toBeNull();
+    expect(confineToCaseAlias(ws, `${alias}/x`, lstat, identity)).toBeNull();
   });
 
   it('refuses when either side is not a directory (a symlink lstat reports as a link)', () => {
-    expect(confineToCaseAlias(ws, `${alias}/x`, fakeLstat({ [ws]: dir(1n), [alias]: file(1n) }))).toBeNull();
-    expect(confineToCaseAlias(ws, `${alias}/x`, fakeLstat({ [ws]: file(1n), [alias]: dir(1n) }))).toBeNull();
+    expect(confineToCaseAlias(ws, `${alias}/x`, fakeLstat({ [ws]: dir(1n), [alias]: file(1n) }), identity)).toBeNull();
+    expect(confineToCaseAlias(ws, `${alias}/x`, fakeLstat({ [ws]: file(1n), [alias]: dir(1n) }), identity)).toBeNull();
   });
 
   it('refuses when a probe fails (dangling alias)', () => {
-    expect(confineToCaseAlias(ws, `${alias}/x`, fakeLstat({ [ws]: dir(1n) }))).toBeNull();
+    expect(confineToCaseAlias(ws, `${alias}/x`, fakeLstat({ [ws]: dir(1n) }), identity)).toBeNull();
   });
 
   it('refuses a candidate whose prefix runs on past the workspace name', () => {
     const lstat = fakeLstat({ [ws]: dir(1n), '/mnt/c/users/me/app': dir(1n) });
-    expect(confineToCaseAlias(ws, '/mnt/c/users/me/appx/secret', lstat)).toBeNull();
+    expect(confineToCaseAlias(ws, '/mnt/c/users/me/appx/secret', lstat, identity)).toBeNull();
   });
 });
 
-describe('confineToCaseAlias on a case-sensitive filesystem', () => {
+describe.skipIf(!tmpIsCaseSensitive)('confineToCaseAlias on a case-sensitive filesystem', () => {
   // Two directories that differ only by case are two directories here. The fallback must never
-  // let the lowercase one stand in for the workspace.
+  // let the lowercase one stand in for the workspace. Built in beforeAll: vitest still runs the
+  // body of a skipped describe, and on a case-insensitive folder the second mkdirSync would throw.
   const upper = join(root, 'Foo');
   const lower = join(root, 'foo');
-  mkdirSync(upper);
-  mkdirSync(lower);
-  writeFileSync(join(upper, 'same.txt'), 'workspace\n');
-  writeFileSync(join(lower, 'same.txt'), 'other\n');
-  writeFileSync(join(lower, 'only-here.txt'), 'other\n');
+  beforeAll(() => {
+    mkdirSync(upper);
+    mkdirSync(lower);
+    writeFileSync(join(upper, 'same.txt'), 'workspace\n');
+    writeFileSync(join(lower, 'same.txt'), 'other\n');
+    writeFileSync(join(lower, 'only-here.txt'), 'other\n');
+  });
 
   it('refuses a case-variant directory that is a different directory, even with a same-named file', () => {
     expect(confineToCaseAlias(upper, join(lower, 'same.txt'))).toBeNull();
@@ -160,17 +178,19 @@ describe('confineToCaseAlias on a case-sensitive filesystem', () => {
   });
 });
 
-describe('validateSessionFilePath outside /mnt/<letter>/ is unchanged', () => {
+describe.skipIf(!tmpIsCaseSensitive)('validateSessionFilePath outside /mnt/<letter>/ is unchanged', () => {
   const ws = join(root, 'Proj');
   const other = join(root, 'proj');
   const outside = join(root, 'outside');
-  mkdirSync(join(ws, 'sub'), { recursive: true });
-  mkdirSync(other);
-  mkdirSync(outside);
-  writeFileSync(join(ws, 'in.txt'), 'in\n');
-  writeFileSync(join(other, 'in.txt'), 'not the workspace\n');
-  writeFileSync(join(outside, 'secret.txt'), 'secret\n');
-  symlinkSync(join(outside, 'secret.txt'), join(ws, 'escape.txt'));
+  beforeAll(() => {
+    mkdirSync(join(ws, 'sub'), { recursive: true });
+    mkdirSync(other);
+    mkdirSync(outside);
+    writeFileSync(join(ws, 'in.txt'), 'in\n');
+    writeFileSync(join(other, 'in.txt'), 'not the workspace\n');
+    writeFileSync(join(outside, 'secret.txt'), 'secret\n');
+    symlinkSync(join(outside, 'secret.txt'), join(ws, 'escape.txt'));
+  });
 
   it('accepts a file inside the workspace', () => {
     expect(validateSessionFilePath(ws, 'in.txt')?.relativePath).toBe('in.txt');
