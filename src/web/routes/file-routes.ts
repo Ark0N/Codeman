@@ -855,8 +855,10 @@ async function lstatNamedEntry(
  *   created in it, the same check-then-use window every file route accepts.
  * `to` naming the SAME inode as `from` is a case-only rename on a case-insensitive filesystem
  * (`readme.md` to `README.md` on macOS): that one is a plain `rename()`, taken ONLY when the two
- * names differ by case alone. Otherwise the same inode is a second hard link of the file, where
- * POSIX `rename()` does nothing and reports success, so it is `exists` like any other name.
+ * names differ by case alone AND the folder does not list `to`'s name exactly (a case-insensitive
+ * volume lists the one spelling it keeps; two hard links `a.txt` and `A.txt` list both).
+ * Otherwise the same inode is a second hard link of the file, where POSIX `rename()` does
+ * nothing and reports success, so it is `exists` like any other name.
  */
 async function renameNoReplace(
   from: string,
@@ -865,7 +867,12 @@ async function renameNoReplace(
 ): Promise<'renamed' | 'exists'> {
   const existing = await fs.lstat(to).catch(() => undefined);
   if (existing) {
-    if (existing.ino === source.ino && existing.dev === source.dev && differsByCaseOnly(from, to)) {
+    if (
+      existing.ino === source.ino &&
+      existing.dev === source.dev &&
+      differsByCaseOnly(from, to) &&
+      !(await folderListsExactly(dirname(to), pathBasename(to)))
+    ) {
       await fs.rename(from, to);
       return 'renamed';
     }
@@ -894,6 +901,12 @@ async function renameNoReplace(
   }
   await fs.rename(from, to);
   return 'renamed';
+}
+
+/** `folder` lists an entry spelled exactly `name` (a failed read counts as listed: refuse, never guess). */
+async function folderListsExactly(folder: string, name: string): Promise<boolean> {
+  const entries = await fs.readdir(folder).catch(() => undefined);
+  return !entries || entries.includes(name);
 }
 
 /** Two names of one folder that are different strings but the same name with case folded. */

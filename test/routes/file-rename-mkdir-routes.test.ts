@@ -371,6 +371,18 @@ describe('Files panel rename and new folder (real fs)', () => {
       expect(readdirSync(workDir).sort()).toEqual(['a.txt', 'b.txt']);
       expect(lstatSync(join(workDir, 'a.txt')).ino).toBe(lstatSync(join(workDir, 'b.txt')).ino);
     });
+
+    it('refuses two hard links whose names differ only by case (a.txt and A.txt), and leaves both', async () => {
+      writeFileSync(join(workDir, 'a.txt'), 'shared');
+      linkSync(join(workDir, 'a.txt'), join(workDir, 'A.txt'));
+
+      const res = await rename('a.txt', 'A.txt');
+
+      expect(res.statusCode).toBe(409);
+      expect(res.json().errorCode).toBe('ALREADY_EXISTS');
+      expect(readdirSync(workDir).sort()).toEqual(['A.txt', 'a.txt']);
+      expect(lstatSync(join(workDir, 'a.txt')).nlink).toBe(2);
+    });
   });
 
   describe('protected folders in any case, at every segment below the workspace root', () => {
