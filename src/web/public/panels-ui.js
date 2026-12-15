@@ -15,6 +15,12 @@
 
 const AWAY_DIGEST_LAST_VIEWED_KEY = 'codeman-away-digest-last-viewed';
 const FILE_BROWSER_SHOW_HIDDEN_KEY = 'codeman:fileBrowserShowHidden';
+// What the Files panel's Upload picker offers: exactly the server's FILE_UPLOAD_EXTS (file-routes.ts),
+// the prompt upload's images and documents, so a file the server would refuse is greyed out in the
+// picker instead. No video and no `image/*` (that would offer svg/tiff). Pinned by
+// test/upload-document-list-parity.test.ts.
+const FILE_BROWSER_UPLOAD_ACCEPT =
+  '.png,.jpg,.jpeg,.gif,.webp,.bmp,.heic,.heif,.pdf,.docx,.pptx,.xlsx,.zip,.txt,.md,.csv,.tsv,.json,.log,.yaml,.yml,.xml,.html,.htm';
 // Bounds for the by-id text preview, mirroring what the workspace text preview
 // already does server-side (500 lines). The byte cap rides a Range request, so
 // a huge log is a partial read rather than a download the viewer throws away.
@@ -3897,6 +3903,7 @@ Object.assign(CodemanApp.prototype, {
     const parent = typeof parentPath === 'string' ? parentPath : this._fileBrowserRootFolderPath(owner);
     const input = document.createElement('input');
     input.type = 'file';
+    input.accept = FILE_BROWSER_UPLOAD_ACCEPT;
     input.multiple = true;
     input.hidden = true;
     document.body.appendChild(input);

@@ -383,6 +383,24 @@ describe('Files panel upload', () => {
     expect(app.showToast).toHaveBeenCalledWith('Uploaded 1 file', 'success');
   });
 
+  it('opens a picker that offers only the types the upload takes', () => {
+    const { app } = loadPanel();
+    // jsdom has no file dialog: stop the click so the input stays to be read.
+    const click = vi.spyOn(dom.window.HTMLInputElement.prototype, 'click').mockImplementation(() => {});
+    const before = document.querySelectorAll('input[type=file]').length;
+    void app.uploadFilesInFileBrowser(SESSION, 'src');
+    const inputs = document.querySelectorAll<HTMLInputElement>('input[type=file]');
+    expect(inputs.length).toBe(before + 1);
+    const input = inputs[inputs.length - 1];
+    expect(click).toHaveBeenCalled();
+    expect(input.multiple).toBe(true);
+    const accept = input.accept.split(',');
+    expect(accept).toEqual(expect.arrayContaining(['.png', '.heic', '.pdf', '.md', '.html']));
+    for (const refused of ['image/*', 'video/*', '.svg', '.sh', '.mp4']) expect(accept).not.toContain(refused);
+    input.dispatchEvent(new dom.window.Event('cancel'));
+    click.mockRestore();
+  });
+
   it('offers none for a remote session, and the header action asks for no file there', () => {
     const { app } = loadPanel({ session: { id: SESSION, remote: { host: 'h' } } });
     renderTree(app, ['a.txt']);
