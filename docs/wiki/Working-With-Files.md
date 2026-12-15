@@ -59,7 +59,9 @@ links, `.git`, sensitive files and folders such as `.env` or `.ssh`) and are not
 remote (SSH) sessions or for tmux sessions opened from outside Codeman. A folder that a live
 session works in cannot be renamed until that session is stopped (the error names it), and
 nothing in Codeman's own data folder (`~/.codeman`) or Claude's configuration folder
-(`~/.claude`) can be renamed, deleted or created from the panel.
+(`~/.claude`) can be renamed, deleted or created from the panel. A git worktree folder (one
+whose `.git` is a file), or a folder holding one, is not renamed either: use
+`git worktree move`, which keeps git's record of it up to date.
 
 It renders what it can:
 

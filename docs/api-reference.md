@@ -986,7 +986,7 @@ points to.
 | ------ | ---- |
 | `200`  | The file is gone. |
 | `400`  | A remote (SSH) session or an adopted session (both refused before any path is looked at), a missing or repeated `path`, a symbolic link, or anything that is not a regular file. |
-| `403`  | A sensitive file (`.env`, credentials and the like), a blocked attachment tree, or anything under `.git`. |
+| `403`  | A sensitive file (`.env`, credentials and the like), a blocked attachment tree, or anything under `.git`, in any letter case at every level below the workspace folder (`.GIT/config`). |
 | `404`  | No such file, a path outside the workspace (`../`, an absolute path elsewhere, a link leading out), a dangling link, or a session the caller does not own in multi-user mode. |
 | `409`  | The file was replaced between the checks and the delete; reload the listing. Or the file is in Codeman's data dir or Claude's config dir (`CONFLICT`). |
 | `422`  | The workspace's mount did not answer. |
@@ -1003,9 +1003,9 @@ replaces anything at the new name and never follows a symbolic link.
 | ------ | ---- |
 | `200`  | Renamed. |
 | `400`  | A remote (SSH) or adopted session, a missing `path`, a `name` that is not one segment (`/`, `\`, `.`, `..`, control characters, leading or trailing whitespace, a leading `~`, over 255 bytes), the workspace or worktree root itself, a symbolic link, something that is neither a file nor a folder, or the same name. |
-| `403`  | A sensitive file or folder (`.env`, `.ssh` and the like), a blocked attachment tree, or anything under `.git`, at either the old or the new name, the new name in any letter case (`.GIT`, `.ENV`) (`FORBIDDEN`); or a folder that is not writable. |
+| `403`  | A sensitive file or folder (`.env`, `.ssh` and the like), a blocked attachment tree, or anything under `.git`, at either the old or the new name, in any letter case at every level below the workspace folder (`.GIT`, `.ENV`, `.SSH/id_ed25519`) (`FORBIDDEN`); or a folder that is not writable. |
 | `404`  | No such entry, a path outside the workspace, a dangling link, or a session the caller does not own in multi-user mode. |
-| `409`  | Something already has the new name, a second hard link of the same file included (`ALREADY_EXISTS`); or `CONFLICT`: the entry was replaced between the checks and the rename, the old or new name is at or under Codeman's data dir or Claude's config dir, or, for a folder, it contains one of them, a live session works in it (the message names the sessions you own), a case rename is moving it or a session is being created in it. |
+| `409`  | Something already has the new name, a second hard link of the same file included, also one whose name differs only by case (`ALREADY_EXISTS`); or `CONFLICT`: the entry was replaced between the checks and the rename, the old or new name is at or under Codeman's data dir or Claude's config dir, or, for a folder, it contains one of them, a live session works in it (the message names the sessions you own), a case rename is moving it, a session is being created in it, or it is or holds (within three levels) a linked git worktree, whose `.git` is a file. |
 | `422`  | The workspace's mount did not answer. |
 | `429`  | More than 30 rename or new-folder requests a minute for this session from this address (`RATE_LIMITED`). |
 
@@ -1019,7 +1019,7 @@ made on the way), and answers `{ path }`. `name` follows the rename rules above.
 | ------ | ---- |
 | `200`  | Created. |
 | `400`  | A remote (SSH) or adopted session, a `name` that is not one segment, or a `path` that is not a folder. |
-| `403`  | A sensitive or blocked location, or anything under `.git`, the name in any letter case (`FORBIDDEN`); or a folder that is not writable. |
+| `403`  | A sensitive or blocked location, or anything under `.git`, in any letter case at every level below the workspace folder (`FORBIDDEN`); or a folder that is not writable. |
 | `404`  | `path` does not exist or is outside the workspace, or a session the caller does not own. |
 | `409`  | Something already has that name, a dangling link included (`ALREADY_EXISTS`); or the new folder would be in Codeman's data dir or Claude's config dir, or in a folder a case rename is moving (`CONFLICT`). |
 | `422`  | The workspace's mount did not answer. |
