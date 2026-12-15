@@ -460,6 +460,22 @@ const TEXT_UPLOAD_EXTS = new Set([
 ]);
 
 /**
+ * The image types an upload takes: paste-image's image path and the Files panel upload
+ * (`FILE_UPLOAD_EXTS` in file-routes.ts) read this one list, so the two uploads stay in step.
+ * Each is judged on its bytes by imageMagicMatchesExt.
+ */
+export const ALLOWED_UPLOAD_IMAGE_EXTS: ReadonlySet<string> = new Set([
+  '.png',
+  '.jpg',
+  '.jpeg',
+  '.gif',
+  '.webp',
+  '.bmp',
+  '.heic',
+  '.heif',
+]);
+
+/**
  * Documents a user hands an agent to read: the office formats plus the text
  * family. Curated on purpose, never SUPPORTED_ATTACHMENT_EXTENSIONS or
  * EDITABLE_EXTENSIONS, which carry sh/py/js; a prompt upload is a thing
@@ -6014,7 +6030,7 @@ export function registerSessionRoutes(
   // Paste Image (clipboard / drag-drop upload)
   // ═══════════════════════════════════════════════════════════════
 
-  const ALLOWED_IMAGE_EXTS = new Set(['.png', '.jpg', '.jpeg', '.gif', '.webp', '.bmp', '.heic', '.heif']);
+  const ALLOWED_IMAGE_EXTS = ALLOWED_UPLOAD_IMAGE_EXTS;
   // Single-sourced from the attachment registry (what the file viewer can also play),
   // so an uploaded video is a type that previews. 3gp/mkv are deliberately out: they
   // would upload but not preview, and a phone's camera roll produces neither.

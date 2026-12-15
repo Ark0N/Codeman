@@ -103,7 +103,12 @@ import {
   type RemoteProbe,
 } from '../../remote-files.js';
 import { MAX_PASTE_IMAGE_BYTES, downloadTooLargeMessage, exceedsDownloadLimit } from '../../config/buffer-limits.js';
-import { ALLOWED_DOCUMENT_EXTS, imageMagicMatchesExt, multipartUploadOriginOk } from './session-routes.js';
+import {
+  ALLOWED_DOCUMENT_EXTS,
+  ALLOWED_UPLOAD_IMAGE_EXTS,
+  imageMagicMatchesExt,
+  multipartUploadOriginOk,
+} from './session-routes.js';
 import { parseByteRange } from '../http-range.js';
 import { isSensitivePath } from '../sensitive-path.js';
 import { SseEvent } from '../sse-events.js';
@@ -1126,7 +1131,8 @@ async function realWorkspaceRoots(scope: { workingDir: string; liveWorktree?: Li
   return Promise.all(roots.map(realOrSelf));
 }
 
-// Per-(IP, session) token bucket for the Files panel's rename and new-folder verbs: 30 a minute,
+// Per-(IP, session) token bucket for the Files panel's rename, new-folder and upload verbs (one
+// bucket for the three; delete keeps none): 30 a minute,
 // refilled continuously (the shape of paste-image's). Taken AFTER the session is found, so in
 // multi-user mode behind a tunnel, where every client is 127.0.0.1, one user cannot drain the
 // bucket of another user's session. Entries untouched for an hour are pruned past 1000 keys.
@@ -1146,26 +1152,18 @@ export const FILES_PANEL_UPLOAD_DISABLED_MESSAGE =
   'Upload in the Files panel is off. Turn on "Upload in the Files panel" in Settings (filesPanelUploadEnabled) and save first.';
 
 /**
- * What the Files panel's upload accepts: the prompt upload's images and its curated documents
- * (ALLOWED_DOCUMENT_EXTS), each checked against its bytes (`imageMagicMatchesExt`). That limits
- * what KIND of file arrives (no .sh/.py/.js by extension); it is not a statement about where it
+ * What the Files panel's upload accepts: the prompt upload's images (ALLOWED_UPLOAD_IMAGE_EXTS,
+ * the one list paste-image reads too) and its curated documents (ALLOWED_DOCUMENT_EXTS), each
+ * checked against its bytes (`imageMagicMatchesExt`). The panel's picker offers exactly this list
+ * (`FILE_BROWSER_UPLOAD_ACCEPT` in panels-ui.js, pinned by
+ * test/upload-document-list-parity.test.ts). That limits what KIND of file arrives (no .sh/.py/.js by extension); it is not a statement about where it
  * lands or what it is called: the folder and the name are the user's choice, so a YAML, JSON or
  * Markdown file may be a CI config, a package manifest or a CLAUDE.md, and rename can change any
  * extension afterwards. The session owner gains nothing their own shell does not give them.
  * Videos are left to the prompt upload, whose streamed path and 3-a-minute bucket exist for their
  * size.
  */
-const FILE_UPLOAD_EXTS: ReadonlySet<string> = new Set([
-  '.png',
-  '.jpg',
-  '.jpeg',
-  '.gif',
-  '.webp',
-  '.bmp',
-  '.heic',
-  '.heif',
-  ...ALLOWED_DOCUMENT_EXTS,
-]);
+export const FILE_UPLOAD_EXTS: ReadonlySet<string> = new Set([...ALLOWED_UPLOAD_IMAGE_EXTS, ...ALLOWED_DOCUMENT_EXTS]);
 
 function consumeFileManagerToken(key: string, now: number = Date.now()): boolean {
   if (fileManagerRateBuckets.size > FILE_MANAGER_BUCKET_GC_THRESHOLD) {
