@@ -75,6 +75,7 @@ import {
 } from '../../config/attachment-guard.js';
 import { isMultiUserMode, userSpacePath } from '../../config/multiuser.js';
 import { getDataDir } from '../../config/instance.js';
+import { PATH_PROBE_TIMEOUT_MS } from '../../config/path-probe.js';
 import { isCaseLockInside, isCasePathLocked, isCaseSessionStarting } from '../../case-rename.js';
 import {
   CASES_DIR,
@@ -893,20 +894,55 @@ function isAtOrUnder(child: string, parent: string): boolean {
   return child === parent || child.startsWith(parent.endsWith(sep) ? parent : parent + sep);
 }
 
-/** realpath when the folder answers, else the path as given (a missing data dir holds nothing to move). */
+// One realpath per folder at a time: a call that outlived its deadline is still holding a
+// threadpool worker, so a later request waits on THAT call (and gives up at the same deadline)
+// rather than starting another one on the same dead mount.
+const realpathInFlight = new Map<string, Promise<string | undefined>>();
+
+/**
+ * The real spelling of a folder, BOUNDED (#516): these folders are user-chosen (a session's
+ * relocated `CLAUDE_CONFIG_DIR`, an outside worktree, `CODEMAN_DATA_DIR`) and can sit on a mount
+ * that stopped answering. `probePathKind()` first; `realpath` only for a `directory`, and only
+ * for as long as a probe may take, else the path as named (`resolve`), which keeps the check on
+ * that spelling and waits on nothing. A missing folder holds nothing to protect or move.
+ */
 async function realOrSelf(path: string): Promise<string> {
-  return fs.realpath(path).catch(() => resolve(path));
+  const named = resolve(path);
+  if ((await probePathKind(named)) !== 'directory') return named;
+  let pending = realpathInFlight.get(named);
+  if (!pending) {
+    const started = fs.realpath(named).catch(() => undefined);
+    pending = started;
+    realpathInFlight.set(named, started);
+    void started.finally(() => {
+      if (realpathInFlight.get(named) === started) realpathInFlight.delete(named);
+    });
+  }
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const deadline = new Promise<undefined>((done) => {
+    timer = setTimeout(() => done(undefined), PATH_PROBE_TIMEOUT_MS);
+    timer.unref?.();
+  });
+  try {
+    return (await Promise.race([pending, deadline])) ?? named;
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
 }
 
 /**
  * Claude's config dirs on this host: the server's own (`CLAUDE_CONFIG_DIR`, else `~/.claude`, as
- * `claudeCredentialsPath()` reads it) and every live session's relocated one (#255). Read at call
- * time, never captured at module load.
+ * `claudeCredentialsPath()` reads it) and every live LOCAL session's relocated one (#255). A
+ * remote or Docker session's `CLAUDE_CONFIG_DIR` names a folder on another host or in a
+ * container, so it is skipped. Read at call time, never captured at module load.
  */
-function claudeConfigDirs(sessions: Iterable<{ claudeConfigDir?: () => string | undefined }>): string[] {
+function claudeConfigDirs(
+  sessions: Iterable<{ claudeConfigDir?: () => string | undefined; remote?: unknown; docker?: unknown }>
+): string[] {
   const configured = typeof process.env.CLAUDE_CONFIG_DIR === 'string' && process.env.CLAUDE_CONFIG_DIR.trim();
   const dirs = new Set<string>([resolve(configured || join(homedir(), '.claude'))]);
   for (const s of sessions) {
+    if (s.remote || s.docker) continue;
     const dir = typeof s.claudeConfigDir === 'function' ? s.claudeConfigDir() : undefined;
     if (dir && isAbsolute(dir)) dirs.add(resolve(dir));
   }
@@ -946,9 +982,10 @@ async function refuseOccupiedFileTarget(
   }
   const sessions = Array.from(ctx.sessions.values());
   const protectedDirs = await Promise.all(
-    [getDataDir(), ...claudeConfigDirs(sessions as Iterable<{ claudeConfigDir?: () => string | undefined }>)].map(
-      async (dir) => ({ named: resolve(dir), real: await realOrSelf(dir) })
-    )
+    [getDataDir(), ...claudeConfigDirs(sessions)].map(async (dir) => ({
+      named: resolve(dir),
+      real: await realOrSelf(dir),
+    }))
   );
   for (const dir of protectedDirs) {
     for (const spelling of new Set([dir.real, dir.named])) {
@@ -993,7 +1030,11 @@ async function refuseOccupiedFileTarget(
   );
 }
 
-/** The real roots a Files panel write is confined to: the session folder, and the outside worktree. */
+/**
+ * The real roots a Files panel write is confined to: the session folder, and the outside
+ * worktree's root, each through the bounded `realOrSelf()` (the worktree root is realpathed even
+ * for a relative request path, which `probedFileWriteScope()` does not probe).
+ */
 async function realWorkspaceRoots(scope: { workingDir: string; liveWorktree?: LiveWorktree }): Promise<string[]> {
   const roots = [scope.workingDir, ...(scope.liveWorktree?.outside ? [scope.liveWorktree.path] : [])];
   return Promise.all(roots.map(realOrSelf));

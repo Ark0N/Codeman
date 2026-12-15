@@ -11,7 +11,7 @@
  * Port: N/A (app.inject doesn't open ports)
  */
 
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   existsSync,
   lstatSync,
@@ -26,7 +26,8 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
+import fsp from 'node:fs/promises';
 import { createRouteTestHarness, type RouteTestHarness } from './_route-test-utils.js';
 import { registerFileRoutes, _resetFileManagerRateBuckets } from '../../src/web/routes/file-routes.js';
 import { SETTINGS_PATH } from '../../src/web/route-helpers.js';
@@ -44,6 +45,11 @@ describe('Files panel rename and new folder (real fs)', () => {
       method: 'POST',
       url: `/api/sessions/${h.ctx._sessionId}/files/rename`,
       payload: { path, name },
+    });
+  const del = (path: string, h: RouteTestHarness = harness) =>
+    h.app.inject({
+      method: 'DELETE',
+      url: `/api/sessions/${h.ctx._sessionId}/files?path=${encodeURIComponent(path)}`,
     });
   const mkdir = (path: string | undefined, name: string, h: RouteTestHarness = harness) =>
     h.app.inject({
@@ -590,6 +596,100 @@ describe('Files panel rename and new folder (real fs)', () => {
       expect((await rename('.codeman', 'codeman-old')).statusCode).toBe(409);
       expect(existsSync(join(home, '.claude'))).toBe(true);
       expect(existsSync(join(home, '.codeman'))).toBe(true);
+    });
+  });
+
+  describe('user-chosen folders are read bounded (#516)', () => {
+    // A mount that stopped answering: the call never settles until the test lets it go.
+    const released: Array<() => void> = [];
+    const hangFor = (method: 'realpath' | 'stat', dir: string) => {
+      const real = fsp[method].bind(fsp) as (...a: unknown[]) => Promise<unknown>;
+      return vi.spyOn(fsp, method).mockImplementation(((...args: unknown[]) => {
+        if (resolve(String(args[0])) === dir) return new Promise((done) => released.push(() => done(dir)));
+        return real(...args);
+      }) as never);
+    };
+    const answersWithin = async <T>(p: Promise<T>, ms: number): Promise<T> => {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        return await Promise.race([
+          p,
+          new Promise<T>((_r, reject) => {
+            timer = setTimeout(() => reject(new Error(`no answer within ${ms} ms`)), ms);
+          }),
+        ]);
+      } finally {
+        clearTimeout(timer);
+      }
+    };
+    const addSession = (id: string, fields: Record<string, unknown>) => {
+      const s = createMockSession(id);
+      Object.assign(s, fields);
+      harness.ctx.sessions.set(id, s);
+      return s;
+    };
+
+    afterEach(() => {
+      vi.restoreAllMocks();
+      for (const release of released.splice(0)) release();
+    });
+
+    it("answers a delete when realpath hangs on another session's config dir", async () => {
+      const slow = join(outsideDir, 'slow-claude');
+      mkdirSync(slow);
+      addSession('other', { workingDir: outsideDir, claudeConfigDirOverride: slow });
+      writeFileSync(join(workDir, 'a.txt'), 'a');
+      const spy = hangFor('realpath', slow);
+
+      const res = await answersWithin(del('a.txt'), 5000);
+
+      expect(res.statusCode).toBe(200);
+      expect(spy.mock.calls.some((c) => resolve(String(c[0])) === slow)).toBe(true);
+      expect(existsSync(join(workDir, 'a.txt'))).toBe(false);
+      // A second request waits on the same stuck call, it does not start another one.
+      writeFileSync(join(workDir, 'b.txt'), 'b');
+      const before = spy.mock.calls.filter((c) => resolve(String(c[0])) === slow).length;
+      expect((await answersWithin(del('b.txt'), 5000)).statusCode).toBe(200);
+      expect(spy.mock.calls.filter((c) => resolve(String(c[0])) === slow).length).toBe(before);
+    });
+
+    it('answers when the whole config dir hangs (stat and realpath), never calling realpath on it', async () => {
+      const dead = join(outsideDir, 'dead-claude');
+      mkdirSync(dead);
+      addSession('other', { workingDir: outsideDir, claudeConfigDirOverride: dead });
+      writeFileSync(join(workDir, 'a.txt'), 'a');
+      hangFor('stat', dead);
+      const realpath = hangFor('realpath', dead);
+
+      expect((await answersWithin(mkdir(undefined, 'made'), 5000)).statusCode).toBe(200);
+      expect(realpath.mock.calls.some((c) => resolve(String(c[0])) === dead)).toBe(false);
+    });
+
+    it('answers when realpath hangs on the outside worktree root, for a relative request path', async () => {
+      const sibling = join(base, 'ws-feature');
+      mkdirSync(sibling);
+      Object.assign(harness.ctx._session, { liveWorktree: { name: 'ws-feature', path: sibling, outside: true } });
+      writeFileSync(join(workDir, 'a.txt'), 'a');
+      hangFor('realpath', sibling);
+
+      expect((await answersWithin(rename('a.txt', 'b.txt'), 5000)).statusCode).toBe(200);
+    });
+
+    it("skips a remote or Docker session's CLAUDE_CONFIG_DIR, which is not a folder on this host", async () => {
+      for (const name of ['remote-claude', 'docker-claude']) mkdirSync(join(workDir, name));
+      addSession('remote', {
+        workingDir: '/srv/project',
+        claudeConfigDirOverride: join(workDir, 'remote-claude'),
+        remote: { hostId: 'h', label: 'h', host: '192.0.2.10', username: 'u', remotePath: '/srv/project' },
+      });
+      addSession('docker', {
+        workingDir: outsideDir,
+        claudeConfigDirOverride: join(workDir, 'docker-claude'),
+        docker: {},
+      });
+
+      expect((await rename('remote-claude', 'r2')).statusCode).toBe(200);
+      expect((await rename('docker-claude', 'd2')).statusCode).toBe(200);
     });
   });
 
