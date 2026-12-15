@@ -385,6 +385,33 @@ describe('Files panel rename and new folder (real fs)', () => {
     });
   });
 
+  describe('a linked git worktree (409)', () => {
+    it('refuses a folder whose .git is a file, and one holding such a folder, and moves nothing', async () => {
+      mkdirSync(join(workDir, 'feat'));
+      writeFileSync(join(workDir, 'feat', '.git'), 'gitdir: /repo/.git/worktrees/feat\n');
+      mkdirSync(join(workDir, 'tools', 'worktrees', 'fix'), { recursive: true });
+      writeFileSync(join(workDir, 'tools', 'worktrees', 'fix', '.git'), 'gitdir: /repo/.git/worktrees/fix\n');
+
+      const own = await rename('feat', 'feat2');
+      expect(own.statusCode).toBe(409);
+      expect(own.json().errorCode).toBe('CONFLICT');
+      expect(own.json().error).toMatch(/linked git worktree/);
+      const around = await rename('tools', 'tools2');
+      expect(around.statusCode).toBe(409);
+      expect(around.json().error).toContain(join('worktrees', 'fix'));
+      expect(readdirSync(workDir).sort()).toEqual(['feat', 'tools']);
+    });
+
+    it('still renames a repository (a .git folder) and a worktree deeper than the scan reaches', async () => {
+      mkdirSync(join(workDir, 'repo', '.git'), { recursive: true });
+      mkdirSync(join(workDir, 'deep', 'a', 'b', 'c', 'd'), { recursive: true });
+      writeFileSync(join(workDir, 'deep', 'a', 'b', 'c', 'd', '.git'), 'gitdir: /repo/.git/worktrees/d\n');
+
+      expect((await rename('repo', 'repo2')).statusCode).toBe(200);
+      expect((await rename('deep', 'deep2')).statusCode).toBe(200);
+    });
+  });
+
   describe('protected folders in any case, at every segment below the workspace root', () => {
     // On Linux `.GIT` and `.git` are two folders, which stands in for a case-insensitive volume:
     // there realpath answers the spelling it was given, so `.GIT` validates as `.GIT`.

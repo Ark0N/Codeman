@@ -909,6 +909,49 @@ async function folderListsExactly(folder: string, name: string): Promise<boolean
   return !entries || entries.includes(name);
 }
 
+// How far `refuseLinkedWorktreeFolder()` looks under a folder being renamed: deep enough for
+// Claude Code's `.claude/worktrees/<name>` from the workspace's `.claude`, and capped in folders
+// read so a large tree costs a bounded number of `readdir` calls.
+const LINKED_WORKTREE_SCAN_DEPTH = 3;
+const LINKED_WORKTREE_SCAN_MAX_DIRS = 256;
+
+/**
+ * Refuse (409) renaming a folder that is a linked git worktree (its `.git` is a FILE naming the
+ * main repository's `.git/worktrees/<id>`), or holds one within `LINKED_WORKTREE_SCAN_DEPTH`
+ * levels: the move would leave `gitdir` in that record naming the old path, git then reports the
+ * worktree prunable, and a later `git worktree prune` deletes the record the moved folder needs.
+ * Symbolic links are not followed, `.git` folders and `node_modules` are not entered, and past
+ * `LINKED_WORKTREE_SCAN_MAX_DIRS` folders read the scan stops without refusing (documented).
+ * The folder is inside the probed workspace, like every other entry these routes touch.
+ */
+async function refuseLinkedWorktreeFolder(folder: string): Promise<void> {
+  let read = 0;
+  let level: string[] = [folder];
+  for (let depth = 0; depth <= LINKED_WORKTREE_SCAN_DEPTH && level.length; depth++) {
+    const next: string[] = [];
+    for (const dir of level) {
+      if (read >= LINKED_WORKTREE_SCAN_MAX_DIRS) return;
+      read++;
+      const entries = await fs.readdir(dir, { withFileTypes: true }).catch(() => []);
+      for (const entry of entries) {
+        if (entry.name === '.git' && entry.isFile()) {
+          throwRouteError(
+            409,
+            ApiErrorCode.CONFLICT,
+            dir === folder
+              ? 'This folder is a linked git worktree; move it with git worktree move'
+              : `This folder holds a linked git worktree (${relative(folder, dir)}); move it with git worktree move`
+          );
+        }
+        if (entry.isDirectory() && entry.name !== '.git' && entry.name !== 'node_modules') {
+          next.push(join(dir, entry.name));
+        }
+      }
+    }
+    level = next;
+  }
+}
+
 /** Two names of one folder that are different strings but the same name with case folded. */
 function differsByCaseOnly(from: string, to: string): boolean {
   const a = pathBasename(from);
@@ -2675,6 +2718,7 @@ export function registerFileRoutes(app: FastifyInstance, ctx: SessionPort & Even
       { verb: 'Renaming' },
       { movesFolder: folder }
     );
+    if (folder) await refuseLinkedWorktreeFolder(resolvedPath);
     let outcome: 'renamed' | 'exists';
     try {
       outcome = await renameNoReplace(resolvedPath, target.resolvedPath, source);
