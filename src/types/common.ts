@@ -139,6 +139,12 @@ export interface FileDeleteData {
   path: string;
 }
 
+/** Response payload for `POST /api/sessions/:id/files/rename` and `.../files/mkdir`. */
+export interface FileEntryWriteData {
+  /** The new entry's path, in the spelling the request used (workspace-relative, or absolute in the outside worktree) */
+  path: string;
+}
+
 export type CleanupResourceType = 'timer' | 'interval' | 'watcher' | 'listener' | 'stream';
 
 /**

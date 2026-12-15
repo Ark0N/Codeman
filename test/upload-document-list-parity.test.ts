@@ -27,6 +27,7 @@ import vm from 'node:vm';
 import { JSDOM } from 'jsdom';
 import { describe, expect, it } from 'vitest';
 import { ALLOWED_DOCUMENT_EXTS } from '../src/web/routes/session-routes.js';
+import { FILE_UPLOAD_EXTS } from '../src/web/routes/file-routes.js';
 
 const PUBLIC = resolve(import.meta.dirname, '../src/web/public');
 const read = (f: string) => readFileSync(resolve(PUBLIC, f), 'utf8');
@@ -120,6 +121,19 @@ describe('prompt-upload document list parity (ALLOWED_DOCUMENT_EXTS ⇄ browser 
         `keyboard-accessory.js .paste-file-input #${i + 1} accept= MIME patterns`
       ).toEqual(PICKER_MIME_TOKENS);
     });
+  });
+
+  it('panels-ui.js FILE_BROWSER_UPLOAD_ACCEPT lists exactly the Files panel upload extensions (FILE_UPLOAD_EXTS)', () => {
+    const source = read('panels-ui.js');
+    const m = source.match(/const FILE_BROWSER_UPLOAD_ACCEPT =\s*'([^']*)';/);
+    expect(m, 'FILE_BROWSER_UPLOAD_ACCEPT not found in panels-ui.js').not.toBeNull();
+    const accept = m![1];
+    const serverExts = [...FILE_UPLOAD_EXTS].map((e) => e.replace(/^\./, '')).sort();
+    expect(acceptDocumentExts(accept), 'panels-ui.js FILE_BROWSER_UPLOAD_ACCEPT').toEqual(serverExts);
+    // No MIME wildcard: `image/*` would offer svg or tiff, which the upload refuses.
+    expect(acceptOtherTokens(accept), 'panels-ui.js FILE_BROWSER_UPLOAD_ACCEPT MIME patterns').toEqual([]);
+    // And the picker the upload opens is the one that carries it.
+    expect(source).toMatch(/input\.accept = FILE_BROWSER_UPLOAD_ACCEPT;/);
   });
 
   describe('constants.js file-path link patterns link an uploaded document path', () => {

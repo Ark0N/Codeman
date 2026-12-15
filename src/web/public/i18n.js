@@ -392,6 +392,12 @@
     Create: '创建',
     Add: '添加',
     Delete: '删除',
+    'New folder': '新建文件夹',
+    'Upload files': '上传文件',
+    'Uploaded 1 file': '已上传 1 个文件',
+    'Files cannot be uploaded here for this session': '此会话无法在这里上传文件',
+    'New folder name:': '新文件夹名称：',
+    'Folders cannot be created here for this session': '此会话无法在这里新建文件夹',
     Remove: '移除',
     Edit: '编辑',
     Fetch: '拉取',
@@ -819,6 +825,13 @@
     'Experimental agent coordination': '实验性智能体协作',
     "Lets agents read another session's output in bounded pages and type a prompt into a local Codex composer, then press Enter once after checking it is unchanged (the inspect, stage and submit commands). Experimental: the commands and their HTTP routes may change in any release. Off by default; while off those routes refuse every request.":
       '允许智能体分页读取另一个会话的输出（每页有上限），并把提示词输入本地 Codex 输入框，确认未被改动后只按一次 Enter（即 inspect、stage 和 submit 命令）。实验性功能：这些命令及其 HTTP 路由可能在任何版本中变化。默认关闭；关闭时这些路由拒绝所有请求。',
+    'Files panel': '文件面板',
+    'Upload in the Files panel': '在文件面板中上传',
+    "Adds an upload button to the Files panel header and to each folder row. Each picked image or document is saved under its own name in the chosen folder of the session's workspace, never over an existing file. Off by default; while off the upload is refused for every request.":
+      '在文件面板标题栏和每个文件夹行上添加上传按钮。选中的每张图片或每份文档以原文件名保存到会话工作区中所选的文件夹，绝不覆盖已有文件。默认关闭；关闭时所有上传请求都会被拒绝。',
+    'Upload is off. Turn it on in Settings, under Files panel.': '上传已关闭。请先在设置的“文件面板”中打开它。',
+    'Too many file operations; 1 file was not sent. Wait a minute and try again.':
+      '文件操作过多；有 1 个文件未发送。请等一分钟后再试。',
     'Pin tab names on the CLI': '在 CLI 上固定标签名',
     "Launch every Claude session with its tab name, so the CLI's prompt label and /resume list match your tabs. Claude then stops generating its own titles for those sessions, and a rename in Codeman holds only until the next turn. Applies from the next session start or respawn, no server restart needed.":
       '以标签名启动每个 Claude 会话，让 CLI 的提示框标签和 /resume 列表与你的标签一致。Claude 随后不再为这些会话生成自己的标题，在 Codeman 中的重命名也只保留到下一轮。从下一次会话启动或重新生成时生效，无需重启服务器。',
@@ -1819,6 +1832,20 @@
       [/^Delete the file ([\s\S]+)\? This cannot be undone\.$/, (_m, path) => `删除文件 ${path}？此操作无法撤销。`],
       [/^File deleted: ([\s\S]+)$/, (_m, path) => `已删除文件：${path}`],
       [/^Delete failed: ([\s\S]+)$/, (_m, why) => `删除失败：${why}`],
+      // The Files panel's rename and new folder (panels-ui.js): paths and names are user text, and the
+      // server's reason passes through untranslated.
+      [/^Rename ([\s\S]+) to:$/, (_m, path) => `将 ${path} 重命名为：`],
+      [/^Renamed to ([\s\S]+)$/, (_m, path) => `已重命名为：${path}`],
+      [/^Rename failed: ([\s\S]+)$/, (_m, why) => `重命名失败：${why}`],
+      [/^New folder in ([\s\S]+):$/, (_m, path) => `在 ${path} 中新建文件夹：`],
+      [/^Folder created: ([\s\S]+)$/, (_m, path) => `已创建文件夹：${path}`],
+      [/^New folder failed: ([\s\S]+)$/, (_m, why) => `新建文件夹失败：${why}`],
+      [/^Upload failed: ([\s\S]+)$/, (_m, why) => `上传失败：${why}`],
+      [/^Uploaded (\d+) files$/, (_m, n) => `已上传 ${n} 个文件`],
+      [
+        /^Too many file operations; (\d+) files were not sent\. Wait a minute and try again\.$/,
+        (_m, n) => `文件操作过多；有 ${n} 个文件未发送。请等一分钟后再试。`,
+      ],
       // Group names are user text: they pass through untranslated.
       [/^Move to "(.+)"$/, (_m, group) => `移到“${group}”`],
       // Session names are user text too.
@@ -2130,7 +2157,9 @@
   global.codemanT = t;
   const nativeConfirm = typeof global.confirm === 'function' ? global.confirm.bind(global) : null;
   const nativeAlert = typeof global.alert === 'function' ? global.alert.bind(global) : null;
+  const nativePrompt = typeof global.prompt === 'function' ? global.prompt.bind(global) : null;
   if (nativeConfirm) global.confirm = (message) => nativeConfirm(t(String(message)));
   if (nativeAlert) global.alert = (message) => nativeAlert(t(String(message)));
+  if (nativePrompt) global.prompt = (message, value) => nativePrompt(t(String(message)), value);
   document.addEventListener('DOMContentLoaded', start, { once: true });
 })(window);

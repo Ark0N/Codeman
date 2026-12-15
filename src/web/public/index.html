@@ -630,6 +630,8 @@
         <span class="file-browser-title">Files</span>
         <div class="file-browser-actions">
           <button class="btn-icon-sm btn-file-browser-hidden" onclick="app.toggleFileBrowserHidden()" title="Show hidden files and folders" aria-label="Show hidden files and folders" aria-pressed="false" id="fileBrowserHiddenBtn">.*</button>
+          <button class="btn-icon-sm" onclick="app.uploadFilesInFileBrowser()" title="Upload files" aria-label="Upload files" id="fileBrowserUploadBtn" hidden>&#x2191;</button>
+          <button class="btn-icon-sm" onclick="app.createFolderInFileBrowser()" title="New folder" aria-label="New folder">+</button>
           <button class="btn-icon-sm" onclick="app.refreshFileBrowser()" title="Refresh">&#x21BB;</button>
           <button class="btn-icon-sm" onclick="app.toggleFileBrowserExpand()" title="Expand/Collapse All" id="fileBrowserExpandBtn">&#x229E;</button>
           <button class="btn-icon-sm" onclick="app.closeFileBrowserPanel()" title="Close">&times;</button>
@@ -2330,6 +2332,19 @@
                       <span class="set-row-desc">Lets agents read another session's output in bounded pages and type a prompt into a local Codex composer, then press Enter once after checking it is unchanged (the inspect, stage and submit commands). Experimental: the commands and their HTTP routes may change in any release. Off by default; while off those routes refuse every request.</span>
                     </div>
                     <label class="switch switch-sm"><input type="checkbox" id="appSettingsAgentCoordination"><span class="slider"></span></label>
+                  </div>
+                </div>
+              </div>
+
+              <div class="set-group">
+                <div class="set-group-head"><h4>Files panel</h4><span class="set-scope">synced</span></div>
+                <div class="set-group-body">
+                  <div class="set-row" data-search="files panel upload button folder workspace images documents">
+                    <div class="set-row-text">
+                      <span class="set-row-label">Upload in the Files panel</span>
+                      <span class="set-row-desc">Adds an upload button to the Files panel header and to each folder row. Each picked image or document is saved under its own name in the chosen folder of the session's workspace, never over an existing file. Off by default; while off the upload is refused for every request.</span>
+                    </div>
+                    <label class="switch switch-sm"><input type="checkbox" id="appSettingsFilesPanelUpload"><span class="slider"></span></label>
                   </div>
                 </div>
               </div>

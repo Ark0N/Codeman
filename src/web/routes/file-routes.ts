@@ -5,11 +5,25 @@
  * PUT /api/sessions/:id/file-content; policy in src/config/file-editing.ts,
  * design in docs/file-viewer-edit-plan.md), and the Files panel's delete
  * (DELETE /api/sessions/:id/files?path=: one regular file, the edit route's
- * confinement and guards, symbolic links refused).
+ * confinement and guards, symbolic links refused), rename and new folder
+ * (POST /api/sessions/:id/files/rename and .../files/mkdir: one name in the same
+ * folder, delete's guards on both ends, nothing ever replaced), upload
+ * (POST /api/sessions/:id/files/upload: one file into a workspace folder under the
+ * prompt-upload size cap and type list, never over an existing name).
  */
 
 import { FastifyInstance, type FastifyReply } from 'fastify';
-import { basename as pathBasename, dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import {
+  basename as pathBasename,
+  dirname,
+  extname,
+  isAbsolute,
+  join,
+  posix as pathPosix,
+  relative,
+  resolve,
+  sep,
+} from 'node:path';
 import { createReadStream, realpathSync, type Dirent } from 'node:fs';
 import type { Readable } from 'node:stream';
 import fs from 'node:fs/promises';
@@ -22,6 +36,7 @@ import type {
   FilesystemBrowseRoot,
   FilesystemPreviewKind,
   FileDeleteData,
+  FileEntryWriteData,
   FileWriteData,
   LazyFileListingData,
 } from '../../types.js';
@@ -61,13 +76,18 @@ import {
   loadAttachmentGuardConfig,
 } from '../../config/attachment-guard.js';
 import { isMultiUserMode, userSpacePath } from '../../config/multiuser.js';
+import { getDataDir } from '../../config/instance.js';
+import { PATH_PROBE_TIMEOUT_MS } from '../../config/path-probe.js';
+import { isCaseLockInside, isCasePathLocked, isCaseSessionStarting } from '../../case-rename.js';
 import {
   CASES_DIR,
   canAccessOwned,
   findSessionOrFail,
   getAuthUser,
   parseBody,
+  readJsonConfig,
   resolveCasesDir,
+  SETTINGS_PATH,
   validateLocalSessionFilePath,
   validateSessionFilePath,
   validateSessionFilePathLexical,
@@ -82,13 +102,23 @@ import {
   remoteReadFile,
   type RemoteProbe,
 } from '../../remote-files.js';
-import { downloadTooLargeMessage, exceedsDownloadLimit } from '../../config/buffer-limits.js';
+import { MAX_PASTE_IMAGE_BYTES, downloadTooLargeMessage, exceedsDownloadLimit } from '../../config/buffer-limits.js';
+import {
+  ALLOWED_DOCUMENT_EXTS,
+  ALLOWED_UPLOAD_IMAGE_EXTS,
+  imageMagicMatchesExt,
+  multipartUploadOriginOk,
+} from './session-routes.js';
 import { parseByteRange } from '../http-range.js';
 import { isSensitivePath } from '../sensitive-path.js';
 import { SseEvent } from '../sse-events.js';
 import type { ConfigPort, EventPort, SessionPort } from '../ports/index.js';
 import {
   FilesystemBrowseQuerySchema,
+  FileEntryNameSchema,
+  FileMkdirSchema,
+  FileRenameSchema,
+  FileUploadQuerySchema,
   FilesystemMkdirSchema,
   FilesystemPreviewQuerySchema,
   FileWriteSchema,
@@ -683,6 +713,479 @@ async function withGuardedOutsideWorktree<T extends { liveWorktree?: LiveWorktre
   if (!worktree?.outside) return scope;
   if (!isOutsideWorktreeRootRefused(worktree.path, await loadAttachmentGuardConfig())) return scope;
   return { ...scope, liveWorktree: undefined };
+}
+
+/**
+ * The Files panel's write verbs (delete, rename, new folder) act on THIS host's files, so they
+ * refuse, ahead of any path check, a remote (SSH) session, whose `workingDir` names a folder on
+ * another host (a same-named local folder would take the write), and an adopted one, whose folder
+ * is the neutral `/tmp`: the older read surfaces keep serving it as a standing exception, which a
+ * write surface does not copy. `action` is the verb's gerund ("Deleting").
+ */
+function refuseNonLocalFileWrite(session: { remote?: unknown; isAdopted?: boolean }, action: string): void {
+  if (session.remote) {
+    throwRouteError(400, ApiErrorCode.INVALID_INPUT, `${action} is not supported for remote (SSH) sessions`);
+  }
+  if (session.isAdopted) {
+    throwRouteError(400, ApiErrorCode.INVALID_INPUT, `${action} is not supported for adopted sessions`);
+  }
+}
+
+/**
+ * The scope a Files panel write resolves `filePath` against, after a bounded probe (#516) of the
+ * folders the confinement check will touch: the session folder, and the outside worktree's root
+ * for an absolute path inside it. `validateLocalSessionFilePath()` runs realpathSync, which would
+ * freeze the server on a mount that stopped answering; such a mount is a 422.
+ */
+async function probedFileWriteScope(
+  session: { workingDir: string; liveWorktree?: LiveWorktree },
+  filePath: string
+): Promise<{ workingDir: string; liveWorktree?: LiveWorktree }> {
+  const scope = await withGuardedOutsideWorktree({
+    workingDir: session.workingDir,
+    liveWorktree: session.liveWorktree,
+  });
+  const worktreeRoot = scope.liveWorktree?.outside && isAbsolute(filePath) ? scope.liveWorktree.path : null;
+  for (const folder of worktreeRoot ? [session.workingDir, worktreeRoot] : [session.workingDir]) {
+    if ((await probePathKind(folder, { pastCap: true })) === 'unknown') {
+      throwRouteError(422, ApiErrorCode.OPERATION_FAILED, describeUnknownPath('Workspace', folder, { pastCap: true }));
+    }
+  }
+  return scope;
+}
+
+/**
+ * Refuse (403) a Files panel write on a sensitive path, a blocked tree or anything under `.git`,
+ * each tested against BOTH spellings: the real path (a `.git` reached through a linked folder)
+ * and the path as the client named it (a linked `.git`). For a FOLDER the sensitive patterns are
+ * also tested one level down (`isBlockedAttachmentDirectory()`): they describe file locations such
+ * as `.ssh/<key>`, so that probe is what refuses moving or making `.ssh` itself.
+ *
+ * `foldCase` names the workspace roots (named and real spellings): every segment BELOW the root
+ * the path lies in is also tested lowercased, for the source of a write as well as what it
+ * creates, because on a case-insensitive volume (macOS's default) `.GIT`, `.ENV` or `.SSH` IS the
+ * protected entry and the patterns compare exactly. That holds for the folders above the last
+ * component too: Node's realpath keeps the spelling it was given for every component that is not
+ * a symbolic link, so `.GIT/config` validates as `.GIT/config`, never `.git/config`. The root
+ * itself keeps its spelling (`/Users/Me` stays as named).
+ */
+function refuseProtectedFilePath(
+  workingDir: string,
+  target: { resolvedPath: string; namedPath: string; relativePath: string },
+  guard: { blockedTrees: readonly string[] },
+  messages: { blocked: string; git: string },
+  options: { folder?: boolean; foldCase?: readonly string[] } = {}
+): void {
+  const blocked = (path: string) =>
+    options.folder
+      ? isBlockedAttachmentDirectory(path, guard.blockedTrees)
+      : isSensitivePath(path) || isBlockedAttachmentPath(path, guard.blockedTrees);
+  const roots = options.foldCase;
+  const spellings = (path: string) => (roots ? [path, foldBelowRoots(path, roots)] : [path]);
+  if (spellings(target.resolvedPath).some(blocked) || spellings(target.namedPath).some(blocked)) {
+    throwRouteError(403, ApiErrorCode.FORBIDDEN, messages.blocked);
+  }
+  const relativeSpellings = (path: string) => (roots ? [path, foldRelative(path, roots)] : [path]);
+  if (
+    relativeSpellings(target.relativePath).some(isDeniedEditRelativePath) ||
+    relativeSpellings(relative(workingDir, target.namedPath).split(sep).join('/')).some(isDeniedEditRelativePath)
+  ) {
+    throwRouteError(403, ApiErrorCode.FORBIDDEN, messages.git);
+  }
+}
+
+/**
+ * `path` with every segment below the deepest of `roots` it lies in lowercased; a path in none
+ * of them (never the case after confinement) has only its last component lowercased.
+ */
+function foldBelowRoots(path: string, roots: readonly string[]): string {
+  let root = '';
+  for (const r of roots) {
+    const abs = resolve(r);
+    if (isAtOrUnder(path, abs) && abs.length > root.length) root = abs;
+  }
+  if (root) return root + path.slice(root.length).toLowerCase();
+  const cut = path.lastIndexOf(sep);
+  return path.slice(0, cut + 1) + path.slice(cut + 1).toLowerCase();
+}
+
+/** A workspace-relative path folded whole; an absolute one (an outside worktree) below its root. */
+function foldRelative(path: string, roots: readonly string[]): string {
+  return isAbsolute(path) ? foldBelowRoots(path, roots) : path.toLowerCase();
+}
+
+/** The roots `refuseProtectedFilePath()` folds below: the named session folder and worktree, and their real spellings. */
+function foldRoots(scope: { workingDir: string; liveWorktree?: LiveWorktree }, realRoots: readonly string[]): string[] {
+  return [scope.workingDir, ...(scope.liveWorktree?.outside ? [scope.liveWorktree.path] : []), ...realRoots];
+}
+
+/**
+ * The entry a Files panel write acts on, read with `lstat` on the path as the client NAMED it,
+ * because the confinement check hands back the realpath, which for a symbolic link is its target
+ * (#529's review: deleting `AGENTS.md -> CLAUDE.md` deleted CLAUDE.md). A link is refused (400),
+ * never followed. The realpath is then read again and must be the same inode and device, so the
+ * entry checked is the entry written (a swap in between is a 409).
+ */
+async function lstatNamedEntry(
+  namedPath: string,
+  resolvedPath: string,
+  messages: { symlink: string; type: string; conflict: string },
+  allow: { directory?: boolean } = {}
+): Promise<import('node:fs').Stats> {
+  const named = await fs.lstat(namedPath).catch(() => undefined);
+  if (!named) {
+    throwRouteError(404, ApiErrorCode.NOT_FOUND, 'File not found');
+  }
+  if (named.isSymbolicLink()) {
+    throwRouteError(400, ApiErrorCode.INVALID_INPUT, messages.symlink);
+  }
+  if (!named.isFile() && !(allow.directory && named.isDirectory())) {
+    throwRouteError(400, ApiErrorCode.INVALID_INPUT, messages.type);
+  }
+  const real = await fs.lstat(resolvedPath).catch(() => undefined);
+  if (
+    !real ||
+    real.ino !== named.ino ||
+    real.dev !== named.dev ||
+    real.isFile() !== named.isFile() ||
+    real.isDirectory() !== named.isDirectory()
+  ) {
+    throwRouteError(409, ApiErrorCode.CONFLICT, messages.conflict);
+  }
+  return named;
+}
+
+/**
+ * Rename `from` to `to` in the same folder WITHOUT replacing anything at `to`. POSIX `rename()`
+ * silently replaces a file, and an empty folder for a folder, and Node has no RENAME_NOREPLACE,
+ * so:
+ * - a FILE is moved by `link()` then `unlink()`: the link fails with EEXIST atomically when
+ *   anything (a file, a folder, a dangling symlink) holds the name, and nothing is replaced;
+ * - a FOLDER (no hard links), or a file on a filesystem without hard links, is `lstat`-checked
+ *   and then `rename()`d. The window between the two can only lose an EMPTY folder created at
+ *   `to` in it (a non-empty one fails ENOTEMPTY, a file ENOTDIR), and for the fallback a file
+ *   created in it, the same check-then-use window every file route accepts.
+ * `to` naming the SAME inode as `from` is a case-only rename on a case-insensitive filesystem
+ * (`readme.md` to `README.md` on macOS): that one is a plain `rename()`, taken ONLY when the two
+ * names differ by case alone AND the folder does not list `to`'s name exactly (a case-insensitive
+ * volume lists the one spelling it keeps; two hard links `a.txt` and `A.txt` list both).
+ * Otherwise the same inode is a second hard link of the file, where POSIX `rename()` does
+ * nothing and reports success, so it is `exists` like any other name.
+ */
+async function renameNoReplace(
+  from: string,
+  to: string,
+  source: import('node:fs').Stats
+): Promise<'renamed' | 'exists'> {
+  const existing = await fs.lstat(to).catch(() => undefined);
+  if (existing) {
+    if (
+      existing.ino === source.ino &&
+      existing.dev === source.dev &&
+      differsByCaseOnly(from, to) &&
+      !(await folderListsExactly(dirname(to), pathBasename(to)))
+    ) {
+      await fs.rename(from, to);
+      return 'renamed';
+    }
+    return 'exists';
+  }
+  if (source.isFile()) {
+    try {
+      await fs.link(from, to);
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code;
+      if (code === 'EEXIST') return 'exists';
+      if (code !== 'EPERM' && code !== 'ENOTSUP' && code !== 'EOPNOTSUPP' && code !== 'EMLINK') throw err;
+      // No hard links here (FAT, some network mounts): the checked rename below.
+      if (await fs.lstat(to).catch(() => undefined)) return 'exists';
+      await fs.rename(from, to);
+      return 'renamed';
+    }
+    try {
+      await fs.unlink(from);
+    } catch (err) {
+      // Never leave the file under two names: take the new one back and report the failure.
+      await fs.unlink(to).catch(() => {});
+      throw err;
+    }
+    return 'renamed';
+  }
+  await fs.rename(from, to);
+  return 'renamed';
+}
+
+/** `folder` lists an entry spelled exactly `name` (a failed read counts as listed: refuse, never guess). */
+async function folderListsExactly(folder: string, name: string): Promise<boolean> {
+  const entries = await fs.readdir(folder).catch(() => undefined);
+  return !entries || entries.includes(name);
+}
+
+// How far `refuseLinkedWorktreeFolder()` looks under a folder being renamed: deep enough for
+// Claude Code's `.claude/worktrees/<name>` from the workspace's `.claude`, and capped in folders
+// read so a large tree costs a bounded number of `readdir` calls.
+const LINKED_WORKTREE_SCAN_DEPTH = 3;
+const LINKED_WORKTREE_SCAN_MAX_DIRS = 256;
+
+/**
+ * Refuse (409) renaming a folder that is a linked git worktree (its `.git` is a FILE naming the
+ * main repository's `.git/worktrees/<id>`), or holds one within `LINKED_WORKTREE_SCAN_DEPTH`
+ * levels: the move would leave `gitdir` in that record naming the old path, git then reports the
+ * worktree prunable, and a later `git worktree prune` deletes the record the moved folder needs.
+ * Symbolic links are not followed, `.git` folders and `node_modules` are not entered, and past
+ * `LINKED_WORKTREE_SCAN_MAX_DIRS` folders read the scan stops without refusing (documented).
+ * The folder is inside the probed workspace, like every other entry these routes touch.
+ */
+async function refuseLinkedWorktreeFolder(folder: string): Promise<void> {
+  let read = 0;
+  let level: string[] = [folder];
+  for (let depth = 0; depth <= LINKED_WORKTREE_SCAN_DEPTH && level.length; depth++) {
+    const next: string[] = [];
+    for (const dir of level) {
+      if (read >= LINKED_WORKTREE_SCAN_MAX_DIRS) return;
+      read++;
+      const entries = await fs.readdir(dir, { withFileTypes: true }).catch(() => []);
+      for (const entry of entries) {
+        if (entry.name === '.git' && entry.isFile()) {
+          throwRouteError(
+            409,
+            ApiErrorCode.CONFLICT,
+            dir === folder
+              ? 'This folder is a linked git worktree; move it with git worktree move'
+              : `This folder holds a linked git worktree (${relative(folder, dir)}); move it with git worktree move`
+          );
+        }
+        if (entry.isDirectory() && entry.name !== '.git' && entry.name !== 'node_modules') {
+          next.push(join(dir, entry.name));
+        }
+      }
+    }
+    level = next;
+  }
+}
+
+/** Two names of one folder that are different strings but the same name with case folded. */
+function differsByCaseOnly(from: string, to: string): boolean {
+  const a = pathBasename(from);
+  const b = pathBasename(to);
+  return a !== b && (a.toLowerCase() === b.toLowerCase() || a.toUpperCase() === b.toUpperCase());
+}
+
+/**
+ * The client's own spelling of `name` placed next to `filePath` (rename) or inside `folderPath`
+ * (new folder): workspace-relative stays relative, an absolute outside-worktree path stays absolute.
+ */
+function siblingClientPath(filePath: string, name: string): string {
+  const parent = pathPosix.dirname(filePath.replace(/\/+$/, ''));
+  return parent === '.' ? name : pathPosix.join(parent, name);
+}
+
+/** `child` is `parent` or lies inside it (absolute paths). */
+function isAtOrUnder(child: string, parent: string): boolean {
+  return child === parent || child.startsWith(parent.endsWith(sep) ? parent : parent + sep);
+}
+
+// One realpath per folder at a time: a call that outlived its deadline is still holding a
+// threadpool worker, so a later request waits on THAT call (and gives up at the same deadline)
+// rather than starting another one on the same dead mount.
+const realpathInFlight = new Map<string, Promise<string | undefined>>();
+
+/**
+ * The real spelling of a folder, BOUNDED (#516): these folders are user-chosen (a session's
+ * relocated `CLAUDE_CONFIG_DIR`, an outside worktree, `CODEMAN_DATA_DIR`) and can sit on a mount
+ * that stopped answering. `probePathKind()` first; `realpath` only for a `directory`, and only
+ * for as long as a probe may take, else the path as named (`resolve`), which keeps the check on
+ * that spelling and waits on nothing. A missing folder holds nothing to protect or move.
+ */
+async function realOrSelf(path: string): Promise<string> {
+  const named = resolve(path);
+  if ((await probePathKind(named)) !== 'directory') return named;
+  let pending = realpathInFlight.get(named);
+  if (!pending) {
+    const started = fs.realpath(named).catch(() => undefined);
+    pending = started;
+    realpathInFlight.set(named, started);
+    void started.finally(() => {
+      if (realpathInFlight.get(named) === started) realpathInFlight.delete(named);
+    });
+  }
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const deadline = new Promise<undefined>((done) => {
+    timer = setTimeout(() => done(undefined), PATH_PROBE_TIMEOUT_MS);
+    timer.unref?.();
+  });
+  try {
+    return (await Promise.race([pending, deadline])) ?? named;
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+/**
+ * Claude's config dirs on this host: the server's own (`CLAUDE_CONFIG_DIR`, else `~/.claude`, as
+ * `claudeCredentialsPath()` reads it) and every live LOCAL session's relocated one (#255). A
+ * remote or Docker session's `CLAUDE_CONFIG_DIR` names a folder on another host or in a
+ * container, so it is skipped. Read at call time, never captured at module load.
+ */
+function claudeConfigDirs(
+  sessions: Iterable<{ claudeConfigDir?: () => string | undefined; remote?: unknown; docker?: unknown }>
+): string[] {
+  const configured = typeof process.env.CLAUDE_CONFIG_DIR === 'string' && process.env.CLAUDE_CONFIG_DIR.trim();
+  const dirs = new Set<string>([resolve(configured || join(homedir(), '.claude'))]);
+  for (const s of sessions) {
+    if (s.remote || s.docker) continue;
+    const dir = typeof s.claudeConfigDir === 'function' ? s.claudeConfigDir() : undefined;
+    if (dir && isAbsolute(dir)) dirs.add(resolve(dir));
+  }
+  return [...dirs];
+}
+
+/**
+ * The ONE check every Files panel write makes on the host side of its target (rename, new
+ * folder, delete, upload). `paths` are the target's real path and the path as the client named it;
+ * `workspaceRoots` are the session folder and the outside worktree's root, real.
+ *
+ * - Codeman's data dir (`getDataDir()`) and Claude's config dirs are refused at or under the
+ *   target: a session whose folder is the home directory would otherwise move or write
+ *   `~/.codeman` (a running server then writes a fresh one, which reads as a settings reset),
+ *   `clis.json` past `mutateRegistryFile()`, or `~/.claude`. Compared on real paths, the way
+ *   `uploadDirs()` (paste-image-gc.ts) compares them. A workspace that lies strictly INSIDE one
+ *   of them (`~/.codeman/app`, a skill folder under `~/.claude/skills`) keeps working inside
+ *   itself: only the rest of the protected folder is refused.
+ * - `movesFolder` (a folder rename) also refuses a target that CONTAINS one of them, a folder
+ *   that a non-remote session works in (`workingDir` or its recorded `liveWorktree.path`, the
+ *   filter case rename uses in case-routes.ts), and one a case rename holds or a session is
+ *   being created in (`isCasePathLocked()`, `isCaseLockInside()`, `isCaseSessionStarting()`).
+ * - Any write refuses a target inside a folder a case rename is moving right now.
+ *
+ * Every refusal is 409 CONFLICT; session names are given only when the caller may see them.
+ */
+async function refuseOccupiedFileTarget(
+  ctx: SessionPort,
+  req: FastifyRequest,
+  target: { paths: readonly string[]; workspaceRoots: readonly string[] },
+  messages: { verb: string },
+  options: { movesFolder?: boolean } = {}
+): Promise<void> {
+  const paths = [...new Set(target.paths.map((p) => resolve(p)))];
+  if (paths.some((p) => isCasePathLocked(p))) {
+    throwRouteError(409, ApiErrorCode.CONFLICT, 'A case rename is moving this folder; try again in a moment');
+  }
+  const sessions = Array.from(ctx.sessions.values());
+  const protectedDirs = await Promise.all(
+    [getDataDir(), ...claudeConfigDirs(sessions)].map(async (dir) => ({
+      named: resolve(dir),
+      real: await realOrSelf(dir),
+    }))
+  );
+  for (const dir of protectedDirs) {
+    for (const spelling of new Set([dir.real, dir.named])) {
+      // A workspace strictly inside the protected folder is the user's own project there.
+      const roots = target.workspaceRoots.filter((r) => r !== spelling && isAtOrUnder(r, spelling));
+      const inside = paths.some((p) => isAtOrUnder(p, spelling) && !roots.some((r) => isAtOrUnder(p, r)));
+      const contains = options.movesFolder && paths.some((p) => isAtOrUnder(spelling, p));
+      if (inside || contains) {
+        throwRouteError(
+          409,
+          ApiErrorCode.CONFLICT,
+          `${messages.verb} is refused here: this folder holds Codeman's data or Claude's configuration`
+        );
+      }
+    }
+  }
+  if (!options.movesFolder) return;
+  if (paths.some((p) => isCaseLockInside(p) || isCaseSessionStarting(p))) {
+    throwRouteError(
+      409,
+      ApiErrorCode.CONFLICT,
+      'A session is starting or a case is moving in this folder; try again in a moment'
+    );
+  }
+  const open = sessions.filter((s) => {
+    if (s.remote) return false;
+    const dirs = [s.workingDir, s.liveWorktree?.path].filter((d): d is string => typeof d === 'string' && !!d);
+    return dirs.some((d) => paths.some((p) => isAtOrUnder(resolve(d), p)));
+  });
+  if (open.length === 0) return;
+  const user = getAuthUser(req);
+  if (open.some((s) => !canAccessOwned(user, s.owner))) {
+    throwRouteError(409, ApiErrorCode.CONFLICT, "Another user's session works in this folder");
+  }
+  const names = open.map((s) => `"${s.name || s.id}"`).join(', ');
+  throwRouteError(
+    409,
+    ApiErrorCode.CONFLICT,
+    `${open.length} live session${open.length === 1 ? ' works' : 's work'} in this folder (${names}). Stop ${
+      open.length === 1 ? 'it' : 'them'
+    } first.`
+  );
+}
+
+/**
+ * The real roots a Files panel write is confined to: the session folder, and the outside
+ * worktree's root, each through the bounded `realOrSelf()` (the worktree root is realpathed even
+ * for a relative request path, which `probedFileWriteScope()` does not probe).
+ */
+async function realWorkspaceRoots(scope: { workingDir: string; liveWorktree?: LiveWorktree }): Promise<string[]> {
+  const roots = [scope.workingDir, ...(scope.liveWorktree?.outside ? [scope.liveWorktree.path] : [])];
+  return Promise.all(roots.map(realOrSelf));
+}
+
+// Per-(IP, session) token bucket for the Files panel's rename, new-folder and upload verbs (one
+// bucket for the three; delete keeps none): 30 a minute,
+// refilled continuously (the shape of paste-image's). Taken AFTER the session is found, so in
+// multi-user mode behind a tunnel, where every client is 127.0.0.1, one user cannot drain the
+// bucket of another user's session. Entries untouched for an hour are pruned past 1000 keys.
+const FILE_MANAGER_RATE_TOKENS = 30;
+const FILE_MANAGER_BUCKET_TTL_MS = 60 * 60 * 1000;
+const FILE_MANAGER_BUCKET_GC_THRESHOLD = 1000;
+const fileManagerRateBuckets = new Map<string, { tokens: number; lastRefill: number }>();
+
+/** Default OFF, read fresh per request (like `readAgentCoordinationEnabled`) so a toggle applies at once. */
+export async function readFilesPanelUploadEnabled(): Promise<boolean> {
+  const settings = await readJsonConfig<Record<string, unknown>>(SETTINGS_PATH, 'settings.json', {});
+  return settings.filesPanelUploadEnabled === true;
+}
+
+/** The refusal the upload sends while the setting is off. Exported for the tests. */
+export const FILES_PANEL_UPLOAD_DISABLED_MESSAGE =
+  'Upload in the Files panel is off. Turn on "Upload in the Files panel" in Settings (filesPanelUploadEnabled) and save first.';
+
+/**
+ * What the Files panel's upload accepts: the prompt upload's images (ALLOWED_UPLOAD_IMAGE_EXTS,
+ * the one list paste-image reads too) and its curated documents (ALLOWED_DOCUMENT_EXTS), each
+ * checked against its bytes (`imageMagicMatchesExt`). The panel's picker offers exactly this list
+ * (`FILE_BROWSER_UPLOAD_ACCEPT` in panels-ui.js, pinned by
+ * test/upload-document-list-parity.test.ts). That limits what KIND of file arrives (no .sh/.py/.js by extension); it is not a statement about where it
+ * lands or what it is called: the folder and the name are the user's choice, so a YAML, JSON or
+ * Markdown file may be a CI config, a package manifest or a CLAUDE.md, and rename can change any
+ * extension afterwards. The session owner gains nothing their own shell does not give them.
+ * Videos are left to the prompt upload, whose streamed path and 3-a-minute bucket exist for their
+ * size.
+ */
+export const FILE_UPLOAD_EXTS: ReadonlySet<string> = new Set([...ALLOWED_UPLOAD_IMAGE_EXTS, ...ALLOWED_DOCUMENT_EXTS]);
+
+function consumeFileManagerToken(key: string, now: number = Date.now()): boolean {
+  if (fileManagerRateBuckets.size > FILE_MANAGER_BUCKET_GC_THRESHOLD) {
+    for (const [k, b] of fileManagerRateBuckets) {
+      if (now - b.lastRefill > FILE_MANAGER_BUCKET_TTL_MS) fileManagerRateBuckets.delete(k);
+    }
+  }
+  let b = fileManagerRateBuckets.get(key);
+  if (!b) {
+    b = { tokens: FILE_MANAGER_RATE_TOKENS, lastRefill: now };
+    fileManagerRateBuckets.set(key, b);
+  }
+  b.tokens = Math.min(FILE_MANAGER_RATE_TOKENS, b.tokens + (now - b.lastRefill) * (FILE_MANAGER_RATE_TOKENS / 60_000));
+  b.lastRefill = now;
+  if (b.tokens < 1) return false;
+  b.tokens -= 1;
+  return true;
+}
+
+/** Test hook: reset the Files panel rate buckets between runs. */
+export function _resetFileManagerRateBuckets(): void {
+  fileManagerRateBuckets.clear();
 }
 
 /**
@@ -2134,35 +2637,12 @@ export function registerFileRoutes(app: FastifyInstance, ctx: SessionPort & Even
     const session = findSessionOrFail(ctx, id, req);
     // Ahead of any path check, as on the edit route: the validation below resolves against the
     // LOCAL filesystem, so a same-named local directory would take the delete.
-    if (session.remote) {
-      throwRouteError(400, ApiErrorCode.INVALID_INPUT, 'Deleting is not supported for remote (SSH) sessions');
-    }
-    // An adopted session has no workspace of ours: its folder is the neutral `/tmp`. The older
-    // file surfaces keep serving it as a standing exception (root CLAUDE.md, Adopted tmux
-    // sessions), which is not copied to a new surface, least of all one that deletes.
-    if (session.isAdopted) {
-      throwRouteError(400, ApiErrorCode.INVALID_INPUT, 'Deleting is not supported for adopted sessions');
-    }
+    refuseNonLocalFileWrite(session, 'Deleting');
     // A repeated `?path=` arrives as an array.
     if (typeof filePath !== 'string' || !filePath) {
       throwRouteError(400, ApiErrorCode.INVALID_INPUT, 'Missing path parameter');
     }
-    // #516: the confinement check below runs realpathSync, which freezes the server on a mount
-    // that stopped answering. Probe the folders it will touch first, bounded.
-    const scope = await withGuardedOutsideWorktree({
-      workingDir: session.workingDir,
-      liveWorktree: session.liveWorktree,
-    });
-    const worktreeRoot = scope.liveWorktree?.outside && isAbsolute(filePath) ? scope.liveWorktree.path : null;
-    for (const folder of worktreeRoot ? [session.workingDir, worktreeRoot] : [session.workingDir]) {
-      if ((await probePathKind(folder, { pastCap: true })) === 'unknown') {
-        throwRouteError(
-          422,
-          ApiErrorCode.OPERATION_FAILED,
-          describeUnknownPath('Workspace', folder, { pastCap: true })
-        );
-      }
-    }
+    const scope = await probedFileWriteScope(session, filePath);
     const validated = validateLocalSessionFilePath(scope, filePath);
     if (!validated) {
       // Missing files, traversal and symlink escapes alike, as on every other file route.
@@ -2171,39 +2651,27 @@ export function registerFileRoutes(app: FastifyInstance, ctx: SessionPort & Even
     const { resolvedPath, relativePath } = validated;
     // The path as the client named it: `resolve` keeps an absolute (outside worktree) path as is.
     const namedPath = resolve(session.workingDir, filePath);
-    const guard = await loadAttachmentGuardConfig();
-    if (
-      isSensitivePath(resolvedPath) ||
-      isSensitivePath(namedPath) ||
-      isBlockedAttachmentPath(resolvedPath, guard.blockedTrees) ||
-      isBlockedAttachmentPath(namedPath, guard.blockedTrees)
-    ) {
-      throwRouteError(403, ApiErrorCode.FORBIDDEN, 'Deleting this file is blocked');
-    }
-    // Both spellings: a `.git` reached through a linked folder, and a linked `.git`.
-    if (isDeniedEditRelativePath(relativePath) || isDeniedEditRelativePath(relative(session.workingDir, namedPath))) {
-      throwRouteError(403, ApiErrorCode.FORBIDDEN, 'Files under .git cannot be deleted');
-    }
-    const named = await fs.lstat(namedPath).catch(() => undefined);
-    if (!named) {
-      throwRouteError(404, ApiErrorCode.NOT_FOUND, 'File not found');
-    }
-    if (named.isSymbolicLink()) {
-      throwRouteError(
-        400,
-        ApiErrorCode.INVALID_INPUT,
-        'Symbolic links are not deleted from the Files panel (deleting one here would remove the file it points to)'
-      );
-    }
-    if (!named.isFile()) {
-      throwRouteError(400, ApiErrorCode.INVALID_INPUT, 'Only regular files can be deleted');
-    }
-    // The same file the checks were made on: realpath of a path whose last part is no link names
-    // the same inode. A change in between (the file replaced) refuses rather than guesses.
-    const real = await fs.lstat(resolvedPath).catch(() => undefined);
-    if (!real || !real.isFile() || real.ino !== named.ino || real.dev !== named.dev) {
-      throwRouteError(409, ApiErrorCode.CONFLICT, 'The file changed while it was being deleted; reload and try again');
-    }
+    const workspaceRoots = await realWorkspaceRoots(scope);
+    refuseProtectedFilePath(
+      session.workingDir,
+      { resolvedPath, namedPath, relativePath },
+      await loadAttachmentGuardConfig(),
+      { blocked: 'Deleting this file is blocked', git: 'Files under .git cannot be deleted' },
+      { foldCase: foldRoots(scope, workspaceRoots) }
+    );
+    // Codeman's data dir and Claude's config dirs: a workspace of `$HOME` reaches `~/.codeman/clis.json`.
+    await refuseOccupiedFileTarget(
+      ctx,
+      req,
+      { paths: [resolvedPath, namedPath], workspaceRoots },
+      { verb: 'Deleting' }
+    );
+    await lstatNamedEntry(namedPath, resolvedPath, {
+      symlink:
+        'Symbolic links are not deleted from the Files panel (deleting one here would remove the file it points to)',
+      type: 'Only regular files can be deleted',
+      conflict: 'The file changed while it was being deleted; reload and try again',
+    });
     try {
       await fs.unlink(resolvedPath);
     } catch (err) {
@@ -2213,6 +2681,308 @@ export function registerFileRoutes(app: FastifyInstance, ctx: SessionPort & Even
       throwRouteError(500, ApiErrorCode.OPERATION_FAILED, `Failed to delete the file (${code ?? 'error'})`);
     }
     return { success: true, data: { path: filePath } };
+  });
+
+  // The Files panel's rename: a new NAME for one file or folder, in the folder it is in. A write
+  // surface like delete, so it takes delete's chain whole (ownership, remote and adopted refused,
+  // the bounded probe, `validateLocalSessionFilePath()` behind the outside-worktree guard, the
+  // sensitive/blocked/`.git` refusals on both spellings, a symbolic link refused and the inode
+  // compared again) for the SOURCE, and judges the DESTINATION the same way: it is built on the
+  // source's real parent folder, so it cannot leave the folder the source was confined to, and it
+  // must not exist (`renameNoReplace()`: nothing is ever replaced). A move to another folder is
+  // not offered: a name is one path segment (`FileRenameSchema`).
+  app.post('/api/sessions/:id/files/rename', async (req): Promise<ApiResponse<FileEntryWriteData>> => {
+    const { id } = req.params as { id: string };
+    const session = findSessionOrFail(ctx, id, req);
+    refuseNonLocalFileWrite(session, 'Renaming');
+    if (!consumeFileManagerToken(`${req.ip}:${id}`)) {
+      throwRouteError(429, ApiErrorCode.RATE_LIMITED, 'Too many file operations; wait a minute and try again');
+    }
+    const { path: filePath, name } = parseBody(FileRenameSchema, req.body);
+    const scope = await probedFileWriteScope(session, filePath);
+    const validated = validateLocalSessionFilePath(scope, filePath);
+    if (!validated) {
+      throwRouteError(404, ApiErrorCode.NOT_FOUND, 'File not found');
+    }
+    const { resolvedPath, relativePath } = validated;
+    // The workspace folder (or the outside worktree's root) is the root of the panel, not an entry.
+    if (relativePath === '') {
+      throwRouteError(400, ApiErrorCode.INVALID_INPUT, 'The workspace folder itself cannot be renamed');
+    }
+    const namedPath = resolve(session.workingDir, filePath);
+    const source = await lstatNamedEntry(
+      namedPath,
+      resolvedPath,
+      {
+        symlink: 'Symbolic links are not renamed from the Files panel',
+        type: 'Only regular files and folders can be renamed',
+        conflict: 'The file changed while it was being renamed; reload and try again',
+      },
+      { directory: true }
+    );
+    const folder = source.isDirectory();
+    const guard = await loadAttachmentGuardConfig();
+    const messages = { blocked: 'Renaming this file or folder is blocked', git: 'Files under .git cannot be renamed' };
+    const workspaceRoots = await realWorkspaceRoots(scope);
+    const foldCase = foldRoots(scope, workspaceRoots);
+    refuseProtectedFilePath(session.workingDir, { resolvedPath, namedPath, relativePath }, guard, messages, {
+      folder,
+      foldCase,
+    });
+    // The last component is no link (refused above), so the real parent is the realpath's dirname.
+    const target = {
+      resolvedPath: join(dirname(resolvedPath), name),
+      namedPath: join(dirname(namedPath), name),
+      relativePath: pathPosix.join(pathPosix.dirname(relativePath.split(sep).join('/')), name),
+    };
+    refuseProtectedFilePath(session.workingDir, target, guard, messages, { folder, foldCase });
+    if (target.resolvedPath === resolvedPath) {
+      throwRouteError(400, ApiErrorCode.INVALID_INPUT, 'The new name is the same as the old one');
+    }
+    // Host state and folders in use: the source (for a folder, also what is under it) and the
+    // new name, so nothing moves out of or into Codeman's data dir or Claude's config dir.
+    await refuseOccupiedFileTarget(
+      ctx,
+      req,
+      { paths: [resolvedPath, namedPath], workspaceRoots },
+      { verb: 'Renaming' },
+      { movesFolder: folder }
+    );
+    await refuseOccupiedFileTarget(
+      ctx,
+      req,
+      { paths: [target.resolvedPath, target.namedPath], workspaceRoots },
+      { verb: 'Renaming' },
+      { movesFolder: folder }
+    );
+    if (folder) await refuseLinkedWorktreeFolder(resolvedPath);
+    let outcome: 'renamed' | 'exists';
+    try {
+      outcome = await renameNoReplace(resolvedPath, target.resolvedPath, source);
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code;
+      if (code === 'ENOENT') throwRouteError(404, ApiErrorCode.NOT_FOUND, 'File not found');
+      if (code === 'EACCES' || code === 'EPERM' || code === 'EROFS') {
+        throwRouteError(403, ApiErrorCode.FORBIDDEN, 'This folder is not writable');
+      }
+      if (code === 'ENOTEMPTY' || code === 'ENOTDIR' || code === 'EEXIST') {
+        throwRouteError(409, ApiErrorCode.ALREADY_EXISTS, `"${name}" already exists in this folder`);
+      }
+      // The errno text names the resolved path, so only its code goes back.
+      throwRouteError(500, ApiErrorCode.OPERATION_FAILED, `Failed to rename (${code ?? 'error'})`);
+    }
+    if (outcome === 'exists') {
+      throwRouteError(409, ApiErrorCode.ALREADY_EXISTS, `"${name}" already exists in this folder`);
+    }
+    return { success: true, data: { path: siblingClientPath(filePath, name) } };
+  });
+
+  // The Files panel's new folder: ONE folder `name` directly inside an existing folder of the
+  // session's workspace (or its outside worktree). The parent is confined like every file route
+  // (realpath inside the workspace; a linked folder that stays inside is followed, as delete
+  // follows `alias/b.txt`), the new folder is judged like a rename's destination, and `mkdir` is
+  // NOT recursive, so no parent is created on the way and an existing name of any kind (a
+  // dangling symlink included) is EEXIST, a 409, never reused.
+  app.post('/api/sessions/:id/files/mkdir', async (req): Promise<ApiResponse<FileEntryWriteData>> => {
+    const { id } = req.params as { id: string };
+    const session = findSessionOrFail(ctx, id, req);
+    refuseNonLocalFileWrite(session, 'Creating folders');
+    if (!consumeFileManagerToken(`${req.ip}:${id}`)) {
+      throwRouteError(429, ApiErrorCode.RATE_LIMITED, 'Too many file operations; wait a minute and try again');
+    }
+    const { path: rawParent, name } = parseBody(FileMkdirSchema, req.body);
+    const parentPath = rawParent || '.';
+    const scope = await probedFileWriteScope(session, parentPath);
+    const validated = validateLocalSessionFilePath(scope, parentPath);
+    if (!validated) {
+      throwRouteError(404, ApiErrorCode.NOT_FOUND, 'Folder not found');
+    }
+    const parentStat = await fs.stat(validated.resolvedPath).catch(() => undefined);
+    if (!parentStat?.isDirectory()) {
+      throwRouteError(400, ApiErrorCode.INVALID_INPUT, 'The folder to create in must be a directory');
+    }
+    const target = {
+      resolvedPath: join(validated.resolvedPath, name),
+      namedPath: join(resolve(session.workingDir, parentPath), name),
+      relativePath: pathPosix.join(validated.relativePath.split(sep).join('/'), name),
+    };
+    const workspaceRoots = await realWorkspaceRoots(scope);
+    refuseProtectedFilePath(
+      session.workingDir,
+      target,
+      await loadAttachmentGuardConfig(),
+      { blocked: 'Creating a folder here is blocked', git: 'Folders cannot be created under .git' },
+      { folder: true, foldCase: foldRoots(scope, workspaceRoots) }
+    );
+    await refuseOccupiedFileTarget(
+      ctx,
+      req,
+      { paths: [target.resolvedPath, target.namedPath], workspaceRoots },
+      { verb: 'Creating a folder' }
+    );
+    try {
+      await fs.mkdir(target.resolvedPath);
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code;
+      if (code === 'EEXIST') {
+        throwRouteError(409, ApiErrorCode.ALREADY_EXISTS, `"${name}" already exists in this folder`);
+      }
+      if (code === 'EACCES' || code === 'EPERM' || code === 'EROFS') {
+        throwRouteError(403, ApiErrorCode.FORBIDDEN, 'This folder is not writable');
+      }
+      if (code === 'ENOENT') throwRouteError(404, ApiErrorCode.NOT_FOUND, 'Folder not found');
+      if (code === 'ENAMETOOLONG') throwRouteError(400, ApiErrorCode.INVALID_INPUT, 'The name is too long');
+      throwRouteError(500, ApiErrorCode.OPERATION_FAILED, `Could not create the folder (${code ?? 'error'})`);
+    }
+    return { success: true, data: { path: rawParent ? pathPosix.join(rawParent, name) : name } };
+  });
+
+  // Upload one file into a workspace folder (the Files panel's upload), opt-in behind
+  // `filesPanelUploadEnabled`. The same checks as a new folder (a target in Codeman's data dir or
+  // Claude's config dir is refused before the body is read), plus the prompt upload's: the
+  // multipart CSRF check, its 50MB cap (server.ts registers multipart with MAX_PASTE_IMAGE_BYTES
+  // and one file), its type list (images and the documents of ALLOWED_DOCUMENT_EXTS) and its byte
+  // check. The folder and the name are the user's choice: the name must pass the same one-segment
+  // rules as rename, and the protected-name checks; nothing that exists is replaced
+  // (O_CREAT|O_EXCL|O_NOFOLLOW), and a failed write removes what it created.
+  // The body is buffered under the cap, as paste-image buffers documents: a text file is judged
+  // on all of its bytes (UTF-8, no NUL), and nothing is written before it passes.
+  app.post('/api/sessions/:id/files/upload', async (req, reply): Promise<ApiResponse<FileEntryWriteData>> => {
+    // Opt-in (`filesPanelUploadEnabled`, synced, default OFF), checked first: no body is read,
+    // no session looked up and no rate spent while it is off.
+    if (!(await readFilesPanelUploadEnabled())) {
+      throwRouteError(403, ApiErrorCode.FORBIDDEN, FILES_PANEL_UPLOAD_DISABLED_MESSAGE);
+    }
+    if (!multipartUploadOriginOk(req.headers)) {
+      throwRouteError(403, ApiErrorCode.INVALID_INPUT, 'CSRF check failed');
+    }
+    const { id } = req.params as { id: string };
+    const session = findSessionOrFail(ctx, id, req);
+    refuseNonLocalFileWrite(session, 'Uploading');
+    if (!consumeFileManagerToken(`${req.ip}:${id}`)) {
+      reply.header('Retry-After', '60');
+      throwRouteError(429, ApiErrorCode.RATE_LIMITED, 'Too many file operations; wait a minute and try again');
+    }
+    // A repeated `?path=` arrives as an array, which the schema refuses (400).
+    const { path: rawParent } = parseBody(FileUploadQuerySchema, req.query, 'Invalid path');
+    const parentPath = rawParent || '.';
+    const scope = await probedFileWriteScope(session, parentPath);
+    const validated = validateLocalSessionFilePath(scope, parentPath);
+    if (!validated) {
+      throwRouteError(404, ApiErrorCode.NOT_FOUND, 'Folder not found');
+    }
+    const parentStat = await fs.stat(validated.resolvedPath).catch(() => undefined);
+    if (!parentStat?.isDirectory()) {
+      throwRouteError(400, ApiErrorCode.INVALID_INPUT, 'The folder to upload into must be a directory');
+    }
+    // Codeman's data dir and Claude's config dirs, before the body is read: a session whose folder
+    // is the home directory would otherwise write `~/.codeman/clis.json` past mutateRegistryFile().
+    const workspaceRoots = await realWorkspaceRoots(scope);
+    const namedParent = resolve(session.workingDir, parentPath);
+    await refuseOccupiedFileTarget(
+      ctx,
+      req,
+      { paths: [validated.resolvedPath, namedParent], workspaceRoots },
+      { verb: 'Uploading' }
+    );
+    if (!req.isMultipart()) {
+      throwRouteError(400, ApiErrorCode.INVALID_INPUT, 'Expected multipart/form-data');
+    }
+    let data: Buffer;
+    let name: string;
+    try {
+      const part = await req.file();
+      if (!part) throwRouteError(400, ApiErrorCode.INVALID_INPUT, 'No file uploaded');
+      if (part.fieldname !== 'file') {
+        part.file.resume();
+        throwRouteError(400, ApiErrorCode.INVALID_INPUT, `Unexpected field "${part.fieldname}", expected "file"`);
+      }
+      const checked = FileEntryNameSchema.safeParse(part.filename ?? '');
+      if (!checked.success) {
+        part.file.resume();
+        throwRouteError(400, ApiErrorCode.INVALID_INPUT, checked.error.issues[0]?.message ?? 'Invalid file name');
+      }
+      name = checked.data;
+      if (!FILE_UPLOAD_EXTS.has(extname(name).toLowerCase())) {
+        part.file.resume();
+        throwRouteError(
+          400,
+          ApiErrorCode.INVALID_INPUT,
+          'This file type cannot be uploaded here (images and documents only)'
+        );
+      }
+      data = await part.toBuffer();
+    } catch (err) {
+      // One of ours (throwRouteError) goes out as it is; anything else came from the multipart reader.
+      if ((err as { body?: unknown }).body) throw err;
+      const maxMb = Math.round(MAX_PASTE_IMAGE_BYTES / (1024 * 1024));
+      const tooLarge = (err as { code?: string }).code === 'FST_REQ_FILE_TOO_LARGE';
+      throwRouteError(
+        413,
+        ApiErrorCode.INVALID_INPUT,
+        tooLarge ? `File too large (max ${maxMb}MB)` : getErrorMessage(err) || 'Invalid multipart payload'
+      );
+    }
+    // As paste-image answers it: a 0-byte file has no bytes to judge, which is not a mismatch.
+    if (data.length === 0) {
+      throwRouteError(400, ApiErrorCode.INVALID_INPUT, 'Empty file');
+    }
+    if (!imageMagicMatchesExt(data, extname(name).toLowerCase())) {
+      throwRouteError(400, ApiErrorCode.INVALID_INPUT, 'The file content does not match its extension');
+    }
+    const target = {
+      resolvedPath: join(validated.resolvedPath, name),
+      namedPath: join(namedParent, name),
+      relativePath: pathPosix.join(validated.relativePath.split(sep).join('/'), name),
+    };
+    refuseProtectedFilePath(
+      session.workingDir,
+      target,
+      await loadAttachmentGuardConfig(),
+      { blocked: 'Uploading here is blocked', git: 'Files cannot be uploaded under .git' },
+      { foldCase: foldRoots(scope, workspaceRoots) }
+    );
+    // The body took a while to arrive: resolve the folder again right before the open, so a folder
+    // swapped for a symlink (or moved) while the bytes streamed in is refused, not written through.
+    // O_NOFOLLOW guards only the last component; this guards the folder above it.
+    const revalidated = validateLocalSessionFilePath(scope, parentPath);
+    if (!revalidated || revalidated.resolvedPath !== validated.resolvedPath) {
+      throwRouteError(409, ApiErrorCode.CONFLICT, 'The folder changed while the file was uploading; try again');
+    }
+    let fh: import('node:fs/promises').FileHandle;
+    try {
+      fh = await fs.open(
+        target.resolvedPath,
+        fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_NOFOLLOW,
+        0o644
+      );
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code;
+      if (code === 'EEXIST' || code === 'ELOOP') {
+        throwRouteError(409, ApiErrorCode.ALREADY_EXISTS, `"${name}" already exists in this folder`);
+      }
+      if (code === 'EACCES' || code === 'EPERM' || code === 'EROFS') {
+        throwRouteError(403, ApiErrorCode.FORBIDDEN, 'This folder is not writable');
+      }
+      if (code === 'ENOENT') throwRouteError(404, ApiErrorCode.NOT_FOUND, 'Folder not found');
+      if (code === 'ENAMETOOLONG') throwRouteError(400, ApiErrorCode.INVALID_INPUT, 'The name is too long');
+      throwRouteError(500, ApiErrorCode.OPERATION_FAILED, `Could not save the file (${code ?? 'error'})`);
+    }
+    try {
+      await fh.writeFile(data);
+      await fh.close();
+    } catch (err) {
+      await fh.close().catch(() => undefined);
+      // Ours: O_EXCL created it a moment ago.
+      await fs.unlink(target.resolvedPath).catch(() => undefined);
+      const code = (err as NodeJS.ErrnoException).code;
+      throwRouteError(
+        code === 'ENOSPC' || code === 'EDQUOT' ? 507 : 500,
+        ApiErrorCode.OPERATION_FAILED,
+        `Could not save the file (${code ?? 'error'})`
+      );
+    }
+    return { success: true, data: { path: rawParent ? pathPosix.join(rawParent, name) : name } };
   });
 
   // Get file content for preview (File Browser)

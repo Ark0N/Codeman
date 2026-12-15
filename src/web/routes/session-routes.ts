@@ -461,6 +461,22 @@ const TEXT_UPLOAD_EXTS = new Set([
 ]);
 
 /**
+ * The image types an upload takes: paste-image's image path and the Files panel upload
+ * (`FILE_UPLOAD_EXTS` in file-routes.ts) read this one list, so the two uploads stay in step.
+ * Each is judged on its bytes by imageMagicMatchesExt.
+ */
+export const ALLOWED_UPLOAD_IMAGE_EXTS: ReadonlySet<string> = new Set([
+  '.png',
+  '.jpg',
+  '.jpeg',
+  '.gif',
+  '.webp',
+  '.bmp',
+  '.heic',
+  '.heif',
+]);
+
+/**
  * Documents a user hands an agent to read: the office formats plus the text
  * family. Curated on purpose, never SUPPORTED_ATTACHMENT_EXTENSIONS or
  * EDITABLE_EXTENSIONS, which carry sh/py/js; a prompt upload is a thing
@@ -608,6 +624,39 @@ function sanitizeUploadStem(filename: string): string {
     .replace(/[^A-Za-z0-9._-]+/g, '-')
     .replace(/^[-.]+|[-.]+$/g, '')
     .slice(0, 40);
+}
+
+/**
+ * The CSRF check of a multipart upload route. Cookies are SameSite=lax and
+ * multipart/form-data is a "simple" CORS request (no preflight), so a cross-origin
+ * `<form enctype="multipart/form-data">` submit carries the session cookie. Accept
+ * only an Origin (else Referer) whose host is the request's Host; a client that sends
+ * neither (curl, scripts) must send X-Codeman-CSRF, a header a browser cannot add
+ * cross-origin without a preflight our CORS config refuses. Shared by paste-image and
+ * the Files panel upload (file-routes.ts).
+ */
+export function multipartUploadOriginOk(headers: {
+  host?: string;
+  origin?: string;
+  referer?: string;
+  [key: string]: string | string[] | undefined;
+}): boolean {
+  const reqHost = headers.host;
+  if (headers.origin) {
+    try {
+      return new URL(headers.origin).host === reqHost;
+    } catch {
+      return false;
+    }
+  }
+  if (headers.referer) {
+    try {
+      return new URL(headers.referer).host === reqHost;
+    } catch {
+      return false;
+    }
+  }
+  return !!headers['x-codeman-csrf'];
 }
 
 /** Open a fresh, uniquely named paste file for writing. */
@@ -5981,7 +6030,7 @@ export function registerSessionRoutes(
   // Paste Image (clipboard / drag-drop upload)
   // ═══════════════════════════════════════════════════════════════
 
-  const ALLOWED_IMAGE_EXTS = new Set(['.png', '.jpg', '.jpeg', '.gif', '.webp', '.bmp', '.heic', '.heif']);
+  const ALLOWED_IMAGE_EXTS = ALLOWED_UPLOAD_IMAGE_EXTS;
   // Single-sourced from the attachment registry (what the file viewer can also play),
   // so an uploaded video is a type that previews. 3gp/mkv are deliberately out: they
   // would upload but not preview, and a phone's camera roll produces neither.
@@ -6016,26 +6065,7 @@ export function registerSessionRoutes(
     // matches req.host. Non-browser clients (no Origin AND no Referer) must
     // supply X-Codeman-CSRF — a header browsers cannot add cross-origin without
     // a preflight, which our CORS config does not allow from other origins.
-    const reqHost = req.headers.host;
-    const origin = req.headers.origin;
-    const referer = req.headers.referer;
-    let csrfOk = false;
-    if (origin) {
-      try {
-        csrfOk = new URL(origin).host === reqHost;
-      } catch {
-        /* invalid Origin → not ok */
-      }
-    } else if (referer) {
-      try {
-        csrfOk = new URL(referer).host === reqHost;
-      } catch {
-        /* invalid Referer → not ok */
-      }
-    } else {
-      csrfOk = !!req.headers['x-codeman-csrf'];
-    }
-    if (!csrfOk) {
+    if (!multipartUploadOriginOk(req.headers)) {
       reply.code(403);
       return createErrorResponse(ApiErrorCode.INVALID_INPUT, 'CSRF check failed');
     }

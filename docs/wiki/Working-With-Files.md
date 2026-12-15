@@ -51,6 +51,29 @@ points to), anything under `.git`, and the sensitive files the viewer will not s
 offered for remote (SSH) sessions or for tmux sessions opened from outside Codeman. Deleting
 from search results takes the row out of the results.
 
+Rows also carry a pencil that renames the file or folder, and folder rows a + that makes a new
+folder inside them; the folder button in the panel header makes one at the top of the listing.
+Both ask for one name, keep the entry in its folder, and never replace something that already
+has the name (you get an error instead). They refuse the same things delete refuses (symbolic
+links, `.git`, sensitive files and folders such as `.env` or `.ssh`) and are not offered for
+remote (SSH) sessions or for tmux sessions opened from outside Codeman. A folder that a live
+session works in cannot be renamed until that session is stopped (the error names it), and
+nothing in Codeman's own data folder (`~/.codeman`) or Claude's configuration folder
+(`~/.claude`) can be renamed, deleted or created from the panel. A git worktree folder (one
+whose `.git` is a file), or a folder holding one, is not renamed either: use
+`git worktree move`, which keeps git's record of it up to date.
+
+Upload is off by default: turn on **Upload in the Files panel** in App Settings (under
+**Files panel**) to get an arrow on each folder row and in the panel header. It uploads files
+into that folder under their own names. It takes images and documents (PDF, Office files, zip,
+and text such as Markdown, CSV, JSON or YAML) up to 50 MB each, each checked against its
+contents, and never scripts or videos (the file picker offers only those types); it never
+replaces a file that is already there. The
+folder and the name are yours to choose, so a YAML file can land as a CI config, and an HTML
+file in an ordinary folder opens as a rendered (sandboxed) page. Codeman's own `~/.codeman`
+and Claude's `~/.claude` are refused. To hand a file to the agent with your prompt instead, use the Attach
+button, which puts it in `.codeman-uploads/`.
+
 It renders what it can:
 
 | Kind                     | Behaviour                                                                 |

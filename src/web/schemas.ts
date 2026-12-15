@@ -112,6 +112,47 @@ export const FilesystemMkdirSchema = z.object({
   showHidden: showHiddenQuerySchema,
 });
 
+/**
+ * One entry name for the Files panel's rename and new folder: a single path segment, so the entry
+ * stays in the folder it is named in (a separator would move it, and `.`/`..` name the folder
+ * itself or its parent). Wider than the path picker's set on purpose: workspace files carry
+ * brackets, `@`, `+`, `#` and dot-prefixed names (`.github`), which the panel shows. Refused: `/`
+ * and `\`, control characters, leading or trailing whitespace (two names that differ only there
+ * read as one), a leading `~` (a folder named `~` is an `rm -rf ~` accident), and more than 255
+ * BYTES, the usual filesystem limit. Sensitive names (`.env`, `.git`) are the route's to refuse.
+ */
+export const FileEntryNameSchema = z
+  .string()
+  .min(1, 'A name is required')
+  .refine((n) => Buffer.byteLength(n) <= 255, { message: 'The name is too long' })
+  .refine((n) => !/[/\\\p{Cc}]/u.test(n), { message: 'A name cannot contain / or \\ or control characters' })
+  .refine((n) => n === n.trim(), { message: 'A name cannot start or end with a space' })
+  .refine((n) => n !== '.' && n !== '..', { message: 'A name cannot be . or ..' })
+  .refine((n) => !n.startsWith('~'), { message: 'A name cannot start with a tilde' });
+
+/** Files panel path: workspace-relative, or absolute inside the session's outside worktree. */
+const workspaceFilePathSchema = z
+  .string()
+  .max(4096)
+  .refine((p) => !p.includes('\0'), { message: 'Invalid path' });
+
+/** Body of `POST /api/sessions/:id/files/rename`: `path` gets the new `name` in the same folder. */
+export const FileRenameSchema = z.object({
+  path: workspaceFilePathSchema.refine((p) => p.length > 0, { message: 'Missing path' }),
+  name: FileEntryNameSchema,
+});
+
+/** Query of `POST /api/sessions/:id/files/upload`: the folder to save in (absent or empty = the workspace). */
+export const FileUploadQuerySchema = z.object({
+  path: workspaceFilePathSchema.optional(),
+});
+
+/** Body of `POST /api/sessions/:id/files/mkdir`: a folder `name` directly inside `path` (empty = the workspace). */
+export const FileMkdirSchema = z.object({
+  path: workspaceFilePathSchema.optional(),
+  name: FileEntryNameSchema,
+});
+
 /** Query validation for the lazy, allowlisted filesystem path picker. */
 export const FilesystemBrowseQuerySchema = z.object({
   path: filesystemPickerPathSchema.optional(),
@@ -1680,6 +1721,13 @@ export const SettingsUpdateSchema = z
      * patch release, so automation has to opt in. While OFF, all three routes answer 403.
      */
     agentCoordinationEnabled: z.boolean().optional(),
+    /**
+     * Files panel upload (`POST /api/sessions/:id/files/upload`, file-routes.ts): a file saved
+     * under its own name in a folder the user picks. SYNCED, default OFF: it writes wherever the
+     * user points it, so it is opt-in. While OFF the route answers 403 before it reads the body,
+     * and the panel draws no upload button.
+     */
+    filesPanelUploadEnabled: z.boolean().optional(),
     /**
      * Read My Mind predictor model override. Empty/absent = the AI-checker
      * default (opus: prediction quality is the product and it runs only on an
