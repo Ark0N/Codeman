@@ -22,7 +22,7 @@ Each Claude session gets two views of the same pane:
   pipeline, newest message at the bottom, with a message box underneath.
 - **Terminal** is today's xterm.js pane, unchanged.
 
-A toggle switches between them, and a keyboard shortcut does the same. The choice
+A toggle switches between them, and the keyboard shortcut Alt+Shift+C does the same. The choice
 is remembered per session on this device. The toggle floats at the top right of the
 terminal. A second per-device setting shows or hides it. It is hidden by default
 (owner decision for 1.52.1), so nobody sees the toggle without choosing it, and a user
@@ -77,7 +77,7 @@ its turn number. The Response Viewer's "More" button uses it today, so the chat
 view needs no new reader for its first version.
 
 That reader keeps only text. It drops tool calls, tool results and thinking blocks,
-so in phase 1 the conversation shows prompts and answers only.
+so in phase 1 the conversation shows prompts, answers and the output of `!` commands.
 
 Phase 2 adds a turn's tool activity as one muted summary line, such as
 "Read 9 files · edited 2 · ran 3 commands". A busy turn makes dozens of calls, and
@@ -206,18 +206,24 @@ The box also gets these controls:
 - A shell command typed with `!` shows as typed (`!git status`), with its output
   under it as a code block that carries no badge of Claude's. Claude Code records the
   command without its `!` and the output in a row of its own.
-- Some slash commands typed with nothing after them get special handling in the chat view:
-  - `/quit` and `/exit` close the session at once, as the tab's close button does,
-    rather than waiting for the agent to exit and the server to notice.
-  - `/clear` empties the thread at once. Claude Code starts a new conversation file,
+- Some slash commands get special handling in the chat view:
+  - `/quit` and `/exit` with nothing after them close the session at once, without the
+    dialog the tab's close button opens, and do not wait for the agent to exit.
+  - `/clear` and its aliases `/new` and `/reset` empty the thread at once, with a name for
+    the new conversation after them or without. Claude Code starts a new conversation file,
     and the server moves to it when the statusline reports it, about a second later.
     A session without the exporter moves later, as described at the end of What the
     user sees. Until then the chat view leaves out every message no newer than the
-    newest one it drew before `/clear`.
-  - A built-in that opens a picker or a panel inside Claude's interface, such as a
-    bare `/model` or `/config`, shows the terminal, with a note that Alt+Shift+C
-    goes back. The session's remembered choice of view does not change. The server
-    marks those commands (`opensTerminal` in the `/` menu's list).
+    newest one it drew before `/clear`. A skill or command of the user's own named `new` or
+    `reset` is an ordinary command and clears nothing.
+  - A built-in that answers inside Claude's interface, in a picker, a panel or a
+    print-out, shows the terminal, with a note that Alt+Shift+C goes back. The session's
+    remembered choice of view does not change. The server marks those commands
+    (`opensTerminal` in the `/` menu's list): `bare` for one that does so only with
+    nothing after it, such as `/model` or `/config`, and `always` for one that does so
+    with arguments too, such as `/btw <question>` or `/add-dir <path>`. The list also
+    names commands the menu leaves out (`hidden`), such as `/theme` and `/settings`, so
+    typing one switches too.
 
 The terminal stays mounted and attached while Chat shows. The chat view is a layer
 over the terminal's area, so the terminal keeps its size and switching views never

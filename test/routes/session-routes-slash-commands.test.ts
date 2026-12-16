@@ -11,7 +11,16 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import Fastify, { type FastifyInstance } from 'fastify';
-import { appendFileSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import {
+  appendFileSync,
+  mkdirSync,
+  mkdtempSync,
+  promises as fsPromises,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { registerSessionRoutes } from '../../src/web/routes/session-routes.js';
@@ -113,22 +122,41 @@ describe('GET /api/sessions/:id/slash-commands', () => {
   });
 
   it("reads a Docker session's transcript at the host path its watcher follows", async () => {
-    write(
-      join(home, '.claude', 'projects', '-project', 'conv-1.jsonl'),
-      listing(['docker-skill'], '- docker-skill: Listed in the container')
-    );
+    // The listing sits where the scan under `projects` cannot find it, so only the watcher's path reaches it.
+    const hooked = join(home, 'hooked-elsewhere', 'hooked-elsewhere.jsonl');
+    write(hooked, listing(['docker-skill'], '- docker-skill: Listed in the container'));
     // The host's own config folder is not the container's, so none of this is offered.
     write(join(home, '.claude', 'skills', 'host-only', 'SKILL.md'), '---\ndescription: Host skill\n---\n');
     write(join(home, '.claude', 'commands', 'host-cmd.md'), 'Host command\n');
     (ctx._session as unknown as { docker: unknown }).docker = { containerName: 'codeman-case-x' };
     // The hook reports the container's path, and the watcher follows the host's copy
     // (hostTranscriptPath in claude-conversation-report.ts).
-    vi.mocked(ctx.getTranscriptPath).mockReturnValue(join(home, '.claude', 'projects', '-project', 'conv-1.jsonl'));
+    vi.mocked(ctx.getTranscriptPath).mockReturnValue(hooked);
 
     const byName = new Map((await commands()).map((c) => [c.name, c]));
     expect(byName.get('docker-skill')?.description).toBe('Listed in the container');
     expect(byName.has('host-only')).toBe(false);
     expect(byName.has('host-cmd')).toBe(false);
+  });
+
+  it('leaves out a listed skill whose file says user-invocable: false, unless an invocable one has the name', async () => {
+    write(
+      join(home, '.claude', 'projects', '-project', 'conv-1.jsonl'),
+      listing(['background', 'shared'], '- background: Runs by itself\n- shared: Listed twice')
+    );
+    write(
+      join(home, '.claude', 'skills', 'background', 'SKILL.md'),
+      '---\nname: background\nuser-invocable: false\ndescription: Runs by itself\n---\n'
+    );
+    write(
+      join(home, '.claude', 'skills', 'shared', 'SKILL.md'),
+      '---\nname: shared\nuser-invocable: false\ndescription: Runs by itself\n---\n'
+    );
+    write(join(workspace, '.claude', 'skills', 'shared', 'SKILL.md'), '---\ndescription: Invocable here\n---\n');
+
+    const byName = new Map((await commands()).map((c) => [c.name, c]));
+    expect(byName.has('background')).toBe(false);
+    expect(byName.get('shared')).toEqual({ name: 'shared', description: 'Listed twice', kind: 'skill' });
   });
 
   it('reads the transcript again once it has grown', async () => {
@@ -174,16 +202,62 @@ describe('GET /api/sessions/:id/slash-commands', () => {
     (ctx._session as unknown as { claudeConfigDirOverride: string }).claudeConfigDirOverride = configDir;
     const real = await vi.importActual<typeof import('../../src/utils/index.js')>('../../src/utils/index.js');
     vi.mocked(probePathKind).mockImplementation(async (path, options) =>
-      path === configDir ? 'unknown' : real.probePathKind(path, options)
+      path.startsWith(configDir) ? 'unknown' : real.probePathKind(path, options)
     );
+    const opendir = vi.spyOn(fsPromises, 'opendir');
+    try {
+      const names = (await commands()).map((c) => c.name);
+      expect(names).not.toContain('cfg-skill');
+      expect(names).toContain('local');
+      expect(names).toContain('clear');
+      const opened = opendir.mock.calls.map(([path]) => String(path));
+      expect(opened).toContain(join(workspace, '.claude', 'skills'));
+      expect(opened.some((path) => path.startsWith(configDir))).toBe(false);
+    } finally {
+      opendir.mockRestore();
+    }
+  });
 
-    const names = (await commands()).map((c) => c.name);
-    const roots = vi.mocked(readSlashCommandFiles).mock.calls.flatMap(([passed]) => passed);
-    expect(roots.some((root) => root.dir === configDir)).toBe(false);
-    expect(roots.some((root) => root.dir === join(workspace, '.claude'))).toBe(true);
-    expect(names).not.toContain('cfg-skill');
-    expect(names).toContain('local');
-    expect(names).toContain('clear');
+  it('never lists a folder or opens a file under .claude that the bounded probe cannot answer for', async () => {
+    const dead = join(workspace, '.claude', 'skills', 'dead', 'SKILL.md');
+    const deadCommands = join(home, '.claude', 'commands');
+    write(dead, '---\ndescription: Behind a dead mount\n---\n');
+    write(join(workspace, '.claude', 'skills', 'local', 'SKILL.md'), '---\ndescription: Local\n---\n');
+    write(join(deadCommands, 'lost.md'), 'Behind a dead mount\n');
+    const real = await vi.importActual<typeof import('../../src/utils/index.js')>('../../src/utils/index.js');
+    vi.mocked(probePathKind).mockImplementation(async (path, options) =>
+      path === dead || path === deadCommands ? 'unknown' : real.probePathKind(path, options)
+    );
+    const opendir = vi.spyOn(fsPromises, 'opendir');
+    const open = vi.spyOn(fsPromises, 'open');
+    try {
+      const names = (await commands()).map((c) => c.name);
+      expect(names).toContain('local');
+      expect(names).not.toContain('dead');
+      expect(names).not.toContain('lost');
+      expect(open.mock.calls.map(([path]) => path)).not.toContain(dead);
+      expect(opendir.mock.calls.map(([path]) => path)).not.toContain(deadCommands);
+    } finally {
+      opendir.mockRestore();
+      open.mockRestore();
+    }
+  });
+
+  it('never resolves a workspace folder that the bounded probe cannot answer for', async () => {
+    write(join(workspace, '.claude', 'skills', 'local', 'SKILL.md'), '---\ndescription: Local\n---\n');
+    const real = await vi.importActual<typeof import('../../src/utils/index.js')>('../../src/utils/index.js');
+    vi.mocked(probePathKind).mockImplementation(async (path, options) =>
+      path === workspace ? 'unknown' : real.probePathKind(path, options)
+    );
+    const realpath = vi.spyOn(fsPromises, 'realpath');
+    try {
+      const names = (await commands()).map((c) => c.name);
+      expect(names).toContain('clear');
+      expect(names).not.toContain('local');
+      expect(realpath.mock.calls.map(([path]) => path)).not.toContain(workspace);
+    } finally {
+      realpath.mockRestore();
+    }
   });
 
   it("prefers the workspace's skill over the config folder's of the same name", async () => {

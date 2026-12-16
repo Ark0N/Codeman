@@ -25,6 +25,7 @@ import { resolve } from 'node:path';
 import vm from 'node:vm';
 import { JSDOM } from 'jsdom';
 import { describe, expect, it, vi } from 'vitest';
+import { CLAUDE_BUILTIN_COMMANDS } from '../src/claude-slash-commands.js';
 
 const read = (name: string) => readFileSync(resolve(import.meta.dirname, '../src/web/public', name), 'utf8');
 
@@ -43,7 +44,9 @@ interface ChatHelpers {
   sendPayload: (v: string) => string | null;
   slashQuery: (value: string, caret?: number) => string | null;
   slashMatches: (commands: { name: string; description?: string }[], query: string) => { name: string }[];
-  slashIntent: (value: string) => { kind: string; name: string } | null;
+  slashTypedWhole: (commands: { name: string }[], query: string) => boolean;
+  slashIntent: (value: string, commands?: { name: string }[]) => { kind: string; name: string; bare: boolean } | null;
+  opensTerminal: (commands: unknown, intent: { name: string; bare: boolean } | null) => boolean;
 }
 
 function loadHelpers(): ChatHelpers {
@@ -172,6 +175,25 @@ describe('slash command helpers', () => {
     expect(h.slashQuery(' /rev', 4)).toBeNull();
   });
 
+  it('takes a query for a whole command name when a command has it, hidden or not, or it ends a conversation', () => {
+    const list = [{ name: 'diff', hidden: true }, { name: 'Compact' }];
+    expect(h.slashTypedWhole(list, 'diff')).toBe(true);
+    expect(h.slashTypedWhole(list, 'COMPACT')).toBe(true);
+    for (const name of ['quit', 'exit', 'new', 'reset']) expect(h.slashTypedWhole([], name)).toBe(true);
+    expect(h.slashTypedWhole(list, 'dif')).toBe(false);
+    expect(h.slashTypedWhole(list, '')).toBe(false);
+    expect(h.slashTypedWhole(null as never, 'x')).toBe(false);
+  });
+
+  it('confirms a pending slash command by its transcript copy whatever whitespace follows its name', () => {
+    const copy = [{ role: 'user', text: '/review-loop PR 12' }];
+    expect(h.promptCount(copy, '/review-loop  PR 12')).toBe(1);
+    expect(h.promptCount(copy, '/review-loop\nPR 12')).toBe(1);
+    expect(h.promptCount(copy, '/review-loop\tPR 12')).toBe(1);
+    expect(h.promptCount([{ role: 'user', text: '/review-loop a  b' }], '/review-loop a  b')).toBe(1);
+    expect(h.promptCount(copy, '/review-loop PR  12')).toBe(0);
+  });
+
   it('ranks an exact name, then name prefixes, word prefixes, substrings and descriptions', () => {
     const commands = [
       { name: 'anthropic-skills:pdf', description: 'PDF files' },
@@ -204,6 +226,9 @@ describe('slash command helpers', () => {
     ]);
     expect(h.slashMatches(commands, '')).toHaveLength(commands.length);
     expect(h.slashMatches(commands, 'zzz')).toEqual([]);
+    const hidden = { name: 'theme', description: '', hidden: true };
+    expect(h.slashMatches([...commands, hidden], 'theme')).toEqual([]);
+    expect(h.slashMatches([...commands, hidden], '')).toHaveLength(commands.length);
   });
 });
 
@@ -254,7 +279,8 @@ interface ChatApp {
   };
 }
 
-function loadModule(opts: { messages?: Msg[][] } = {}) {
+/** `realApp` puts the module on the shipped CodemanApp (app.js) in place of an empty class. */
+function loadModule(opts: { messages?: Msg[][]; realApp?: boolean } = {}) {
   const dom = new JSDOM(
     `<!doctype html><body><input type="file" id="attachFileInput" accept="image/*,.pdf">
      <div class="terminal-wrap"><div id="terminalContainer"></div><textarea id="cjkInput"></textarea></div></body>`,
@@ -265,8 +291,19 @@ function loadModule(opts: { messages?: Msg[][] } = {}) {
   // The window has a Date of its own. Tie it to the test's clock, so vi.setSystemTime reaches
   // the module's elapsed times.
   (win.Date as DateConstructor).now = () => Date.now();
-  win.eval('class CodemanApp {}; window.CodemanApp = CodemanApp;');
-  win.eval(read('constants.js'));
+  const appSource = opts.realApp ? read('app.js') : 'class CodemanApp {}';
+  if (opts.realApp) {
+    win.MobileDetection = {
+      isHandheldDevice: () => false,
+      isTouchDevice: () => false,
+      getDeviceType: () => 'desktop',
+    };
+  }
+  // app.js starts the whole page on DOMContentLoaded, which a test of one handler must not do.
+  const { addEventListener } = win.document;
+  win.document.addEventListener = () => {};
+  win.eval(`${read('constants.js')}\n${appSource}\nwindow.CodemanApp = CodemanApp;`);
+  win.document.addEventListener = addEventListener;
   win.eval(read('chat-view.js'));
   const proto = (win.CodemanApp as { prototype: object }).prototype;
 
@@ -2112,11 +2149,12 @@ describe('chat view slash menu', () => {
     { name: 'compact', description: 'Free up context', kind: 'builtin' },
   ];
 
-  async function openMenu(value: string) {
+  async function openMenu(value: string, opts: { commands?: unknown[]; caret?: number } = {}) {
     const loaded = loadModule();
     const { app, win } = loaded;
+    const list = opts.commands ?? commands;
     app._apiJson.mockImplementation(async (url: string) =>
-      url.endsWith('/slash-commands') ? { commands } : { messages: [] }
+      url.endsWith('/slash-commands') ? { commands: list } : { messages: [] }
     );
     app.setChatViewMode('s1', 'chat');
     app.onChatViewActiveSession('s1');
@@ -2124,7 +2162,8 @@ describe('chat view slash menu', () => {
     const input = app._chatView.input;
     input.focus();
     input.value = value;
-    input.setSelectionRange(value.length, value.length);
+    const caret = opts.caret ?? value.length;
+    input.setSelectionRange(caret, caret);
     input.dispatchEvent(new win.Event('input'));
     await settle();
     await settle();
@@ -2148,11 +2187,20 @@ describe('chat view slash menu', () => {
     );
 
   it("reads the session's commands once and lists the ones matching what follows /", async () => {
-    const { app } = await openMenu('/c');
+    const { app, win } = await openMenu('/c');
     expect(app._apiJson).toHaveBeenCalledWith('/api/sessions/s1/slash-commands');
     expect(app._chatView.slashMenu.hidden).toBe(false);
     expect(rows(app)).toEqual(['/clear', '/code-review', '/compact']);
     expect(app._chatView.input.getAttribute('aria-expanded')).toBe('true');
+
+    // Typing on reuses the cached list: the read happened once.
+    app._chatView.input.value = '/co';
+    app._chatView.input.setSelectionRange(3, 3);
+    app._chatView.input.dispatchEvent(new win.Event('input'));
+    await settle();
+    expect(rows(app)).toEqual(['/code-review', '/compact']);
+    const reads = app._apiJson.mock.calls.filter(([url]) => url === '/api/sessions/s1/slash-commands');
+    expect(reads).toHaveLength(1);
   });
 
   it("draws a built-in's description in the page's language and a skill's as written", async () => {
@@ -2167,13 +2215,14 @@ describe('chat view slash menu', () => {
   });
 
   it('moves with the arrows and completes with Tab, keeping the rest of the message', async () => {
-    const { app, win } = await openMenu('/co');
+    const { app, win } = await openMenu('/co the notes', { caret: 3 });
     expect(rows(app)).toEqual(['/code-review', '/compact']);
     key(win, app._chatView.input, 'ArrowDown');
     expect(app._chatView.slashMenu.querySelector('[aria-selected="true"]')!.textContent).toContain('/compact');
     const ev = key(win, app._chatView.input, 'Tab');
     expect(ev.defaultPrevented).toBe(true);
-    expect(app._chatView.input.value).toBe('/compact ');
+    expect(app._chatView.input.value).toBe('/compact the notes');
+    expect(app._chatView.input.selectionStart).toBe('/compact '.length);
     expect(app._chatView.slashMenu.hidden).toBe(true);
   });
 
@@ -2192,14 +2241,140 @@ describe('chat view slash menu', () => {
 
   it('closes on Esc, on a caret past the first word, and when nothing matches', async () => {
     const { app, win } = await openMenu('/c');
+    expect(app._chatView.slashMenu.hidden).toBe(false);
     key(win, app._chatView.input, 'Escape');
     expect(app._chatView.slashMenu.hidden).toBe(true);
 
-    const typed = await openMenu('/zzz');
+    const typed = await openMenu('/c');
+    expect(typed.app._chatView.slashMenu.hidden).toBe(false);
+    typed.app._chatView.input.value = '/zzz';
+    typed.app._chatView.input.setSelectionRange(4, 4);
+    typed.app._chatView.input.dispatchEvent(new typed.win.Event('input'));
     expect(typed.app._chatView.slashMenu.hidden).toBe(true);
 
-    const past = await openMenu('/clear now');
+    const past = await openMenu('/c now', { caret: 2 });
+    expect(past.app._chatView.slashMenu.hidden).toBe(false);
+    past.app._chatView.input.setSelectionRange(6, 6);
+    past.app._chatView.input.dispatchEvent(
+      new (past.win as unknown as { MouseEvent: typeof MouseEvent }).MouseEvent('click', { bubbles: true })
+    );
     expect(past.app._chatView.slashMenu.hidden).toBe(true);
+  });
+
+  it('keeps the picked command highlighted when a refreshed list moves its row', async () => {
+    const { app, win } = await openMenu('/c');
+    const input = app._chatView.input;
+    key(win, input, 'ArrowDown');
+    const selected = () => app._chatView.slashMenu.querySelector('[aria-selected="true"]')!.textContent;
+    expect(selected()).toContain('/code-review');
+
+    (app as unknown as { _chatViewSlashCache: Map<string, { at: number }> })._chatViewSlashCache.get('s1')!.at = 0;
+    app._apiJson.mockImplementation(async (url: string) =>
+      url.endsWith('/slash-commands')
+        ? { commands: [{ name: 'cat', description: 'x', kind: 'skill' }, ...commands] }
+        : { messages: [] }
+    );
+    input.dispatchEvent(new win.Event('input'));
+    await settle();
+    await settle();
+    expect(rows(app)).toContain('/cat');
+    key(win, input, 'Tab');
+    expect(input.value).toBe('/code-review ');
+  });
+
+  it('closes when the box loses focus, the session changes or Chat hides', async () => {
+    const closed = (app: ChatApp) => {
+      expect(app._chatView.slashMenu.hidden).toBe(true);
+      expect((app._chatView as unknown as { slash: unknown }).slash).toBeNull();
+      expect(app._chatView.input.getAttribute('aria-expanded')).toBe('false');
+    };
+    const blurred = await openMenu('/c');
+    expect(blurred.app._chatView.slashMenu.hidden).toBe(false);
+    blurred.app._chatView.input.dispatchEvent(new blurred.win.Event('blur'));
+    closed(blurred.app);
+
+    const switched = await openMenu('/c');
+    expect(switched.app._chatView.slashMenu.hidden).toBe(false);
+    switched.app.setChatViewMode('s5', 'chat');
+    switched.app.activeSessionId = 's5';
+    switched.app.onChatViewActiveSession('s5');
+    closed(switched.app);
+
+    const hidden = await openMenu('/c');
+    expect(hidden.app._chatView.slashMenu.hidden).toBe(false);
+    (hidden.app as unknown as { _chatViewHide: () => void })._chatViewHide();
+    closed(hidden.app);
+  });
+
+  it('leaves Enter, Tab and the arrows to an IME composition', async () => {
+    const { app, win } = await openMenu('/c');
+    const before = app._chatView.slashMenu.querySelector('[aria-selected="true"]')!.textContent;
+    for (const k of ['Enter', 'Tab', 'ArrowDown']) {
+      const ev = key(win, app._chatView.input, k, { isComposing: true });
+      expect(ev.defaultPrevented, k).toBe(false);
+    }
+    expect(app._chatView.input.value).toBe('/c');
+    expect(app._chatView.slashMenu.querySelector('[aria-selected="true"]')!.textContent).toBe(before);
+    expect(app._chatView.slashMenu.hidden).toBe(false);
+    expect(app._api).not.toHaveBeenCalled();
+  });
+
+  describe('Enter on a command typed in full', () => {
+    const hiddenDiff = { name: 'diff', description: '', kind: 'builtin', hidden: true };
+    const skills = [
+      { name: 'code-review', description: 'Review the current diff', kind: 'skill' },
+      { name: 'stopper', description: 'Quit the loop', kind: 'skill' },
+      { name: 'skill-creator', description: 'Create new skills', kind: 'skill' },
+    ];
+    const list = [hiddenDiff, ...skills];
+    const sentInput = (app: ChatApp) =>
+      (app._api.mock.calls[0]?.[1] as { body: { input: string } } | undefined)?.body.input;
+
+    it('sends a hidden command instead of completing a skill that matches its description', async () => {
+      const { app, win } = await openMenu('/diff', { commands: list });
+      expect(rows(app)).toEqual(['/code-review']);
+      key(win, app._chatView.input, 'Enter');
+      await settle();
+      expect(sentInput(app)).toBe('/diff\r');
+      expect(app._chatView.input.value).toBe('');
+    });
+
+    it('closes the session for /quit although a skill is described with a word that starts with quit', async () => {
+      const { app, win } = await openMenu('/quit', { commands: list });
+      expect(rows(app)).toEqual(['/stopper']);
+      const close = vi.fn(async () => true);
+      (app as unknown as { closeSession: typeof close }).closeSession = close;
+      key(win, app._chatView.input, 'Enter');
+      await settle();
+      expect(close).toHaveBeenCalledWith('s1', true);
+      expect(app._api).not.toHaveBeenCalled();
+    });
+
+    it('sends /new although a skill is described as creating new things', async () => {
+      const { app, win } = await openMenu('/new', { commands: list });
+      expect(rows(app)).toEqual(['/skill-creator']);
+      key(win, app._chatView.input, 'Enter');
+      await settle();
+      expect(sentInput(app)).toBe('/new\r');
+    });
+
+    it('completes a command whose name continues the typed word, so /new never ends the conversation there', async () => {
+      const ticket = { name: 'new-ticket', description: 'Write a ticket', kind: 'skill' };
+      const { app, win } = await openMenu('/new', { commands: [...list, ticket] });
+      expect(rows(app)[0]).toBe('/new-ticket');
+      key(win, app._chatView.input, 'Enter');
+      await settle();
+      expect(app._chatView.input.value).toBe('/new-ticket ');
+      expect(app._api).not.toHaveBeenCalled();
+    });
+
+    it('still completes the highlighted row once the arrows moved it', async () => {
+      const { app, win } = await openMenu('/diff', { commands: list });
+      key(win, app._chatView.input, 'ArrowDown');
+      key(win, app._chatView.input, 'Enter');
+      expect(app._chatView.input.value).toBe('/code-review ');
+      expect(app._api).not.toHaveBeenCalled();
+    });
   });
 
   it('completes the row a press lands on, without taking focus from the box', async () => {
@@ -2213,6 +2388,22 @@ describe('chat view slash menu', () => {
     expect(ev.defaultPrevented).toBe(true);
     expect(app._chatView.input.value).toBe('/code-review ');
     expect(app._chatView.slashMenu.hidden).toBe(true);
+  });
+
+  it('leaves the menu alone for a right or middle press on a row', async () => {
+    const { app, win } = await openMenu('/c');
+    const second = app._chatView.slashMenu.querySelectorAll('.chat-view-slash-item')[1];
+    for (const button of [1, 2]) {
+      const ev = new (win as unknown as { MouseEvent: typeof MouseEvent }).MouseEvent('mousedown', {
+        bubbles: true,
+        cancelable: true,
+        button,
+      });
+      second.dispatchEvent(ev);
+      expect(ev.defaultPrevented).toBe(true);
+    }
+    expect(app._chatView.input.value).toBe('/c');
+    expect(app._chatView.slashMenu.hidden).toBe(false);
   });
 
   it('closes the menu when Ctrl+Enter sends, so the next Enter does not complete into the empty box', async () => {
@@ -2255,6 +2446,83 @@ describe('chat view slash menu', () => {
     await settle();
     expect(app._chatView.slashMenu.hidden).toBe(true);
   });
+
+  it("keeps it closed when app.js's own capture-phase Escape handler runs first", async () => {
+    const { app, win } = loadModule({ realApp: true });
+    const real = app as unknown as Record<string, unknown>;
+    real._elemCache = {};
+    real.setupColorPicker = () => {};
+    const closeAllPanels = vi.fn();
+    real.closeAllPanels = closeAllPanels;
+    (real.setupEventListeners as () => void).call(app);
+    let resolveRead: (value: unknown) => void = () => {};
+    app._apiJson.mockImplementation(async (url: string) =>
+      url.endsWith('/slash-commands') ? { commands } : { messages: [] }
+    );
+    app.setChatViewMode('s1', 'chat');
+    app.onChatViewActiveSession('s1');
+    await settle();
+    const input = app._chatView.input;
+    input.focus();
+    input.value = '/co';
+    input.setSelectionRange(3, 3);
+    input.dispatchEvent(new win.Event('input'));
+    await settle();
+    await settle();
+    expect(app._chatView.slashMenu.hidden).toBe(false);
+
+    // The cached list is old now, so the next keystroke starts a read that Esc overtakes.
+    (app as unknown as { _chatViewSlashCache: Map<string, { at: number }> })._chatViewSlashCache.get('s1')!.at = 0;
+    app._apiJson.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveRead = resolve;
+        })
+    );
+    input.dispatchEvent(new win.Event('input'));
+    key(win, input, 'Escape');
+    expect(app._chatView.slashMenu.hidden).toBe(true);
+    expect(closeAllPanels).not.toHaveBeenCalled();
+
+    resolveRead({ commands });
+    await settle();
+    await settle();
+    expect(app._chatView.slashMenu.hidden).toBe(true);
+  });
+
+  it('keeps the first lookup from opening a menu after Esc, through the real app handler', async () => {
+    const { app, win } = loadModule({ realApp: true });
+    const real = app as unknown as Record<string, unknown>;
+    real._elemCache = {};
+    real.setupColorPicker = () => {};
+    real.closeAllPanels = vi.fn();
+    (real.setupEventListeners as () => void).call(app);
+    let resolveRead: (value: unknown) => void = () => {};
+    app._apiJson.mockImplementation((url: string) =>
+      url.endsWith('/slash-commands')
+        ? new Promise((resolve) => {
+            resolveRead = resolve;
+          })
+        : Promise.resolve({ messages: [] })
+    );
+    app.setChatViewMode('s1', 'chat');
+    app.onChatViewActiveSession('s1');
+    await settle();
+    const input = app._chatView.input;
+    input.focus();
+    input.value = '/';
+    input.setSelectionRange(1, 1);
+    input.dispatchEvent(new win.Event('input'));
+    // Cold cache: no menu is open yet, so Esc has nothing to close.
+    expect(app._chatView.slashMenu.hidden).toBe(true);
+    key(win, input, 'Escape');
+
+    resolveRead({ commands });
+    await settle();
+    await settle();
+    expect(app._chatView.slashMenu.hidden).toBe(true);
+  });
+
   it('draws the menu again when a command read lands after the user typed past an Esc', async () => {
     const { app, win } = await openMenu('/co');
     const input = app._chatView.input;
@@ -2327,14 +2595,74 @@ describe('chat view slash commands that do more than send', () => {
   const pickerSessions = (app: ChatApp) =>
     (app as unknown as { _chatViewPickerSessions?: Set<string> })._chatViewPickerSessions;
 
-  it('tells /quit, /exit, /clear and other bare commands apart, and leaves commands with arguments alone', () => {
-    expect(h.slashIntent(' /quit ')).toEqual({ kind: 'close', name: 'quit' });
-    expect(h.slashIntent('/exit')).toEqual({ kind: 'close', name: 'exit' });
-    expect(h.slashIntent('/clear')).toEqual({ kind: 'clear', name: 'clear' });
-    expect(h.slashIntent('/model')).toEqual({ kind: 'bare', name: 'model' });
-    expect(h.slashIntent('/model opus')).toBeNull();
+  it('tells /quit, /exit, /clear and other commands apart, and whether anything follows the name', () => {
+    expect(h.slashIntent(' /quit ')).toEqual({ kind: 'close', name: 'quit', bare: true });
+    expect(h.slashIntent('/exit')).toEqual({ kind: 'close', name: 'exit', bare: true });
+    expect(h.slashIntent('/clear')).toEqual({ kind: 'clear', name: 'clear', bare: true });
+    expect(h.slashIntent('/clear my name')).toEqual({ kind: 'clear', name: 'clear', bare: false });
+    expect(h.slashIntent('/model')).toEqual({ kind: 'command', name: 'model', bare: true });
+    expect(h.slashIntent('/btw one\ntwo')).toEqual({ kind: 'command', name: 'btw', bare: false });
     expect(h.slashIntent('quit')).toBeNull();
-    expect(h.slashIntent('/quit now')).toBeNull();
+    expect(h.slashIntent('/quit now')?.kind).toBe('command');
+    expect(h.slashIntent('/home/me/file.txt is broken')).toBeNull();
+  });
+
+  it('takes /new and /reset as /clear, unless the user has a command of that name', () => {
+    for (const name of ['new', 'reset']) {
+      expect(h.slashIntent(`/${name}`)?.kind).toBe('clear');
+      expect(h.slashIntent(`/${name}`, [{ name: 'clear' }])?.kind).toBe('clear');
+      expect(h.slashIntent(`/${name}`, [{ name }])?.kind).toBe('command');
+    }
+  });
+
+  it('opens the terminal for an `always` command whatever follows, and for a `bare` one only bare', () => {
+    const list = [
+      { name: 'btw', opensTerminal: 'always' },
+      { name: 'model', opensTerminal: 'bare' },
+      { name: 'compact' },
+    ];
+    const opens = (value: string) => h.opensTerminal(list, h.slashIntent(value));
+    expect(opens('/btw')).toBe(true);
+    expect(opens('/btw what is this?')).toBe(true);
+    expect(opens('/model')).toBe(true);
+    expect(opens('/model opus')).toBe(false);
+    expect(opens('/compact')).toBe(false);
+    expect(opens('/unknown')).toBe(false);
+    expect(h.opensTerminal(null, { name: 'btw', bare: true })).toBe(false);
+  });
+
+  it.each(['/btw what is this?', '/add-dir /tmp', '/theme', '/settings'])(
+    'shows the terminal after %s, by the list the server really answers with',
+    async (value) => {
+      const { app } = loadModule();
+      app._apiJson.mockImplementation(async (url: string) =>
+        url.endsWith('/slash-commands') ? { commands: CLAUDE_BUILTIN_COMMANDS } : { messages: [] }
+      );
+      app.setChatViewMode('s1', 'chat');
+      app.onChatViewActiveSession('s1');
+      await settle();
+      app._chatView.input.value = value;
+      await app._chatViewSend();
+      await settle();
+      expect(app._api).toHaveBeenCalledWith('/api/sessions/s1/input', expect.anything());
+      expect(app.chatViewModeFor('s1')).toBe('terminal');
+      expect(app._chatView.root.hidden).toBe(true);
+    }
+  );
+
+  it('keeps Chat in front after /model opus', async () => {
+    const { app } = loadModule();
+    app._apiJson.mockImplementation(async (url: string) =>
+      url.endsWith('/slash-commands') ? { commands: CLAUDE_BUILTIN_COMMANDS } : { messages: [] }
+    );
+    app.setChatViewMode('s1', 'chat');
+    app.onChatViewActiveSession('s1');
+    await settle();
+    app._chatView.input.value = '/model opus';
+    await app._chatViewSend();
+    await settle();
+    expect(app._api).toHaveBeenCalledWith('/api/sessions/s1/input', expect.anything());
+    expect(app.chatViewModeFor('s1')).toBe('chat');
   });
 
   it('closes the session at once for /quit, the way the close button does, and sends nothing', async () => {
@@ -2350,7 +2678,113 @@ describe('chat view slash commands that do more than send', () => {
     expect(app._chatView.input.value).toBe('');
   });
 
-  it('empties the thread on /clear and keeps the old conversation out until the server moves on', async () => {
+  it.each(['/resume abc', '/continue abc'])('shows the older conversation %s opens after a /clear', async (value) => {
+    const old: Msg[] = [
+      { role: 'user', text: 'old prompt', turn: 1, timestamp: '2026-11-25T08:00:00Z' } as Msg,
+      { role: 'assistant', text: 'old answer', turn: 1, timestamp: '2026-11-25T08:00:05Z' } as Msg,
+    ];
+    const { app } = loadModule({ messages: [old, old, old] });
+    app.setChatViewMode('s1', 'chat');
+    app.onChatViewActiveSession('s1');
+    await settle();
+    app._chatView.input.value = '/clear';
+    await app._chatViewSend();
+    expect(app._chatView.thread.textContent).toBe('');
+
+    app._chatView.input.value = value;
+    await app._chatViewSend();
+    await settle();
+    await app._chatViewFetch();
+    expect(app._chatView.thread.textContent).toContain('old answer');
+  });
+
+  it('keeps the thread and the text when a /clear is refused', async () => {
+    const old: Msg[] = [
+      { role: 'user', text: 'old prompt', turn: 1, timestamp: '2026-11-25T08:00:00Z' } as Msg,
+      { role: 'assistant', text: 'old answer', turn: 1, timestamp: '2026-11-25T08:00:05Z' } as Msg,
+    ];
+    const { app } = loadModule({ messages: [old] });
+    app.setChatViewMode('s1', 'chat');
+    app.onChatViewActiveSession('s1');
+    await settle();
+    app._api.mockResolvedValue({ ok: false, status: 400, json: async () => ({ error: 'refused' }) });
+    app._chatView.input.value = '/clear';
+    await app._chatViewSend();
+    expect(app._chatView.thread.textContent).toContain('old answer');
+    expect(app._chatView.input.value).toBe('/clear');
+    await app._chatViewFetch();
+    expect(app._chatView.thread.textContent).toContain('old answer');
+  });
+
+  it('cuts at the browser clock after /clear when no message has a timestamp', async () => {
+    const bare: Msg[] = [{ role: 'user', text: 'no stamp', turn: 1 }];
+    const mixed: Msg[] = [
+      { role: 'user', text: 'older one', turn: 1, timestamp: '2026-11-25T08:00:00Z' } as Msg,
+      { role: 'assistant', text: 'newer one', turn: 1, timestamp: '2026-11-25T09:00:05Z' } as Msg,
+    ];
+    const { app } = loadModule({ messages: [bare, mixed] });
+    const now = vi.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-11-25T09:00:00Z'));
+    try {
+      app.setChatViewMode('s1', 'chat');
+      app.onChatViewActiveSession('s1');
+      await settle();
+      app._chatView.input.value = '/clear';
+      await app._chatViewSend();
+      await app._chatViewFetch();
+      expect(app._chatView.thread.textContent).toContain('newer one');
+      expect(app._chatView.thread.textContent).not.toContain('older one');
+    } finally {
+      now.mockRestore();
+    }
+  });
+
+  it('keeps the first cut when a second /clear goes out before the server has moved', async () => {
+    const old: Msg[] = [
+      { role: 'user', text: 'old prompt', turn: 1, timestamp: '2026-11-25T08:00:00Z' } as Msg,
+      { role: 'assistant', text: 'old answer', turn: 1, timestamp: '2026-11-25T08:00:05Z' } as Msg,
+    ];
+    const { app } = loadModule({ messages: [old, old, old] });
+    // The browser's clock runs behind the server's.
+    const now = vi.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-11-25T07:59:00Z'));
+    try {
+      app.setChatViewMode('s1', 'chat');
+      app.onChatViewActiveSession('s1');
+      await settle();
+      for (const value of ['/clear', '/clear my-task']) {
+        app._chatView.input.value = value;
+        await app._chatViewSend();
+        await app._chatViewFetch();
+        expect(app._chatView.thread.textContent, value).toBe('');
+      }
+      expect(app._api).toHaveBeenCalledTimes(2);
+    } finally {
+      now.mockRestore();
+    }
+  });
+
+  it('ends the /clear cut once the server reads the new conversation', async () => {
+    const old: Msg[] = [
+      { role: 'user', text: 'old prompt', turn: 1, timestamp: '2026-11-25T08:00:00Z' } as Msg,
+      { role: 'assistant', text: 'old answer', turn: 1, timestamp: '2026-11-25T08:00:05Z' } as Msg,
+    ];
+    const fresh: Msg[] = [{ role: 'user', text: 'new prompt', turn: 1, timestamp: '2026-11-25T08:01:00Z' } as Msg];
+    const { app } = loadModule({ messages: [old, old, fresh, old] });
+    app.setChatViewMode('s1', 'chat');
+    app.onChatViewActiveSession('s1');
+    await settle();
+    app._chatView.input.value = '/clear';
+    await app._chatViewSend();
+    await app._chatViewFetch();
+    expect(app._chatView.thread.textContent).toBe('');
+    await app._chatViewFetch();
+    expect(app._chatView.thread.textContent).toContain('new prompt');
+
+    // A conversation resumed from the terminal is an older one, and it shows.
+    await app._chatViewFetch();
+    expect(app._chatView.thread.textContent).toContain('old answer');
+  });
+
+  it.each(['/clear', '/clear my name', '/new'])('empties the thread on %s until the server moves on', async (value) => {
     const old: Msg[] = [
       { role: 'user', text: 'old prompt', turn: 1, timestamp: '2026-11-25T08:00:00Z' } as Msg,
       { role: 'assistant', text: 'old answer', turn: 1, timestamp: '2026-11-25T08:00:05Z' } as Msg,
@@ -2362,7 +2796,7 @@ describe('chat view slash commands that do more than send', () => {
     await settle();
     expect(app._chatView.thread.textContent).toContain('old answer');
 
-    app._chatView.input.value = '/clear';
+    app._chatView.input.value = value;
     await app._chatViewSend();
     expect(app._api).toHaveBeenCalledWith('/api/sessions/s1/input', expect.anything());
     expect(app._chatView.thread.textContent).toBe('');
@@ -2375,14 +2809,68 @@ describe('chat view slash commands that do more than send', () => {
     expect(app._chatView.thread.textContent).toContain('new prompt');
   });
 
+  it('keeps the box locked while a picker command waits for the command list, then lets the terminal take it', async () => {
+    const { app } = loadModule();
+    let resolveRead: (value: unknown) => void = () => {};
+    app._apiJson.mockImplementation((url: string) =>
+      url.endsWith('/slash-commands')
+        ? new Promise((resolve) => {
+            resolveRead = resolve;
+          })
+        : Promise.resolve({ messages: [] })
+    );
+    app.setChatViewMode('s1', 'chat');
+    app.onChatViewActiveSession('s1');
+    await settle();
+    app._chatView.input.value = '/model';
+    await app._chatViewSend();
+    expect(app._api).toHaveBeenCalledTimes(1);
+
+    app._chatView.input.value = 'hello';
+    await app._chatViewSend();
+    expect(app._api).toHaveBeenCalledTimes(1);
+    expect(app._chatView.input.value).toBe('hello');
+
+    resolveRead({ commands: [{ name: 'model', description: '', kind: 'builtin', opensTerminal: 'bare' }] });
+    await settle();
+    await settle();
+    expect(app._chatView.root.hidden).toBe(true);
+    await app._chatViewSend();
+    expect(app._api).toHaveBeenCalledTimes(2);
+  });
+
+  it('lets the box send again after a bound when the command list never arrives', async () => {
+    vi.useFakeTimers();
+    try {
+      const { app } = loadModule();
+      app._apiJson.mockImplementation((url: string) =>
+        url.endsWith('/slash-commands') ? new Promise(() => {}) : Promise.resolve({ messages: [] })
+      );
+      app.setChatViewMode('s1', 'chat');
+      app.onChatViewActiveSession('s1');
+      await vi.advanceTimersByTimeAsync(0);
+      app._chatView.input.value = '/model';
+      await app._chatViewSend();
+      app._chatView.input.value = 'hello';
+      await app._chatViewSend();
+      expect(app._api).toHaveBeenCalledTimes(1);
+
+      await vi.advanceTimersByTimeAsync(5000);
+      await app._chatViewSend();
+      expect(app._api).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('shows the terminal for a bare picker command without changing the remembered choice', async () => {
     const { app, win } = loadModule();
     app._apiJson.mockImplementation(async (url: string) =>
       url.endsWith('/slash-commands')
         ? {
             commands: [
-              { name: 'model', description: '', kind: 'builtin', opensTerminal: true },
-              { name: 'recap', description: '', kind: 'builtin' },
+              { name: 'model', description: '', kind: 'builtin', opensTerminal: 'bare' },
+              { name: 'rename', description: '', kind: 'builtin' },
             ],
           }
         : { messages: [] }
@@ -2391,7 +2879,7 @@ describe('chat view slash commands that do more than send', () => {
     app.onChatViewActiveSession('s1');
     await settle();
 
-    app._chatView.input.value = '/recap';
+    app._chatView.input.value = '/rename';
     await app._chatViewSend();
     await settle();
     expect(app.chatViewModeFor('s1')).toBe('chat');
@@ -2434,7 +2922,7 @@ describe('chat view slash commands that do more than send', () => {
     expect(app._api).toHaveBeenCalledWith('/api/sessions/s1/input', expect.anything());
     expect(app._chatView.root.hidden).toBe(false);
 
-    resolveRead({ commands: [{ name: 'model', description: '', kind: 'builtin', opensTerminal: true }] });
+    resolveRead({ commands: [{ name: 'model', description: '', kind: 'builtin', opensTerminal: 'bare' }] });
     await settle();
     await settle();
     expect(pickerSessions(app)?.has('s1')).toBe(true);
@@ -2454,8 +2942,8 @@ describe('chat view slash commands that do more than send', () => {
       }
       return {
         commands: [
-          { name: 'model', description: '', kind: 'builtin', opensTerminal: true },
-          { name: 'recap', description: '', kind: 'builtin' },
+          { name: 'model', description: '', kind: 'builtin', opensTerminal: 'bare' },
+          { name: 'rename', description: '', kind: 'builtin' },
         ],
       };
     });
@@ -2463,7 +2951,7 @@ describe('chat view slash commands that do more than send', () => {
     app.onChatViewActiveSession('s1');
     await settle();
 
-    app._chatView.input.value = '/recap';
+    app._chatView.input.value = '/rename';
     await app._chatViewSend();
     await settle();
     expect(slashReads(app)).toBe(1);
@@ -2542,7 +3030,7 @@ describe('chat view wiring', () => {
     const app = read('app.js');
     const escape = app.slice(app.indexOf("if (e.key === 'Escape') {"), app.indexOf('this.closeAllPanels();'));
     expect(escape).toMatch(
-      /if \(e\.target\?\.classList\?\.contains\('chat-view-input'\) && this\._chatView\?\.slash\) \{\s*this\._chatViewSlashClose\(\);\s*return;/
+      /if \(e\.target\?\.classList\?\.contains\('chat-view-input'\) && this\._chatView\?\.slash\) \{[^}]*this\._chatViewSlashClose\(\);\s*return;/
     );
   });
 

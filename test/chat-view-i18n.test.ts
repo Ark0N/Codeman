@@ -8,7 +8,7 @@
  *   `Message (.+)` pattern turns other text into a "send a message to" line;
  * - the message box placeholders are `{agent}` templates with their own entries;
  * - the setting that shows or hides the Chat / Terminal switch reads in Chinese.
- * - the toast for a picker command that opens in the terminal keeps the command;
+ * - the toast for a picker command that opens in the terminal fills its `{command}` slot;
  * - every built-in command description in the `/` menu has a Chinese entry of its own.
  *
  * Port: N/A.
@@ -105,14 +105,14 @@ describe('the chat view in zh-CN', () => {
     ).toBe('在 Claude 会话右上角显示聊天 / 终端开关。没有它时，Alt+Shift+C 也能切换视图。手机上不可用。');
   });
 
-  it('takes the picker toast by its own pattern and keeps the command', () => {
-    expect(api.t('/model opens in the terminal. Press Alt+Shift+C to go back to Chat.')).toBe(
+  it('translates the picker toast through its own entry and keeps the command', () => {
+    expect(api.t('/{command} opens in the terminal. Press Alt+Shift+C to go back to Chat.', { command: 'model' })).toBe(
       '/model 在终端中打开。按 Alt+Shift+C 返回聊天。'
     );
   });
 
   it("translates every built-in command's description in the `/` menu", () => {
-    for (const command of CLAUDE_BUILTIN_COMMANDS) {
+    for (const command of CLAUDE_BUILTIN_COMMANDS.filter((c) => !c.hidden)) {
       const text = api.t(command.description);
       expect(text, command.name).not.toBe(command.description);
       expect(text, command.name).toMatch(/[\u4e00-\u9fff]/);

@@ -1467,7 +1467,10 @@ class CodemanApp {
           this.handleTabRailSearchKeydown(e);
           return;
         }
-        // The chat view's `/` menu: Escape closes the menu alone (chat-view.js).
+        // The chat view's `/` menu: Escape closes the menu alone (chat-view.js). This runs before the
+        // box's own handler, so the dismissal is noted here, open menu or not: without it, a command
+        // read already in flight opens the menu when it lands.
+        if (e.target?.classList?.contains('chat-view-input') && this._chatView) this._chatView.slashDismissed = true;
         if (e.target?.classList?.contains('chat-view-input') && this._chatView?.slash) {
           this._chatViewSlashClose();
           return;
@@ -3570,8 +3573,12 @@ class CodemanApp {
         // parser emit adjacent assistant/response blocks with no turn at all, and
         // an older server emits none either — all three must keep rendering one
         // badged card per message exactly as they do today.
-        const continuation =
+        // A `!` command's output (`shellOutput`) joins the command above it without a badge, since
+        // Claude wrote none of it, and Claude's own reply after it opens with one, as in the chat
+        // view (_chatViewRender).
+        const sameTurn =
           !!previous && previous.role === msg.role && typeof msg.turn === 'number' && previous.turn === msg.turn;
+        const continuation = !!msg.shellOutput || (sameTurn && !previous.shellOutput);
         body.appendChild(this._buildResponseViewerMessage(msg.text, msg.role, agentLabel, { ...msg, continuation }));
         previous = msg;
       }
@@ -11438,7 +11445,12 @@ class CodemanApp {
       // done. It is idempotent, so the real event finds nothing left to do.
       this._onSessionDeleted({ id: sessionId });
 
-      if (wasActive && grid?.open) {
+      if (wasActive && this.isSoloWindow && sessionId === this.soloSessionId) {
+        // A popped-out window shows one session, and _onSessionDeleted has just
+        // drawn "Session unavailable" over it, so no other session is selected
+        // here. The stored active session is the dashboard's, so it stays.
+        this.activeSessionId = null;
+      } else if (wasActive && grid?.open) {
         // `auto`: the app chose this tile because the previous one went away.
         const target = grid.has(tileNeighborId) ? tileNeighborId : grid.ids[0];
         this._selectTiledSession(target, { auto: true });

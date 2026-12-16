@@ -25,6 +25,7 @@
  *   skill listings), utils/lru-map.ts
  */
 
+import { constants as fsConstants } from 'node:fs';
 import fs from 'node:fs/promises';
 import { KEEP_WARM_NUDGE } from '../prompt-cache-keepwarm.js';
 import {
@@ -291,6 +292,12 @@ export class ClaudeResponseParser {
     }
   }
 
+  /** Whether the last message is a queued copy of `text`, which this row confirms. */
+  private isQueuedCopy(text: string): boolean {
+    const last = this.messages.at(-1);
+    return last?.queued === true && last.text === text;
+  }
+
   feedLine(line: string): void {
     if (!line) return;
     let entry: ClaudeTranscriptEntry;
@@ -340,12 +347,18 @@ export class ClaudeResponseParser {
     if (entry.type === 'user') {
       const text = extractClaudeText(entry.message?.content, '\n').trim();
       // A slash command the user typed is drawn as typed (`/dual-review`), not as its tags.
-      // `/clear` is left out: it opens the new, empty conversation it belongs to.
+      // `/clear` is left out, with a name after it too: it opens the new, empty conversation it
+      // belongs to. Claude Code records its aliases `/new` and `/reset` as `/clear`.
       // A `!` command is drawn as typed too (`!git status`), and its output as a code block.
       const typed = !entry.isMeta && text ? (typedSlashCommand(text) ?? typedShellCommand(text)) : null;
       const output = !entry.isMeta && text ? shellCommandOutput(text) : null;
       if (output !== null) {
-        if (!output || this.currentAssistantFragments.has(output)) return;
+        if (!output) {
+          // An empty record still ends the run, so the same command run again is a second run.
+          this.currentUserFragments.clear();
+          return;
+        }
+        if (this.currentAssistantFragments.has(output)) return;
         this.messages.push({
           kind: 'response',
           label: 'Response',
@@ -361,9 +374,14 @@ export class ClaudeResponseParser {
         return;
       }
       if (typed !== null) {
-        if (typed === '/clear') return;
+        if (/^\/clear(?:\s|$)/.test(typed)) return;
+        // The row's own uuid tells a replay from the same command sent again with no reply between.
+        const uuid = typeof entry.uuid === 'string' && entry.uuid ? entry.uuid : null;
+        const replayed = uuid !== null && this.promptUuids.has(uuid);
         this.followBranch(entry);
-        if (this.currentUserFragments.has(typed)) return;
+        if (uuid) this.promptUuids.add(uuid);
+        if (replayed) return;
+        if (uuid === null ? this.currentUserFragments.has(typed) : this.isQueuedCopy(typed)) return;
         this.pushUserMessage(typed, entry.timestamp, false);
         return;
       }
@@ -481,7 +499,9 @@ export class ClaudeTranscriptReader {
   }
 
   private async update(path: string, entry: CachedTranscript): Promise<ClaudeResponseTranscript> {
-    const handle = await fs.open(path, 'r');
+    // A pane reports this path. A FIFO opened non-blocking fails the regular-file check below at
+    // once and never holds a threadpool worker.
+    const handle = await fs.open(path, fsConstants.O_RDONLY | fsConstants.O_NONBLOCK);
     try {
       const stat = await handle.stat();
       if (!stat.isFile()) throw new Error(`not a file: ${path}`);

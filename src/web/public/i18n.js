@@ -230,6 +230,8 @@
     Chat: '聊天',
     Message: '消息',
     'Message {agent}': '给 {agent} 发消息',
+    '/{command} opens in the terminal. Press Alt+Shift+C to go back to Chat.':
+      '/{command} 在终端中打开。按 Alt+Shift+C 返回聊天。',
     'Message {agent} (Enter to send, Shift+Enter for a new line)': '给 {agent} 发消息（Enter 发送，Shift+Enter 换行）',
     Commands: '命令',
     'Attach files': '附加文件',
@@ -265,7 +267,6 @@
     'Manage allow and deny tool permission rules': '管理工具的允许和拒绝权限规则',
     'Turn on plan mode or view the plan': '开启计划模式或查看计划',
     'Manage Claude Code plugins': '管理 Claude Code 插件',
-    'Generate a one-line session recap now': '立即生成一行会话摘要',
     'Pick up skills added or changed on disk during this session': '载入本会话期间在磁盘上新增或更改的技能',
     'Rename the current conversation': '重命名当前对话',
     'Resume an earlier conversation': '恢复之前的对话',
@@ -1804,10 +1805,6 @@
         (_m, max) => `消息过长，无法发送（最多 ${max} 个字符）`,
       ],
       [/^Message not sent: (.+)$/, (_m, why) => `消息未发送：${why}`],
-      [
-        /^(\/\S+) opens in the terminal\. Press Alt\+Shift\+C to go back to Chat\.$/,
-        (_m, command) => `${command} 在终端中打开。按 Alt+Shift+C 返回聊天。`,
-      ],
       [/^Show (\d+) more \((\d+) remaining\)$/, (_m, count, remaining) => `再显示 ${count} 项（剩余 ${remaining} 项）`],
       [/^Lifetime: (\d+) sessions created$/, (_m, count) => `累计已创建 ${count} 个会话`],
       [/^Tunnel active: (.+)$/, (_m, url) => `隧道已启用：${url}`],

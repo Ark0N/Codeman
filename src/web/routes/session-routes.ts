@@ -3303,9 +3303,10 @@ export function registerSessionRoutes(
 
   /**
    * GET /api/sessions/:id/slash-commands: what the chat view's `/` menu offers for a session
-   * whose CLI writes a Claude-format transcript (claude-slash-commands.ts names the sources).
+   * whose CLI writes a Claude-format transcript (claude-slash-commands.ts names the sources), and
+   * the `hidden` commands the chat view must recognise when the user types them.
    * Any other session answers an empty list. Read-only. The skill and command file reads are
-   * bounded (claude-slash-command-files.ts). The transcript path is probed bounded first and then
+   * probed and bounded (claude-slash-command-files.ts). The transcript path is probed bounded first and then
    * read through the reader lastResponseFor() uses.
    */
   app.get('/api/sessions/:id/slash-commands', async (req) => {
@@ -3335,15 +3336,16 @@ export function registerSessionRoutes(
       const workspace = await fs.realpath(session.workingDir).catch(() => null);
       if (workspace) roots.push({ dir: join(session.workingDir, '.claude'), confineTo: workspace });
     }
-    // The config folder is judged on its own, not through `dirs`: a relocated folder with no
-    // `projects` yet (a new session's) still holds its skills and commands.
-    if (!session.docker) {
-      const configDir = dirname(claudeProjectsDir(session.claudeConfigDir()));
-      if (configDir === join(homedir(), '.claude') || (await probePathKind(configDir)) === 'directory') {
-        roots.push({ dir: configDir });
-      }
-    }
-    const onDisk = await readSlashCommandFiles(roots);
+    // The config folder is taken on its own, not through `dirs`: a relocated folder with no
+    // `projects` yet (a new session's) still holds its skills and commands. The reader probes
+    // every folder and file itself.
+    if (!session.docker) roots.push({ dir: dirname(claudeProjectsDir(session.claudeConfigDir())) });
+    // A skill the user cannot type (`user-invocable: false`) can still be in the transcript's
+    // listing, so the disk read reports the names it refused and those listings are dropped.
+    const refused = new Set<string>();
+    const onDisk = await readSlashCommandFiles(roots, refused);
+    const onDiskNames = new Set(onDisk.map((command) => command.name));
+    listed = listed.filter((command) => !refused.has(command.name) || onDiskNames.has(command.name));
 
     return { success: true, data: { commands: mergeSlashCommands(listed, onDisk, [...CLAUDE_BUILTIN_COMMANDS]) } };
   });

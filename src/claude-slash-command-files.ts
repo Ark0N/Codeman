@@ -3,8 +3,10 @@
  * chat view's `/` menu (claude-slash-commands.ts holds the parsing and the rules).
  *
  * Each root is a folder laid out like `~/.claude`: `skills/<name>/SKILL.md` and
- * `commands/**.md`. The caller passes only roots it has already probed with the bounded probe
- * (#516), and every read here is bounded too:
+ * `commands/**.md`. Any folder or file in it can be a symbolic link onto a mount that stopped
+ * answering, so every path is probed with the bounded probe (#516) right before it is listed or
+ * opened, and one the probe cannot answer for is skipped. The caller therefore need not probe a
+ * root. Every read is bounded too:
  *
  * - at most {@link MAX_ENTRIES_PER_DIR} entries of each folder, read a few at a time so a larger
  *   folder is never read whole, and {@link MAX_COMMAND_DEPTH} folders deep;
@@ -23,8 +25,9 @@
 
 import { constants as fsConstants, promises as fs } from 'node:fs';
 import { join, sep } from 'node:path';
-import { parseSkillFile } from './claude-slash-commands.js';
+import { parseSkillFile, refusedSkillName } from './claude-slash-commands.js';
 import type { SlashCommand } from './types.js';
+import { probePathKind } from './utils/index.js';
 
 const MAX_ENTRIES_PER_DIR = 200;
 const MAX_COMMAND_DEPTH = 3;
@@ -56,6 +59,7 @@ interface ScanBudget {
 async function readHead(path: string, root: SlashCommandRoot, budget: ScanBudget): Promise<string | null> {
   if (budget.files <= 0) return null;
   budget.files--;
+  if ((await probePathKind(path)) !== 'file') return null;
   let handle: import('node:fs/promises').FileHandle | undefined;
   try {
     // Open first, then judge the file that was opened: a link rewritten between a realpath
@@ -66,7 +70,8 @@ async function readHead(path: string, root: SlashCommandRoot, budget: ScanBudget
     if (root.confineTo !== undefined) {
       const real = await fs.realpath(path);
       if (real !== root.confineTo && !real.startsWith(root.confineTo + sep)) return null;
-      const named = await fs.stat(real);
+      // lstat, so a resolved path that is a link by now fails the comparison below.
+      const named = await fs.lstat(real);
       if (named.dev !== stat.dev || named.ino !== stat.ino) return null;
     }
     const buffer = Buffer.alloc(Math.min(MAX_FILE_BYTES, stat.size));
@@ -82,6 +87,7 @@ async function readHead(path: string, root: SlashCommandRoot, budget: ScanBudget
 async function list(dir: string, budget: ScanBudget): Promise<import('node:fs').Dirent[]> {
   const take = Math.min(MAX_ENTRIES_PER_DIR, budget.entries);
   if (take <= 0) return [];
+  if ((await probePathKind(dir)) !== 'directory') return [];
   // Read the folder a few entries at a time and stop at the cap, so a folder with a huge number
   // of entries is never read whole. Breaking out of the loop closes the folder.
   const entries: import('node:fs').Dirent[] = [];
@@ -97,7 +103,7 @@ async function list(dir: string, budget: ScanBudget): Promise<import('node:fs').
   return entries;
 }
 
-async function readSkills(root: SlashCommandRoot, budget: ScanBudget): Promise<SlashCommand[]> {
+async function readSkills(root: SlashCommandRoot, budget: ScanBudget, excluded?: Set<string>): Promise<SlashCommand[]> {
   const out: SlashCommand[] = [];
   const dir = join(root.dir, 'skills');
   for (const entry of await list(dir, budget)) {
@@ -107,6 +113,10 @@ async function readSkills(root: SlashCommandRoot, budget: ScanBudget): Promise<S
     const text = await readHead(join(dir, entry.name, 'SKILL.md'), root, budget);
     const command = text === null ? null : parseSkillFile(text, entry.name, 'skill');
     if (command) out.push(command);
+    else if (text !== null && excluded) {
+      const refused = refusedSkillName(text, entry.name);
+      if (refused) excluded.add(refused);
+    }
   }
   return out;
 }
@@ -133,13 +143,17 @@ async function readCommands(
 
 /**
  * The skills and commands under each root, the roots in priority order. A root's `confineTo`
- * must already be a resolved real path (`fs.realpath`): an unresolved one lists nothing.
+ * must already be a resolved real path (`fs.realpath`): an unresolved one lists nothing. A skill
+ * marked `user-invocable: false` is left out, and its name goes into `excluded` when one is given.
  */
-export async function readSlashCommandFiles(roots: SlashCommandRoot[]): Promise<SlashCommand[]> {
+export async function readSlashCommandFiles(
+  roots: SlashCommandRoot[],
+  excluded?: Set<string>
+): Promise<SlashCommand[]> {
   const out: SlashCommand[] = [];
   const budget: ScanBudget = { entries: MAX_TOTAL_ENTRIES, files: MAX_TOTAL_FILES };
   for (const root of roots) {
-    out.push(...(await readSkills(root, budget)));
+    out.push(...(await readSkills(root, budget, excluded)));
     await readCommands(root, join(root.dir, 'commands'), '', 1, budget, out);
   }
   return out;

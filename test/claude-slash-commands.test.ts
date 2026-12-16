@@ -27,18 +27,20 @@ import {
   cleanText,
   mergeSlashCommands,
   parseSkillFile,
-  parseSkillListings,
+  SLASH_COMMANDS_MAX,
   SLASH_DESCRIPTION_MAX_CHARS,
   shellCommandOutput,
   typedShellCommand,
   typedSlashCommand,
 } from '../src/claude-slash-commands.js';
+import { parseClaudeResponseTranscript } from '../src/web/claude-response-transcript.js';
+import type { SlashCommand } from '../src/types.js';
 import { MAX_TOTAL_ENTRIES, MAX_TOTAL_FILES, readSlashCommandFiles } from '../src/claude-slash-command-files.js';
 
 const row = (names: string[], content: string, isInitial?: boolean) =>
   JSON.stringify({ type: 'attachment', attachment: { type: 'skill_listing', names, content, isInitial } });
 
-describe('parseSkillListings', () => {
+describe('the skill listings of a transcript', () => {
   it('replays the listing rows: an initial row resets, a later row adds', () => {
     const transcript = [
       row(['old'], '- old: gone after the next initial row', true),
@@ -47,7 +49,7 @@ describe('parseSkillListings', () => {
       row(['c'], '- c: Third', false),
       'not json "skill_listing"',
     ].join('\n');
-    expect(parseSkillListings(transcript)).toEqual([
+    expect(parseClaudeResponseTranscript(transcript).skills).toEqual([
       { name: 'a', description: 'First', kind: 'skill' },
       { name: 'b', description: 'Second spans two lines', kind: 'skill' },
       { name: 'c', description: 'Third', kind: 'skill' },
@@ -56,14 +58,16 @@ describe('parseSkillListings', () => {
 
   it("never takes a longer name's line for a shorter name, and keeps a name without a description", () => {
     const transcript = row(['run', 'running', 'bare'], '- running: Long one\n- run: Short one\n- bare', true);
-    const byName = new Map(parseSkillListings(transcript).map((c) => [c.name, c.description]));
+    const byName = new Map(parseClaudeResponseTranscript(transcript).skills.map((c) => [c.name, c.description]));
     expect(byName.get('run')).toBe('Short one');
     expect(byName.get('bare')).toBe('');
   });
 
   it('drops names Claude Code would not accept after /, and keeps their text out of the others', () => {
     const transcript = row(['ok', 'bad name', '../x'], '- ok: fine\n- bad name: Not offered\n- ../x: Nor this', true);
-    expect(parseSkillListings(transcript)).toEqual([{ name: 'ok', description: 'fine', kind: 'skill' }]);
+    expect(parseClaudeResponseTranscript(transcript).skills).toEqual([
+      { name: 'ok', description: 'fine', kind: 'skill' },
+    ]);
   });
 
   it('reads a row that shows a second name in parentheses (Claude Code 2.1.347)', () => {
@@ -72,7 +76,7 @@ describe('parseSkillListings', () => {
       '- simplify: Cleanups\n- ship-local (ship): Commit and push',
       true
     );
-    expect(parseSkillListings(transcript)).toEqual([
+    expect(parseClaudeResponseTranscript(transcript).skills).toEqual([
       { name: 'simplify', description: 'Cleanups', kind: 'skill' },
       { name: 'ship-local', description: 'Commit and push', kind: 'skill' },
     ]);
@@ -80,7 +84,7 @@ describe('parseSkillListings', () => {
 
   it("offers a subfolder's skill under its folder prefix", () => {
     const transcript = row(['loop', 'apps/web:deploy'], '- loop: Repeat\n- apps/web:deploy: Deploy the web app', true);
-    expect(parseSkillListings(transcript)).toEqual([
+    expect(parseClaudeResponseTranscript(transcript).skills).toEqual([
       { name: 'loop', description: 'Repeat', kind: 'skill' },
       { name: 'apps/web:deploy', description: 'Deploy the web app', kind: 'skill' },
     ]);
@@ -109,6 +113,11 @@ describe('parseSkillFile', () => {
   it('strips control characters and caps the description', () => {
     expect(cleanText('a\u001b[31mb\u0007c')).toBe('a [31mb c');
     expect(cleanText('x'.repeat(500))).toHaveLength(SLASH_DESCRIPTION_MAX_CHARS + 1);
+    const dirty = parseSkillFile('---\ndescription: "a\u001b[31mb\u0007c"\n---\n', 'f', 'skill');
+    expect(dirty?.description).toBe('a [31mb c');
+    const long = parseSkillFile(`---\ndescription: ${'x'.repeat(500)}\n---\n`, 'f', 'skill');
+    expect(long?.description).toHaveLength(SLASH_DESCRIPTION_MAX_CHARS + 1);
+    expect(long?.description.endsWith('…')).toBe(true);
   });
 });
 
@@ -125,6 +134,21 @@ describe('mergeSlashCommands', () => {
       { name: 'a', description: 'disk only', kind: 'command' },
       { name: 'b', description: 'from transcript', kind: 'skill' },
     ]);
+  });
+
+  it('keeps every built-in when more commands than the cap are merged', () => {
+    const skills: SlashCommand[] = Array.from({ length: 500 }, (_, i) => ({
+      name: `a-skill-${String(i).padStart(3, '0')}`,
+      description: '',
+      kind: 'skill',
+    }));
+    const merged = mergeSlashCommands(skills, [...CLAUDE_BUILTIN_COMMANDS]);
+    expect(merged).toHaveLength(SLASH_COMMANDS_MAX);
+    const byName = new Map(merged.map((c) => [c.name, c]));
+    expect(byName.get('theme')?.opensTerminal).toBe('always');
+    expect(byName.get('usage')?.opensTerminal).toBe('always');
+    expect(merged.filter((c) => c.kind === 'builtin')).toHaveLength(CLAUDE_BUILTIN_COMMANDS.length);
+    expect(merged.map((c) => c.name)).toEqual([...merged.map((c) => c.name)].sort((a, b) => a.localeCompare(b)));
   });
 });
 
@@ -223,6 +247,14 @@ describe('readSlashCommandFiles', () => {
     }
   });
 
+  it('reads only the first 16 KiB of a file', async () => {
+    write(join(root, 'commands', 'long.md'), `# ${'x'.repeat(20000)}\nLater description\n`);
+    const list = await readSlashCommandFiles([{ dir: root }]);
+    const found = list.find((c) => c.name === 'long');
+    expect(found).toBeDefined();
+    expect(found?.description).not.toContain('Later description');
+  });
+
   it('reads at most 200 entries of one folder', async () => {
     for (let i = 0; i < 250; i++) write(join(root, 'commands', `a${i}.md`), `Command ${i}`);
     const list = await readSlashCommandFiles([{ dir: root }]);
@@ -295,7 +327,22 @@ describe('shellCommandOutput', () => {
     ).toBe('```\nok\nwarn\n```');
   });
 
-  it('gives an empty string for a command that printed nothing', () => {
+  it('undoes the entities Claude Code records, in one pass', () => {
+    const recorded =
+      '<bash-stdout>Sam &lt;sam@example.com&gt; a &amp;&amp; b &amp;lt; &quot;q&quot;</bash-stdout>' +
+      '<bash-stderr>2 &gt; 1</bash-stderr>';
+    expect(shellCommandOutput(recorded)).toBe('```\nSam <sam@example.com> a && b &lt; &quot;q&quot;\n2 > 1\n```');
+  });
+
+  it('trims a long run of spaces in linear time and keeps the output', () => {
+    const output = 'a' + ' '.repeat(100000) + 'b';
+    const started = Date.now();
+    const fenced = shellCommandOutput(`<bash-stdout>${output}</bash-stdout><bash-stderr></bash-stderr>`);
+    expect(Date.now() - started).toBeLessThan(1000);
+    expect(fenced).toBe('```\n' + output + '\n```');
+  });
+
+  it('gives an empty string for an empty record', () => {
     expect(shellCommandOutput('<bash-stdout></bash-stdout><bash-stderr></bash-stderr>')).toBe('');
   });
 
@@ -312,9 +359,26 @@ describe('shellCommandOutput', () => {
 });
 
 describe('CLAUDE_BUILTIN_COMMANDS', () => {
-  it('marks the built-ins whose bare form opens a picker in the terminal, and not the others', () => {
-    const opens = new Set(CLAUDE_BUILTIN_COMMANDS.filter((c) => c.opensTerminal).map((c) => c.name));
-    for (const name of ['model', 'config', 'resume', 'mcp', 'permissions']) expect(opens.has(name)).toBe(true);
-    for (const name of ['clear', 'compact', 'recap', 'rename']) expect(opens.has(name)).toBe(false);
+  const byName = new Map(CLAUDE_BUILTIN_COMMANDS.map((c) => [c.name, c]));
+
+  it('says which built-ins answer in the terminal, with arguments too or only bare', () => {
+    for (const name of ['btw', 'add-dir', 'mcp', 'permissions', 'theme', 'login', 'ide', 'diff', 'cost']) {
+      expect(byName.get(name)?.opensTerminal, name).toBe('always');
+    }
+    for (const name of ['model', 'config', 'resume', 'effort', 'settings', 'continue']) {
+      expect(byName.get(name)?.opensTerminal, name).toBe('bare');
+    }
+    for (const name of ['clear', 'compact', 'rename']) expect(byName.get(name)?.opensTerminal, name).toBeUndefined();
+  });
+
+  it('names each built-in once, and hides only those that open the terminal', () => {
+    expect(byName.size).toBe(CLAUDE_BUILTIN_COMMANDS.length);
+    for (const name of ['theme', 'settings', 'cost', 'continue']) expect(byName.get(name)?.hidden, name).toBe(true);
+    for (const name of ['btw', 'model', 'clear']) expect(byName.get(name)?.hidden, name).toBeUndefined();
+    for (const c of CLAUDE_BUILTIN_COMMANDS.filter((c) => c.hidden)) expect(c.opensTerminal, c.name).toBeTruthy();
+  });
+
+  it('leaves out /recap, whose result the chat view cannot show', () => {
+    expect(byName.has('recap')).toBe(false);
   });
 });

@@ -169,6 +169,25 @@ describe('what Copy Markdown copies', () => {
     expect(app._copyText).toHaveBeenCalledWith('the answer');
   });
 
+  it("gives a `!` command's output no badge, and Claude's reply after it one", async () => {
+    const { body } = mountViewer();
+    const app = makeApp(
+      { text: 'brief' },
+      {
+        messages: [
+          { role: 'user', text: '!ls', turn: 1 },
+          { role: 'assistant', text: '```\nsrc\n```', turn: 1, shellOutput: true },
+          { role: 'assistant', text: 'One folder.', turn: 1 },
+          { role: 'assistant', text: 'Nothing else.', turn: 1 },
+        ],
+      }
+    );
+    await app.toggleResponseViewer();
+    await app.loadFullContext();
+    const badges = [...body.querySelectorAll('.rv-message')].map((el) => !!el.querySelector('.rv-role'));
+    expect(badges).toEqual([true, false, true, false]);
+  });
+
   it('copies only the last response block when blocks have no turns, never a tool or status block', async () => {
     mountViewer();
     const app = makeApp(

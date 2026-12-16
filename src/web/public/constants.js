@@ -1580,11 +1580,14 @@ function chatViewPromptText(text) {
 /**
  * A prompt reduced to what two copies of it must share: the text, line breaks as `\n`, trimmed.
  * A `!` command loses the spaces after its `!`: Claude Code records `! git status` as
- * `<bash-input> git status</bash-input>`, which the transcript read draws as `!git status`.
+ * `<bash-input> git status</bash-input>`, which the transcript read draws as `!git status`. A slash
+ * command keeps one space between its name and its first argument, whatever the user typed there
+ * (spaces, tabs or a line break), because the transcript read rebuilds it as `/name args`.
  */
 function chatViewPromptIdentity(text) {
   const identity = chatViewPromptText(text).replace(/\r\n?/g, '\n').trim();
-  return identity.startsWith('!') ? `!${identity.slice(1).trimStart()}` : identity;
+  if (identity.startsWith('!')) return `!${identity.slice(1).trimStart()}`;
+  return identity.replace(/^(\/\S+)\s+(?=\S)/, '$1 ');
 }
 
 /** How many user messages in `messages` are the prompt `text`. */
@@ -1666,20 +1669,38 @@ function chatViewSendPayload(value) {
   return `${text}\r`;
 }
 
+/** Claude Code's names for starting a new conversation: `/clear` and its two aliases. */
+const CHAT_CLEAR_COMMANDS = new Set(['clear', 'new', 'reset']);
+
 /**
- * What a message box value asks of the chat view beyond sending it, when it is a slash command
- * with nothing after it: `close` for `/quit` and `/exit` (the chat view closes the session
- * itself, as the tab's close button does), `clear` for `/clear` (the thread empties at once),
- * and `bare` with the command's name for any other one (which may open a picker in the
- * terminal). Null for anything else, a command with arguments included.
+ * What a message box value asks of the chat view beyond sending it, when it is a slash command:
+ * `close` for a bare `/quit` or `/exit` (the chat view closes the session itself at once, without
+ * the dialog the tab's close button opens and without waiting for the agent to exit), `clear` for
+ * `/clear` and its aliases, with a name for the new conversation or without (the thread empties at
+ * once), and `command` for any other one, which may open a picker in the terminal
+ * (chatViewOpensTerminal). `bare` says that nothing follows the name.
+ * Null for anything else. A skill or command of the user's own named `new` or `reset` in
+ * `commands`, the session's command list, is a `command`: it clears nothing.
  */
-function chatViewSlashIntent(value) {
-  const match = /^\/([A-Za-z0-9][A-Za-z0-9._:-]*)$/.exec(String(value ?? '').trim());
+function chatViewSlashIntent(value, commands) {
+  const match = /^\/([A-Za-z0-9][A-Za-z0-9._:-]*)(?:\s+(\S[\s\S]*))?$/.exec(String(value ?? '').trim());
   if (!match) return null;
   const name = match[1];
-  if (name === 'quit' || name === 'exit') return { kind: 'close', name };
-  if (name === 'clear') return { kind: 'clear', name };
-  return { kind: 'bare', name };
+  const bare = match[2] === undefined;
+  if (bare && (name === 'quit' || name === 'exit')) return { kind: 'close', name, bare };
+  const ownAlias = name !== 'clear' && Array.isArray(commands) && commands.some((c) => c?.name === name);
+  if (CHAT_CLEAR_COMMANDS.has(name) && !ownAlias) return { kind: 'clear', name, bare };
+  return { kind: 'command', name, bare };
+}
+
+/**
+ * Whether Claude answers the command in `intent` (chatViewSlashIntent) inside its terminal
+ * interface, by the `opensTerminal` of the session's command list: `always`, or `bare` for a
+ * command that does so only with nothing after its name.
+ */
+function chatViewOpensTerminal(commands, intent) {
+  const command = (Array.isArray(commands) ? commands : []).find((c) => c?.name === intent?.name);
+  return command?.opensTerminal === 'always' || (command?.opensTerminal === 'bare' && !!intent.bare);
 }
 
 /** Most rows the `/` menu shows at once. */
@@ -1702,13 +1723,14 @@ function chatViewSlashQuery(value, caret) {
  * The commands that match `query`, best first: an exact name, then names that start with it,
  * then names where a word starts with it (after `:`, `-` or `_`), then names that contain it,
  * then descriptions where a word starts with it. Case is ignored, and input order breaks ties.
+ * A `hidden` command is never offered.
  */
 function chatViewSlashMatches(commands, query, limit = CHAT_SLASH_MENU_MAX) {
   const q = String(query ?? '').toLowerCase();
   const ranked = [];
   (Array.isArray(commands) ? commands : []).forEach((command, index) => {
     const name = String(command?.name ?? '').toLowerCase();
-    if (!name) return;
+    if (!name || command.hidden) return;
     let rank;
     if (q === '') rank = 1;
     else if (name === q) rank = 0;
@@ -1727,6 +1749,22 @@ function chatViewSlashMatches(commands, query, limit = CHAT_SLASH_MENU_MAX) {
   });
   ranked.sort((a, b) => a.rank - b.rank || a.index - b.index);
   return ranked.slice(0, limit).map((entry) => entry.command);
+}
+
+/** Whole command names the server's list does not hold: Codeman or Claude Code acts on each. */
+const CHAT_SLASH_ALWAYS_WHOLE = new Set(['quit', 'exit', 'new', 'reset']);
+
+/**
+ * Whether `query` is a whole command name: a command of the list has exactly that name, a hidden
+ * one included, or it is `quit`, `exit`, `new` or `reset`. Case is ignored, and an empty query is
+ * not a name. The menu opens on description matches too, so Enter on a typed name must not
+ * complete a different command.
+ */
+function chatViewSlashTypedWhole(commands, query) {
+  const q = String(query ?? '').toLowerCase();
+  if (!q) return false;
+  if (CHAT_SLASH_ALWAYS_WHOLE.has(q)) return true;
+  return (Array.isArray(commands) ? commands : []).some((c) => String(c?.name ?? '').toLowerCase() === q);
 }
 
 if (typeof window !== 'undefined') {
@@ -1809,7 +1847,9 @@ if (typeof window !== 'undefined') {
     sendPayload: chatViewSendPayload,
     slashQuery: chatViewSlashQuery,
     slashMatches: chatViewSlashMatches,
+    slashTypedWhole: chatViewSlashTypedWhole,
     slashIntent: chatViewSlashIntent,
+    opensTerminal: chatViewOpensTerminal,
   };
   window.CodemanInputLimit = {
     FRAME_MAX_CHARS: INPUT_FRAME_MAX_CHARS,

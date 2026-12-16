@@ -129,6 +129,9 @@ describe('GET /api/sessions/:id/last-response (claude)', () => {
       userEntry(
         '<command-name>/clear</command-name>\n<command-message>clear</command-message>\n<command-args></command-args>'
       ),
+      userEntry(
+        '<command-name>/clear</command-name>\n<command-message>clear</command-message>\n<command-args>my name</command-args>'
+      ),
     ]);
     const full = await getLastResponse(id, true);
     expect(full.body.data.messages.map((m: { role: string; text: string }) => [m.role, m.text])).toEqual([

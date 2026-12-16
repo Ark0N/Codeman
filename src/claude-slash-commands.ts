@@ -20,7 +20,7 @@
  * and the browser sets both with `textContent` only.
  */
 
-import type { SlashCommand } from './types.js';
+import type { SlashCommand, SlashCommandTerminal } from './types.js';
 import { oneLineText, stripAnsi } from './utils/index.js';
 
 /** Longest description sent, in UTF-16 code units, before the ellipsis. */
@@ -39,49 +39,102 @@ const LISTING_NAME_END = /^(?: \([^()\n]*\))?(?::|\n|$)/;
 
 /**
  * The built-in commands worth offering from a message box, with the CLI's own descriptions
- * (read from Claude Code 2.1.331). Commands that only make sense inside the terminal UI
- * (`/theme`, `/vim`, `/copy`, `/exit`) are left out; typing one still sends it. A third entry of
- * `true` marks a command whose bare form opens a picker or panel in the terminal: the CLI
- * registers those as interface (`local-jsx`) commands, or, like `/model` and `/resume`, opens a
- * picker when given no argument.
+ * (read from Claude Code 2.1.331), and when each one's answer is in the terminal
+ * ({@link SlashCommand.opensTerminal}). The third entry was measured on 2.1.347 by sending each
+ * command bare and with arguments: `always` opened its dialog, or printed, whatever followed the
+ * name; `bare` took the arguments without a dialog. `/recap` is left out: Claude Code records its
+ * text in a row the transcript reader skips, so the chat view could not show it.
  */
-export const CLAUDE_BUILTIN_COMMANDS: readonly SlashCommand[] = (
-  [
-    ['add-dir', 'Add a working directory', true],
-    ['advisor', 'Let Claude consult a stronger model at key moments', true],
-    ['btw', 'Ask a side question without interrupting Claude'],
-    ['clear', 'Start a new session with empty context; the old one stays in /resume'],
-    ['compact', 'Free up context by summarizing the conversation so far'],
-    ['config', 'Open settings', true],
-    ['context', 'Show what fills the context', true],
-    ['effort', "Set the model's effort level", true],
-    ['export', 'Export this session to a file or clipboard', true],
-    ['goal', 'Set a goal Claude checks before stopping', true],
-    ['help', 'Show help and available commands', true],
-    ['hooks', 'View hook configurations for tool events', true],
-    ['mcp', 'Manage MCP servers', true],
-    ['memory', 'Edit CLAUDE.md files and memory settings', true],
-    ['model', 'Set the AI model for Claude Code', true],
-    ['output-style', 'List output styles or switch to one', true],
-    ['permissions', 'Manage allow and deny tool permission rules', true],
-    ['plan', 'Turn on plan mode or view the plan', true],
-    ['plugin', 'Manage Claude Code plugins', true],
-    ['recap', 'Generate a one-line session recap now'],
-    ['reload-skills', 'Pick up skills added or changed on disk during this session'],
-    ['rename', 'Rename the current conversation'],
-    ['resume', 'Resume an earlier conversation', true],
-    ['rewind', 'Restore earlier code, conversation, or both', true],
-    ['skills', 'List available skills', true],
-    ['status', 'Show version, account, model, MCP servers, and setup warnings', true],
-    ['tasks', "View and manage this session's background work", true],
-    ['usage', 'Show session cost, plan usage, and activity stats', true],
-  ] as Array<[string, string, boolean?]>
-).map(([name, description, opensTerminal]) => ({
-  name,
-  description,
-  kind: 'builtin' as const,
-  ...(opensTerminal && { opensTerminal: true }),
-}));
+const OFFERED_BUILTINS: ReadonlyArray<[name: string, description: string, opensTerminal?: SlashCommandTerminal]> = [
+  ['add-dir', 'Add a working directory', 'always'],
+  ['advisor', 'Let Claude consult a stronger model at key moments', 'bare'],
+  ['btw', 'Ask a side question without interrupting Claude', 'always'],
+  ['clear', 'Start a new session with empty context; the old one stays in /resume'],
+  ['compact', 'Free up context by summarizing the conversation so far'],
+  ['config', 'Open settings', 'bare'],
+  ['context', 'Show what fills the context', 'always'],
+  ['effort', "Set the model's effort level", 'bare'],
+  ['export', 'Export this session to a file or clipboard', 'bare'],
+  ['goal', 'Set a goal Claude checks before stopping', 'bare'],
+  ['help', 'Show help and available commands', 'always'],
+  ['hooks', 'View hook configurations for tool events', 'always'],
+  ['mcp', 'Manage MCP servers', 'always'],
+  ['memory', 'Edit CLAUDE.md files and memory settings', 'always'],
+  ['model', 'Set the AI model for Claude Code', 'bare'],
+  ['output-style', 'List output styles or switch to one', 'bare'],
+  ['permissions', 'Manage allow and deny tool permission rules', 'always'],
+  ['plan', 'Turn on plan mode or view the plan', 'bare'],
+  ['plugin', 'Manage Claude Code plugins', 'always'],
+  ['reload-skills', 'Pick up skills added or changed on disk during this session'],
+  ['rename', 'Rename the current conversation'],
+  ['resume', 'Resume an earlier conversation', 'bare'],
+  ['rewind', 'Restore earlier code, conversation, or both', 'always'],
+  ['skills', 'List available skills', 'always'],
+  ['status', 'Show version, account, model, MCP servers, and setup warnings', 'always'],
+  ['tasks', "View and manage this session's background work", 'always'],
+  ['usage', 'Show session cost, plan usage, and activity stats', 'always'],
+];
+
+/**
+ * Built-ins the menu does not offer, and aliases of offered ones, whose answer is in the terminal
+ * all the same (measured like {@link OFFERED_BUILTINS}). They are sent like any other command, so
+ * the chat view has to know them.
+ */
+const HIDDEN_BUILTINS: Readonly<Record<SlashCommandTerminal, readonly string[]>> = {
+  always: [
+    'access',
+    'allowed-tools',
+    'android',
+    'artifacts',
+    'bashes',
+    'bug',
+    'changelog',
+    'checkpoint',
+    'chrome',
+    'cost',
+    'diff',
+    'feedback',
+    'ide',
+    'ios',
+    'login',
+    'mobile',
+    'passes',
+    'powerup',
+    'rate-limit-options',
+    'release-notes',
+    'remote-env',
+    'scroll-speed',
+    'skill-doctor',
+    'stats',
+    'theme',
+    'undo',
+    'workflows',
+  ],
+  bare: ['autocompact', 'continue', 'fast', 'sandbox', 'settings'],
+};
+
+const hiddenBuiltins = (opensTerminal: SlashCommandTerminal): SlashCommand[] =>
+  HIDDEN_BUILTINS[opensTerminal].map((name) => ({
+    name,
+    description: '',
+    kind: 'builtin',
+    opensTerminal,
+    hidden: true,
+  }));
+
+/** Every built-in the route answers with, the ones the menu leaves out (`hidden`) included. */
+export const CLAUDE_BUILTIN_COMMANDS: readonly SlashCommand[] = [
+  ...OFFERED_BUILTINS.map(
+    ([name, description, opensTerminal]): SlashCommand => ({
+      name,
+      description,
+      kind: 'builtin',
+      ...(opensTerminal && { opensTerminal }),
+    })
+  ),
+  ...hiddenBuiltins('always'),
+  ...hiddenBuiltins('bare'),
+];
 
 /** One line of text, control characters removed, capped at {@link SLASH_DESCRIPTION_MAX_CHARS}. */
 export function cleanText(value: string): string {
@@ -129,7 +182,9 @@ function listingDescriptions(content: string, names: string[]): Map<string, stri
 /**
  * Apply one transcript row's `attachment` to `skills`, the list so far, when it is a
  * `skill_listing`. An `isInitial` row starts the list again; any other row adds to it. A Map keeps
- * the listing order, so `[...skills.values()]` is the list.
+ * the listing order, so `[...skills.values()]` is the list. The server reads a transcript through
+ * the transcript reader (web/claude-response-transcript.ts), which calls this for each
+ * `skill_listing` row.
  */
 export function noteSkillListing(skills: Map<string, SlashCommand>, attachment: unknown): void {
   const listing = attachment as { type?: unknown; names?: unknown; content?: unknown; isInitial?: unknown } | null;
@@ -142,24 +197,6 @@ export function noteSkillListing(skills: Map<string, SlashCommand>, attachment: 
   for (const name of names) {
     if (isCommandName(name)) skills.set(name, { name, description: descriptions.get(name) ?? '', kind: 'skill' });
   }
-}
-
-/**
- * The skills the transcript's `skill_listing` rows name, in listing order. Lines that do not hold
- * a listing are skipped before they are parsed. The server reads them through the transcript
- * reader (web/claude-response-transcript.ts), which calls {@link noteSkillListing} per row.
- */
-export function parseSkillListings(transcript: string): SlashCommand[] {
-  const skills = new Map<string, SlashCommand>();
-  for (const line of transcript.split('\n')) {
-    if (!line.includes('"skill_listing"')) continue;
-    try {
-      noteSkillListing(skills, (JSON.parse(line) as { attachment?: unknown }).attachment);
-    } catch {
-      continue;
-    }
-  }
-  return [...skills.values()];
 }
 
 /** The YAML frontmatter's top-level scalar values, folded and block values joined to one line. */
@@ -186,6 +223,23 @@ function frontmatter(text: string): Map<string, string> {
   return out;
 }
 
+/** A skill's command name: its frontmatter `name` when that is a valid name, else its folder name. */
+function skillCommandName(ownName: string | undefined, folderName: string): string {
+  return ownName && isCommandName(ownName) ? ownName : folderName;
+}
+
+/**
+ * The command name of a skill file marked `user-invocable: false`, or null for any other file.
+ * Claude Code refuses such a skill when a user types it, even when the transcript lists it, so the
+ * caller uses this to drop the listing. The name follows the rule {@link parseSkillFile} applies.
+ */
+export function refusedSkillName(text: string, folderName: string): string | null {
+  const meta = frontmatter(text);
+  if (meta.get('user-invocable') !== 'false') return null;
+  const name = skillCommandName(meta.get('name'), folderName);
+  return isCommandName(name) ? name : null;
+}
+
 /**
  * One skill or command file read as a slash command, or null when it is not one a user can
  * type: a bad name, or a skill marked `user-invocable: false`. `name` is the skill's folder
@@ -194,8 +248,7 @@ function frontmatter(text: string): Map<string, string> {
 export function parseSkillFile(text: string, name: string, kind: 'skill' | 'command'): SlashCommand | null {
   const meta = frontmatter(text);
   if (meta.get('user-invocable') === 'false') return null;
-  const ownName = kind === 'skill' ? meta.get('name') : undefined;
-  const finalName = ownName && isCommandName(ownName) ? ownName : name;
+  const finalName = skillCommandName(kind === 'skill' ? meta.get('name') : undefined, name);
   if (!isCommandName(finalName)) return null;
   let description = meta.get('description') ?? '';
   if (!description) {
@@ -205,7 +258,11 @@ export function parseSkillFile(text: string, name: string, kind: 'skill' | 'comm
   return { name: finalName, description: cleanText(description), kind };
 }
 
-/** One list from the sources in priority order: the first source to name a command wins. */
+/**
+ * One list from the sources in priority order: the first source to name a command wins. At most
+ * {@link SLASH_COMMANDS_MAX} commands come back, sorted by name. Every built-in stays, since the
+ * chat view needs its `opensTerminal`, and the other commands fill the places left in source order.
+ */
 export function mergeSlashCommands(...sources: SlashCommand[][]): SlashCommand[] {
   const byName = new Map<string, SlashCommand>();
   for (const source of sources) {
@@ -213,7 +270,12 @@ export function mergeSlashCommands(...sources: SlashCommand[][]): SlashCommand[]
       if (!byName.has(command.name)) byName.set(command.name, command);
     }
   }
-  return [...byName.values()].sort((a, b) => a.name.localeCompare(b.name)).slice(0, SLASH_COMMANDS_MAX);
+  const all = [...byName.values()];
+  const builtins = all.filter((command) => command.kind === 'builtin');
+  const others = all
+    .filter((command) => command.kind !== 'builtin')
+    .slice(0, Math.max(0, SLASH_COMMANDS_MAX - builtins.length));
+  return [...builtins, ...others].sort((a, b) => a.name.localeCompare(b.name));
 }
 
 const COMMAND_NAME_TAG = /<command-name>\s*\/?([^<\s]+)\s*<\/command-name>/;
@@ -239,6 +301,17 @@ const BASH_INPUT = /^<bash-input>([\s\S]*)<\/bash-input>$/;
 const BASH_STDOUT = /<bash-stdout>([\s\S]*?)<\/bash-stdout>/;
 const BASH_STDERR = /<bash-stderr>([\s\S]*?)<\/bash-stderr>/;
 
+const BASH_ENTITIES: Readonly<Record<string, string>> = { '&amp;': '&', '&lt;': '<', '&gt;': '>' };
+
+/**
+ * A `!` command's output as it was printed. Claude Code escapes `&`, `<` and `>`, and nothing
+ * else, when it records the output (measured on 2.1.347). One pass undoes it, so a printed
+ * `&lt;`, recorded as `&amp;lt;`, stays `&lt;`.
+ */
+function unescapeBashOutput(text: string): string {
+  return text.replace(/&(?:amp|lt|gt);/g, (entity) => BASH_ENTITIES[entity]);
+}
+
 /**
  * The shell command a transcript user row records, as the user typed it (`!git status`), or null
  * when the row is not one. Claude Code records a `!` command as `<bash-input>git status</bash-input>`,
@@ -250,17 +323,20 @@ export function typedShellCommand(text: string): string | null {
 }
 
 /**
- * The output of a `!` command as one fenced code block, '' when the command printed nothing, or
- * null when the row is not one. Claude Code records it in the user row after the command, as
+ * The output of a `!` command as one fenced code block, or null when the row is not one. '' stands
+ * for an empty record, one with no text in either stream. Claude Code records the placeholder
+ * `(Bash completed with no output)` for a command that printed nothing, and that placeholder is
+ * output like any other. Claude Code records it in the user row after the command, as
  * `<bash-stdout>…</bash-stdout><bash-stderr>…</bash-stderr>`. Standard output comes first, then
- * standard error. The fence is longer than any run of backticks in the output, so the output
+ * standard error, both with their entities undone ({@link unescapeBashOutput}). The command itself
+ * is recorded unescaped. The fence is longer than any run of backticks in the output, so the output
  * cannot close it.
  */
 export function shellCommandOutput(text: string): string | null {
   const trimmed = text.trim();
   if (!trimmed.startsWith('<bash-stdout>') && !trimmed.startsWith('<bash-stderr>')) return null;
   const parts = [BASH_STDOUT.exec(trimmed)?.[1], BASH_STDERR.exec(trimmed)?.[1]]
-    .map((part) => stripAnsi(part ?? '').replace(/\s+$/, ''))
+    .map((part) => unescapeBashOutput(stripAnsi(part ?? '')).trimEnd())
     .filter((part) => part.trim());
   if (parts.length === 0) return '';
   const body = parts.join('\n');
