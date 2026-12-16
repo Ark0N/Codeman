@@ -791,10 +791,15 @@ export function createToolRunner(deps: ToolRunnerDeps) {
         signal
       );
       ensureOk(res);
-      const data = res.json?.data as { text?: string; messages?: Array<{ role: string; text: string }> } | undefined;
+      const data = res.json?.data as
+        | { text?: string; messages?: Array<{ role: string; text: string; shellOutput?: boolean }> }
+        | undefined;
       const raw =
         source === 'conversation' && data?.messages
-          ? data.messages.map((message) => `${message.role}: ${message.text}`).join('\n\n')
+          ? data.messages
+              // A `!` command's output has role `assistant`, but the worker did not write it.
+              .map((message) => `${message.shellOutput ? 'shell output' : message.role}: ${message.text}`)
+              .join('\n\n')
           : (data?.text ?? '');
       if (!raw.trim()) {
         return { text: 'Nothing to read yet (no answer, or none the server could cut out). Try source terminal.' };

@@ -8,6 +8,7 @@
  * share their passes.
  */
 
+import { execFileSync } from 'node:child_process';
 import { appendFileSync, mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -268,6 +269,97 @@ describe('ClaudeResponseParser on a rewound conversation', () => {
   });
 });
 
+describe('ClaudeResponseParser on typed commands', () => {
+  const slash = (name: string, args = '') =>
+    user(
+      `<command-message>${name}</command-message><command-name>/${name}</command-name><command-args>${args}</command-args>`
+    );
+  const bash = (command: string) => user(`<bash-input>${command}</bash-input>`);
+  const texts = (lines: string[]) => parseClaudeResponseTranscript(lines.join('\n')).messages.map((m) => m.text);
+
+  it('draws the same slash command sent again with no reply between, by the uuid of its row', () => {
+    const lines = [
+      row(slash('model', 'opus'), 'c1', null),
+      row(slash('model', 'sonnet'), 'c2', 'c1'),
+      row(slash('model', 'opus'), 'c3', 'c2'),
+    ];
+    expect(texts(lines)).toEqual(['/model opus', '/model sonnet', '/model opus']);
+  });
+
+  it('draws a command row without a parent once, and again under a new uuid', () => {
+    const once = [
+      JSON.stringify({ ...JSON.parse(slash('model', 'opus')), uuid: 'c1' }),
+      JSON.stringify({ ...JSON.parse(slash('model', 'opus')), uuid: 'c1' }),
+    ];
+    expect(texts(once)).toEqual(['/model opus']);
+    const twice = [once[0], JSON.stringify({ ...JSON.parse(slash('model', 'opus')), uuid: 'c2' })];
+    expect(texts(twice)).toEqual(['/model opus', '/model opus']);
+  });
+
+  it('draws a second identical ! command when the first run printed nothing', () => {
+    const empty = user('<bash-stdout></bash-stdout><bash-stderr></bash-stderr>');
+    expect(texts([bash('true'), empty, bash('true'), empty])).toEqual(['!true', '!true']);
+  });
+
+  it('draws the output of a ! command once when its row is recorded twice', () => {
+    const out = user('<bash-stdout>a.txt</bash-stdout><bash-stderr></bash-stderr>');
+    expect(texts([bash('ls'), out, out])).toEqual(['!ls', '```\na.txt\n```']);
+  });
+
+  it('draws a slash command queued while Claude worked once, though its own row follows', () => {
+    const lines = [
+      row(user('first prompt'), 'u1', null),
+      row(toolUse(), 't1', 'u1'),
+      row(queued('/compact'), 'q1', 't1'),
+      row(slash('compact'), 'c1', 'q1'),
+    ];
+    expect(texts(lines)).toEqual(['first prompt', '/compact']);
+  });
+
+  it('follows a rewind that a typed slash command makes', () => {
+    const lines = [
+      row(user('first prompt'), 'u1', null),
+      row(assistant('first answer'), 'a1', 'u1'),
+      row(user('typed by mistake'), 'u2', 'a1'),
+      row(assistant('wrong answer'), 'a2', 'u2'),
+      row(slash('compact'), 'c1', 'a1'),
+    ];
+    expect(texts(lines)).toEqual(['first prompt', 'first answer', '/compact']);
+  });
+
+  it('follows a rewind that a typed ! command makes', () => {
+    const lines = [
+      row(user('first prompt'), 'u1', null),
+      row(assistant('first answer'), 'a1', 'u1'),
+      row(user('typed by mistake'), 'u2', 'a1'),
+      row(assistant('wrong answer'), 'a2', 'u2'),
+      row(bash('ls'), 'b1', 'a1'),
+    ];
+    expect(texts(lines)).toEqual(['first prompt', 'first answer', '!ls']);
+  });
+});
+
+describe('ClaudeResponseParser skill listings', () => {
+  it('keeps the skills of a clone apart from the original', () => {
+    const listing = (names: string[], isInitial: boolean) =>
+      JSON.stringify({
+        type: 'attachment',
+        attachment: {
+          type: 'skill_listing',
+          names,
+          content: names.map((n) => `- ${n}: about ${n}`).join('\n'),
+          isInitial,
+        },
+      });
+    const parser = new ClaudeResponseParser();
+    parser.feedLine(listing(['one'], true));
+    const copy = parser.clone();
+    copy.feedLine(listing(['two'], false));
+    expect(parser.result().skills.map((c) => c.name)).toEqual(['one']);
+    expect(copy.result().skills.map((c) => c.name)).toEqual(['one', 'two']);
+  });
+});
+
 describe('ClaudeTranscriptReader', () => {
   let dir: string;
   let file: string;
@@ -371,6 +463,44 @@ describe('ClaudeTranscriptReader', () => {
     const second = reader.read(file);
     await first;
     expect((await second).text).toBe('late');
+  });
+
+  it('follows the skill listings, an unfinished last line included', async () => {
+    const listing = (names: string[], isInitial: boolean) =>
+      JSON.stringify({
+        type: 'attachment',
+        attachment: {
+          type: 'skill_listing',
+          names,
+          content: names.map((n) => `- ${n}: about ${n}`).join('\n'),
+          isInitial,
+        },
+      });
+    writeFileSync(file, `${listing(['one'], true)}\n`);
+    const reader = new ClaudeTranscriptReader();
+    expect((await reader.read(file)).skills.map((c) => c.name)).toEqual(['one']);
+    // An unfinished last line is parsed on a copy, and the next read parses it for good.
+    appendFileSync(file, listing(['two'], false));
+    expect((await reader.read(file)).skills.map((c) => c.name)).toEqual(['one', 'two']);
+    appendFileSync(file, `\n${listing(['three'], true)}\n`);
+    expect((await reader.read(file)).skills).toEqual([{ name: 'three', description: 'about three', kind: 'skill' }]);
+  });
+
+  it('rejects a FIFO at once, without waiting for a writer', async () => {
+    try {
+      execFileSync('mkfifo', [file], { stdio: 'ignore' });
+    } catch {
+      return; // no mkfifo on this machine
+    }
+    let timer: NodeJS.Timeout | undefined;
+    const timeout = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error('the read blocked on a FIFO')), 2000);
+    });
+    try {
+      await expect(Promise.race([new ClaudeTranscriptReader().read(file), timeout])).rejects.toThrow(/not a file/);
+    } finally {
+      clearTimeout(timer);
+    }
   });
 
   it('rejects for a missing file, and reads it once it exists', async () => {

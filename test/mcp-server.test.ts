@@ -474,6 +474,20 @@ describe('the tools', () => {
     expect(result.structured).toBeUndefined();
   });
 
+  it('read_output labels the output of a user command as shell output in a conversation read', async () => {
+    const messages = [
+      { role: 'user', text: '!ls' },
+      { role: 'assistant', text: 'file', shellOutput: true },
+      { role: 'assistant', text: 'done' },
+    ];
+    const fake = fakeCodeman(undefined, { 'GET /api/v1/sessions/*': () => ok({ messages }) });
+    const result = await runner(config(), fake).tools.run('read_output', {
+      session_id: USERS,
+      source: 'conversation',
+    });
+    expect(result.text).toBe('user: !ls\n\nshell output: file\n\nassistant: done');
+  });
+
   it('read_output tidies a pane capture: LF line ends, blank runs collapsed, no trailing blanks', async () => {
     const pane = 'one\r\ntwo   \r\n\r\n\r\n\r\nthree\r\n\r\n\r\n';
     const fake = fakeCodeman(undefined, { 'GET /api/v1/sessions/*': () => ok({ terminalBuffer: pane }) });
