@@ -821,6 +821,9 @@ class CodemanApp {
     this._liveOutputSinceFullPull = new Set(); // Set<sessionId>
     this._historyReloadDismissed = new Set(); // Until the next successful full mux replay
     this._liveOutputGen = new Map(); // Map<sessionId, number>
+    // Which first paint a tab switch picks, never whether it is correct.
+    this._bufferCachePaintGen = new Map(); // _liveOutputGen when the cache entry was painted
+    this._leftOnCachePaint = new Set(); // sessions left with no live output since that paint
     this._earlyReplayTravel = null; // { sessionId, moves: number[] } during a content-anchored replay
     // Sessions whose last re-pull came back THINNER than the live buffer (a
     // repaint-mode CLI pane, where tmux keeps no history of its own). The pull is
@@ -9700,6 +9703,14 @@ class CodemanApp {
     const MAX_KEYS = 10;
     const others = () => Object.keys(localStorage).filter((k) => k.startsWith(PREFIX) && k !== key);
     try {
+      // A snapshot too large to persist (256 KiB and up) lives in memory
+      // only, and it must also REMOVE the older persisted copy: once the
+      // in-memory one is evicted, a restore would otherwise paint that older
+      // frame first.
+      if (snapshot.length >= 256 * 1024) {
+        localStorage.removeItem(key);
+        return;
+      }
       // Evict down to the budget before writing a NEW key, dead sessions first
       // then oldest. (Overwriting an existing key doesn't grow the key count.)
       if (localStorage.getItem(key) === null) {
@@ -9770,6 +9781,10 @@ class CodemanApp {
     ) {
       try {
         const snapshot = this._serializeAddon.serialize({ scrollback: 1000 });
+        const paintGen = this._bufferCachePaintGen?.get(this.activeSessionId);
+        if (paintGen !== undefined && paintGen === (this._liveOutputGen?.get(this.activeSessionId) || 0)) {
+          this._leftOnCachePaint?.add(this.activeSessionId);
+        }
         if (this._isUsableXtermSnapshot(snapshot)) {
           // Delete-before-set so re-touching a session moves it to the end of
           // the Map's insertion order — otherwise eviction is FIFO and can drop
@@ -9786,9 +9801,9 @@ class CodemanApp {
           // wiping in-memory state). Cap per-snapshot at 256KB; codex
           // buffer-replay produces a visual mess of stacked banner redraws when
           // no snapshot exists, so persistence matters more here than for claude.
-          if (snapshot.length < 256 * 1024) {
-            this._persistXtermSnapshot(`codeman-xs-${this.activeSessionId}`, snapshot);
-          }
+          // The size cap lives in the helper, which also drops an older
+          // persisted copy when this one is too large to keep.
+          this._persistXtermSnapshot(`codeman-xs-${this.activeSessionId}`, snapshot);
         } else {
           this._xtermSnapshots.delete(this.activeSessionId);
           try { localStorage.removeItem(`codeman-xs-${this.activeSessionId}`); } catch {}
@@ -10542,6 +10557,8 @@ class CodemanApp {
     this.activeSessionId = sessionId;
     this._activateFileBrowserSession?.(sessionId);
     if (typeof CjkInput !== 'undefined') CjkInput.restoreDraft?.(sessionId);
+    const leftOnCachePaint = this._leftOnCachePaint?.delete(sessionId) === true;
+    this._bufferCachePaintGen?.delete(sessionId);
     this._syncHistoryReloadAction?.();
     // A keyboard row hold belongs to the session it was taken for: release it here
     // if this one resizes instead (the geometry work below then fits it).
@@ -10752,6 +10769,9 @@ class CodemanApp {
           /* localStorage unavailable — proceed without snapshot */
         }
       }
+      // Nothing was written since the cached capture was painted: repaint from
+      // that capture (below) instead of the lossy serialized copy of it.
+      if (leftOnCachePaint && this.terminalBufferCache.get(sessionId)?.length <= 256 * 1024) snapshot = null;
       const sessionIsBusy = session && (session.status === 'busy' || session.status === 'working');
       let restoredSnapshot = false;
       if (snapshot && !sessionIsBusy && session?.mode !== 'shell') {
@@ -10795,6 +10815,7 @@ class CodemanApp {
           this._clearTerminalLoadState(sessionId, selectGen);
           return;
         }
+        this._beginBufferLoad(bufferLoadOwner); // keep live output gated until the fetch settles
         this.terminal.scrollToBottom();
         _crashDiag.log('CACHE_DONE');
       } else if (sessionIsBusy || session?.mode === 'shell') {
@@ -10947,10 +10968,12 @@ class CodemanApp {
         } else {
           // Update cache (cap at 20 entries)
           this.terminalBufferCache.set(sessionId, data.terminalBuffer);
+          this._bufferCachePaintGen?.set(sessionId, liveOutputGen);
           if (this.terminalBufferCache.size > 20) {
             // Evict oldest entry (first key in Map iteration order)
             const oldest = this.terminalBufferCache.keys().next().value;
             this.terminalBufferCache.delete(oldest);
+            this._bufferCachePaintGen?.delete(oldest);
           }
         }
       } else if (!cachedBuffer || clearedBeforeFresh) {
@@ -11355,6 +11378,8 @@ class CodemanApp {
     this._historyReloadDismissed?.delete(sessionId);
     this._syncHistoryReloadAction?.();
     this._liveOutputGen?.delete(sessionId);
+    this._bufferCachePaintGen?.delete(sessionId);
+    this._leftOnCachePaint?.delete(sessionId);
     this._clearHistoryTruncation(sessionId);
     this._xtermSnapshots?.delete(sessionId);
     try { localStorage.removeItem(`codeman-xs-${sessionId}`); } catch {}
