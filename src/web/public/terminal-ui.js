@@ -574,6 +574,17 @@ function codexSidebarFileRow(terminal, row) {
   return null;
 }
 
+function terminalOsc8LinkAtCell(terminal, col, line) {
+  // xterm exposes no public link hit-test. Its first provider is the built-in
+  // synchronous OSC 8 provider, which has priority over text links on desktop.
+  const provider = terminal?._core?._linkProviderService?.linkProviders?.[0];
+  let hit;
+  provider?.provideLinks(line, (links) => {
+    hit = links?.find(({ range }) => col >= range.start.x && col <= range.end.x);
+  });
+  return hit;
+}
+
 Object.assign(CodemanApp.prototype, {
   // ═══════════════════════════════════════════════════════════════
   // Terminal Setup — xterm.js config and input handling
@@ -2639,8 +2650,16 @@ Object.assign(CodemanApp.prototype, {
   _terminalOsc8LinkHandler() {
     return {
       activate: (_event, text) => {
-        if (!/^https?:\/\/[^\s\x00-\x1f]+$/i.test(text)) return;
-        if (window.confirm(`Open this link?\n\n${text}`)) this._openTerminalUrl(text);
+        // OSC 8 gives us the complete target, including any literal spaces.
+        if (!/^https?:\/\/[^\s/\\]/i.test(text) || /[\x00-\x1f\x7f]/.test(text)) return;
+        let url;
+        try {
+          url = new URL(text);
+        } catch {
+          return;
+        }
+        if (url.protocol !== 'https:' && url.protocol !== 'http:') return;
+        if (window.confirm(`Open this link?\n\n${url.href}`)) this._openTerminalUrl(url.href);
       },
     };
   },
@@ -2750,6 +2769,22 @@ Object.assign(CodemanApp.prototype, {
    * blocker; a later activation (a timer, a promise) is silently swallowed.
    */
   _activateTerminalLinkAtPoint(clientX, clientY) {
+    // An OSC 8 hyperlink comes first, as on desktop, where xterm's built-in
+    // OSC 8 provider has priority over the text link provider.
+    const buffer = this.terminal?.buffer?.active;
+    const pos = buffer ? this._clientPointToCell(clientX, clientY) : null;
+    if (pos) {
+      const osc8 = terminalOsc8LinkAtCell(this.terminal, pos.col, (buffer.viewportY || 0) + pos.row);
+      if (osc8) {
+        try {
+          osc8.activate(null, osc8.text);
+        } catch (err) {
+          console.warn('[LinkProvider] tap activation failed:', err);
+          return false;
+        }
+        return true;
+      }
+    }
     const link = this._terminalLinkAtPoint(clientX, clientY);
     if (!link || typeof link.activate !== 'function') return false;
     try {
@@ -6840,6 +6875,11 @@ Object.assign(CodemanApp.prototype, {
     if (!ev.target?.closest?.('.xterm-screen')) return;
     const sessionId = target.sessionId || this.activeSessionId;
     const { clientX, clientY } = ev;
+    const cell = this._clientPointToCell(clientX, clientY, terminal);
+    const buffer = terminal.buffer?.active;
+    // xterm activates OSC 8 on mouseup. The synthetic CLI click must skip it
+    // even when there is no hover state from Codeman's text provider.
+    if (cell && buffer && terminalOsc8LinkAtCell(terminal, cell.col, buffer.viewportY + cell.row)) return;
     const forward = () => {
       if (this._shouldReportMouseToCli(sessionId)) this._sendSyntheticSgrTap(clientX, clientY, target);
     };
