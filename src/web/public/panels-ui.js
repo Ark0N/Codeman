@@ -8,7 +8,7 @@
  *
  * @mixin Extends CodemanApp.prototype via Object.assign
  * @dependency app.js (CodemanApp class, this.subagents, this.subagentWindows, this.sessions)
- * @dependency constants.js (escapeHtml, ZINDEX_* constants)
+ * @dependency constants.js (escapeHtml, ZINDEX_* constants, SPACED_PATH_ROOT)
  * @dependency subagent-windows.js (openSubagentWindow, closeSubagentWindow)
  * @loadorder 11 of 15 — loaded after settings-ui.js, before session-ui.js
  */
@@ -5051,11 +5051,13 @@ Object.assign(CodemanApp.prototype, {
     const unresolvable = !!attachmentId && !filePath.startsWith('/');
     // A root-relative ref (`/docs/x.png`) resolves from the workspace root, as on GitHub, or from
     // the top of the worktree outside the workspace that the agent is in (#765).
-    const worktree = this.sessions.get(sessionId)?.outsideWorktree;
+    const session = this.sessions.get(sessionId);
+    const workingDir = typeof session?.workingDir === 'string' ? session.workingDir.replace(/\/+$/, '') : '';
+    const worktree = session?.outsideWorktree;
+    const worktreePath =
+      worktree?.outside === true && typeof worktree.path === 'string' ? worktree.path.replace(/\/+$/, '') : '';
     const rootPrefix =
-      worktree?.outside === true && this._isOutsideWorktreePath(filePath, sessionId)
-        ? `${worktree.path.replace(/\/+$/, '')}/`
-        : '';
+      worktreePath && this._isOutsideWorktreePath(filePath, sessionId) ? `${worktreePath}/` : '';
     // Workspace ref = no scheme, not protocol-relative (//host), not a fragment.
     const isWorkspaceRef = (ref) =>
       !!ref && !/^[a-z][a-z0-9+.-]*:/i.test(ref) && !ref.startsWith('//') && !ref.startsWith('#');
@@ -5064,16 +5066,21 @@ Object.assign(CodemanApp.prototype, {
     // marked percent-encodes destinations (`my image.png` arrives as
     // `my%20image.png`), so decode before the route encodes again, or file-raw
     // looks for a file literally named `my%20image.png`; a malformed escape
-    // keeps the ref as written. `.` and `..` segments are collapsed so the
-    // title reads `README.md`, not `docs/../README.md`; a `..` that climbs
-    // past the start is kept and left for the server to refuse.
-    const resolveRef = (ref) => {
-      let rel = ref.split('#')[0].split('?')[0];
+    // keeps the ref as written.
+    const stripAndDecode = (ref) => {
+      const bare = ref.split('#')[0].split('?')[0];
       try {
-        rel = decodeURIComponent(rel);
+        return decodeURIComponent(bare);
       } catch {
         /* malformed escape: keep the ref as written */
+        return bare;
       }
+    };
+    // `.` and `..` segments are collapsed so the title reads `README.md`, not
+    // `docs/../README.md`; a `..` that climbs past the start is kept and left
+    // for the server to refuse.
+    const resolveRef = (ref) => {
+      const rel = stripAndDecode(ref);
       const parts = [];
       for (const seg of (rel.startsWith('/') ? rootPrefix + rel.slice(1) : dir + rel).split('/')) {
         if (seg === '.' || (seg === '' && parts.length)) continue;
@@ -5081,6 +5088,31 @@ Object.assign(CodemanApp.prototype, {
         else parts.push(seg);
       }
       return parts.join('/');
+    };
+    const isUnderHostDir = (candidate, base) => !!base && base.startsWith('/') && candidate.startsWith(`${base}/`);
+    const resolveHostAbsoluteRef = (ref) => {
+      const decoded = stripAndDecode(ref);
+      if (!decoded.startsWith('/')) return null;
+      // Collapse `.`, `..` and repeated slashes before matching the root so
+      // `/tmp/../../etc/passwd` cannot pose as a `/tmp/...` host path.
+      const parts = [];
+      for (const seg of decoded.split('/')) {
+        if (seg === '.' || seg === '') continue;
+        if (seg === '..') {
+          if (parts.length) parts.pop();
+        } else {
+          parts.push(seg);
+        }
+      }
+      const normalized = `/${parts.join('/')}`;
+      if (
+        SPACED_PATH_ROOT.test(normalized) ||
+        isUnderHostDir(normalized, workingDir) ||
+        isUnderHostDir(normalized, worktreePath)
+      ) {
+        return normalized;
+      }
+      return null;
     };
     for (const img of root.querySelectorAll('img[src]')) {
       const src = img.getAttribute('src') || '';
@@ -5102,7 +5134,12 @@ Object.assign(CodemanApp.prototype, {
         continue;
       }
       a.className = 'rv-path';
-      a.dataset.path = resolveRef(href);
+      // A Markdown destination such as `/docs/guide.md` follows GitHub's
+      // workspace-root convention. A host path such as `/mnt/c/.../clip.wav`
+      // (or a path under this session's workspace or followed worktree) keeps
+      // its leading slash so openFilePreview routes it through workspace reads
+      // or the guarded external attachment flow.
+      a.dataset.path = resolveHostAbsoluteRef(href) || resolveRef(href);
       a.dataset.sessionId = sessionId;
       a.setAttribute('href', '#');
       a.removeAttribute('target');
