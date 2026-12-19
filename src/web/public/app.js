@@ -3311,7 +3311,10 @@ class CodemanApp {
     let match = null;
     for (const message of messages) {
       const { text } = message;
-      if (message.role !== 'assistant' || typeof text !== 'string') continue;
+      // Sidebar file tabs can come from a Markdown link in a user prompt as well
+      // as an assistant reply. Keep inline label lookups assistant-only so a user
+      // prompt with the same label never makes an assistant link ambiguous.
+      if ((message.role !== 'assistant' && !(sidebar && message.role === 'user')) || typeof text !== 'string') continue;
       if (sidebar && !containsFilename(text)) {
         // Markdown destinations can URI-encode the filename. Leave Markdown
         // escapes and HTML entities to the renderer when present.
