@@ -1217,6 +1217,7 @@ class CodemanApp {
     // the setting before the first shell session swaps in the terminal bar.
     const _kbSettings = this.loadAppSettingsFromStorage();
     KeyboardAccessoryBar.setMode(_kbSettings.extendedKeyboardBar ? 'extended' : 'simple');
+    KeyboardAccessoryBar.setPinned(_kbSettings.keepKeyboardBarVisible);
     this.applyHeaderVisibilitySettings();
     this.restorePlanUsageChip();
     this.applySkin();

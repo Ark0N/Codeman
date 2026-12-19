@@ -781,6 +781,9 @@
     'With CJK Input on, keep typed text in the field until Enter instead of sending it as you type, so you can scroll the terminal and edit before sending. Autocorrect is on in this mode.':
       '开启中日韩输入后，输入的文字会保留在输入框中，直到按下 Enter 才发送，而不是边输入边发送，这样可以先滚动终端、编辑后再发送。此模式下会开启自动更正。',
     'Extended Keyboard Bar': '扩展键盘栏',
+    'Keep Keyboard Bar Visible': '保持键盘栏可见',
+    'Show the keyboard bar with no on-screen keyboard open, for a hardware keyboard whose Esc does not reach the terminal. Screens 768px and wider.':
+      '即使没有打开屏幕键盘也显示键盘栏，适用于 Esc 键无法传到终端的硬件键盘。仅限 768px 及以上宽度的屏幕。',
     'Gesture Control (beta)': '手势控制（测试版）',
     'Wheel Scrolls Local History': '滚轮滚动本地历史',
     'History Reload Button': '历史重新加载按钮',
