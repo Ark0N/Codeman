@@ -500,6 +500,99 @@ describe('Codex terminal response link matching', () => {
       )
     ).toBeNull();
   });
+
+  it('recovers a sidebar file tab destination from a user prompt, including abbreviated and encoded names', () => {
+    const app = appForTranscript();
+    const path = '/mnt/c/work/clips/clip-0002.wav';
+    expect(
+      app._findCodexResponseFile(
+        [{ role: 'user', text: `[clip-0002.wav](${path})` }],
+        'clip-0002.wav',
+        'codex-session',
+        true
+      )
+    ).toBe(path);
+    expect(
+      app._findCodexResponseFile([{ role: 'user', text: `[clip](${path})` }], 'clip-…02.wav', 'codex-session', true)
+    ).toBe(path);
+    expect(
+      app._findCodexResponseFile(
+        [{ role: 'user', text: '[clip](file:///mnt/c/work/clips/my%20clip.wav)' }],
+        'my clip.wav',
+        'codex-session',
+        true
+      )
+    ).toBe('/mnt/c/work/clips/my clip.wav');
+  });
+
+  it('treats matching user and assistant sidebar links as one path and conflicting ones as ambiguous', () => {
+    const app = appForTranscript();
+    const path = '/mnt/c/work/clips/clip-0002.wav';
+    expect(
+      app._findCodexResponseFile(
+        [
+          { role: 'user', text: `[clip](${path})` },
+          { role: 'assistant', text: `[clip](file://${path})` },
+        ],
+        'clip-0002.wav',
+        'codex-session',
+        true
+      )
+    ).toBe(path);
+    expect(
+      app._findCodexResponseFile(
+        [
+          { role: 'user', text: `[clip](${path})` },
+          { role: 'assistant', text: '[clip](/mnt/c/work/other/clip-0002.wav)' },
+        ],
+        'clip-0002.wav',
+        'codex-session',
+        true
+      )
+    ).toBeNull();
+  });
+
+  it('keeps inline label lookups assistant-only and ignores non-user/non-assistant roles on sidebar tabs', () => {
+    const app = appForTranscript();
+    const path = '/mnt/c/work/clips/clip-0002.wav';
+    expect(
+      app._findCodexResponseFile([{ role: 'user', text: `[Audio clip](${path})` }], 'Audio clip', 'codex-session')
+    ).toBeNull();
+    expect(
+      app._findCodexResponseFile(
+        [
+          { role: 'user', text: '[Audio clip](/mnt/c/work/other/clip.wav)' },
+          { role: 'assistant', text: `[Audio clip](${path})` },
+        ],
+        'Audio clip',
+        'codex-session'
+      )
+    ).toBe(path);
+    expect(
+      app._findCodexResponseFile(
+        [{ role: 'system', text: `[clip-0002.wav](${path})` }],
+        'clip-0002.wav',
+        'codex-session',
+        true
+      )
+    ).toBeNull();
+  });
+
+  it('hands a user-authored sidebar file tab destination to openFilePreview without forwarding', async () => {
+    const app = appForTranscript();
+    const sessionId = 'codex-session';
+    const path = '/mnt/c/work/clips/clip-0002.wav';
+    const clicked = { label: 'clip-0002.wav', row: 1, start: 1, end: 14, sidebar: true };
+    app._codexResponseMessages = async () => [{ role: 'user', text: `[clip-0002.wav](${path})` }];
+    app._codexTerminalLinkLabel = () => clicked;
+    app.openFilePreview = vi.fn();
+    const forward = vi.fn();
+
+    await app._openCodexTerminalResponseFile({}, sessionId, { clientX: 0, clientY: 0 }, clicked, () => true, forward);
+
+    expect(app.openFilePreview).toHaveBeenCalledWith(path, sessionId, null, { dock: true });
+    expect(forward).not.toHaveBeenCalled();
+  });
 });
 
 describe('response viewer modes', () => {
