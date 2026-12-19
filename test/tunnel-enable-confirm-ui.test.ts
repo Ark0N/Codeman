@@ -79,7 +79,7 @@ async function boot(
       isMobile: () => false, isTouchDevice: () => false,
     };
     var KeyboardHandler = {}, SwipeHandler = {}, DeepgramProvider = {}, NotificationManager = function () {};
-    var KeyboardAccessoryBar = { setMode() {} };
+    var KeyboardAccessoryBar = { setMode() {}, setPinned() {} };
     var VoiceInput = { _getDeepgramConfig: () => ({}), _saveDeepgramConfig() {}, refreshClaudeStatus: () => Promise.resolve() };
     var FocusTrap = function () { this.activate = () => {}; this.deactivate = () => {}; };
     var DEFAULT_VOICE_KEYTERMS = '';`,

@@ -14446,6 +14446,19 @@ body.touch-device.cjk-input-visible .main {
   will-change: transform;
 }
 
+/* keepKeyboardBarVisible (KeyboardAccessoryBar.setPinned): with no on-screen keyboard
+   up, the bar takes its own row above the toolbar, so the terminal shrinks instead of
+   being covered. With the keyboard up, the floating rules above apply as before. */
+body.keyboard-bar-pinned:not(.keyboard-visible) .keyboard-accessory-bar.visible {
+  position: relative;
+  top: auto;
+  right: auto;
+  bottom: auto;
+  left: auto;
+  transform: none;
+  flex: 0 0 auto;
+}
+
 .accessory-btn {
   display: inline-flex;
   align-items: center;

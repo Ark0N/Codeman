@@ -22,6 +22,10 @@
  *   Ctrl+C/D/Z/R/L/A/E/W/U/K reachable without a button per chord. It resets on
  *   use, on a second tap, on any other accessory key, on a session switch
  *   (refreshForActiveSession) and when the keyboard is dismissed (hide).
+ *   The bar normally follows the on-screen keyboard. keepKeyboardBarVisible
+ *   (per-device, setPinned) keeps it on screen at 768px and wider, in its own row
+ *   above the toolbar. That is for a hardware keyboard: the on-screen keyboard never
+ *   opens, and Android often takes a hardware Esc as Back before the page sees it.
  * - PathPicker (singleton object) — Lazy server-side file/folder browser shared
  *   by Link Existing and the extended mobile keyboard bar.
  *
@@ -893,6 +897,10 @@ const KeyboardAccessoryBar = {
   _baseMode: 'simple',
   // One-shot Ctrl modifier (shell bar only). See handleAction('ctrl').
   _ctrlArmed: false,
+  // keepKeyboardBarVisible as last applied, and whether it holds at this width.
+  _pinSetting: false,
+  _pinned: false,
+  _pinResizeBound: false,
   // Prompt drafts intentionally stay in memory: prompts routinely contain secrets,
   // so persistence would need the same treatment as the 0600 intent store.
   _composerDrafts: new Map(),
@@ -1074,6 +1082,30 @@ const KeyboardAccessoryBar = {
     if (toolbar && toolbar.parentNode) {
       toolbar.parentNode.insertBefore(this.element, toolbar);
     }
+  },
+
+  /** Keep the bar on screen without the on-screen keyboard (keepKeyboardBarVisible).
+   *  Applies from 768px wide (getDeviceType() 'desktop'): narrower layouts pin the
+   *  toolbar to the bottom of the screen, where an in-flow bar has no row to take.
+   *  Re-checked on every resize, so rotating a tablet across 768px follows. */
+  setPinned(on) {
+    this._pinSetting = !!on;
+    if (this._pinSetting && !this._pinResizeBound && typeof window !== 'undefined') {
+      this._pinResizeBound = true;
+      window.addEventListener('resize', () => this._syncPinned());
+    }
+    this._syncPinned();
+  },
+
+  _syncPinned() {
+    if (!this.element) return;
+    const pinned = this._pinSetting && MobileDetection.getDeviceType() === 'desktop';
+    if (pinned === this._pinned) return;
+    this._pinned = pinned;
+    // The class gives the bar its own row (styles.css); without it the bar floats.
+    document.body.classList.toggle('keyboard-bar-pinned', pinned);
+    if (pinned) this.show();
+    else if (!(typeof KeyboardHandler !== 'undefined' && KeyboardHandler.keyboardVisible)) this.hide();
   },
 
   /** Pick the layout the user wants for AGENT sessions ('simple' | 'extended',
@@ -1866,7 +1898,8 @@ const KeyboardAccessoryBar = {
     // to modify, and a modifier the user can no longer see must not survive
     // to the next time they open the keyboard.
     this.clearCtrl();
-    if (this.element) {
+    // A pinned bar stays when the on-screen keyboard closes (setPinned).
+    if (this.element && !this._pinned) {
       this.element.classList.remove('visible');
     }
   }
