@@ -1273,7 +1273,9 @@ describe('install.sh multi-user guidance and reconfiguration', () => {
         cat "$HOME/${unit}"
         echo 'BACKUP'
         backup=$(ls -1 "$HOME/.codeman/service-backup/codeman-web.service."* | head -n 1)
-        stat -c '%a' "$HOME/.codeman/service-backup" "$backup"
+        for p in "$HOME/.codeman/service-backup" "$backup"; do
+          stat -c '%a' "$p" 2>/dev/null || stat -f '%Lp' "$p"
+        done
         grep -c 'CODEMAN_ALLOWED_HOSTS' "$backup"
       `,
       {
@@ -1459,6 +1461,8 @@ describe('install.sh multi-user guidance and reconfiguration', () => {
           '    <key>ALSO_COMMENTED</key><string>y</string> -->',
           '    <key>CODEMAN_ALLOWED_HOSTS</key>',
           '    <string>a.example&amp;b</string>',
+          '    <key>MULTILINE</key>',
+          '    <string>\tfirst line\nsecond line</string>',
           '  </dict>',
           '  <key>WorkingDirectory</key><string>/x</string>',
           '</dict></plist>',
@@ -1467,11 +1471,15 @@ describe('install.sh multi-user guidance and reconfiguration', () => {
     );
     const [log, rest] = output.split('SERVICE FILE\n');
     const [plist, backup] = rest.split('BACKUP\n');
-    expect(log).toContain('Keeping your own service settings: NODE_ENV CODEMAN_USERNAME CODEMAN_ALLOWED_HOSTS');
+    expect(log).toContain(
+      'Keeping your own service settings: NODE_ENV CODEMAN_USERNAME CODEMAN_ALLOWED_HOSTS MULTILINE'
+    );
     expect(log).not.toContain('COMMENTED');
+    expect(log).not.toContain('second line');
     expect(plist).toMatch(/<key>NODE_ENV<\/key>\s*<string>development<\/string>/);
     expect(plist).toMatch(/<key>CODEMAN_USERNAME<\/key>\s*<string>alice<\/string>/);
     expect(plist).toMatch(/<key>CODEMAN_ALLOWED_HOSTS<\/key>\s*<string>a\.example&amp;b<\/string>/);
+    expect(plist).toContain('<key>MULTILINE</key>\n    <string>&#9;first line&#10;second line</string>');
     expect(plist).not.toContain('COMMENTED');
     expect(plist).not.toContain('ALSO_COMMENTED');
     expect(plist.match(/<key>PATH<\/key>/g)).toHaveLength(1);

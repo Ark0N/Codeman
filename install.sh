@@ -2550,6 +2550,7 @@ read_launchd_extra_environment() {
                 body = substr(body, RSTART + RLENGTH)
                 k = entry; sub(/^<key>/, "", k); sub(/<\/key>.*/, "", k)
                 v = entry; sub(/.*<string>/, "", v); sub(/<\/string>$/, "", v)
+                gsub(/\r/, "\\&#13;", v); gsub(/\n/, "\\&#10;", v); gsub(/\t/, "\\&#9;", v)
                 if (k !~ /^[A-Za-z_][A-Za-z0-9_]*$/ || index(managed, " " k " ")) continue
                 if (!(k in val)) order[++n] = k
                 val[k] = v
