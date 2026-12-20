@@ -98,6 +98,7 @@ import {
   isSustainedActivity,
   isPaneQuiet,
   watchingLabel,
+  watchingLabelAboveComposer,
   isAwaitingWorkers,
   isBlockedScreen,
   WATCHING_TAIL_LINES,
@@ -686,6 +687,7 @@ export class Session extends EventEmitter {
   private _watchingLineRe: RegExp | null | undefined = undefined;
   /** Resolved with the pattern above: how many rows at the foot of the screen to search. */
   private _watchingWindow = WATCHING_TAIL_LINES;
+  private _watchingAboveComposer = false;
   /** Lazily compiled `capabilities.workDetect.awaitingLine`. See _awaitingLinePattern(). */
   private _awaitingLineRe: RegExp | null | undefined = undefined;
   /** Lazily compiled `capabilities.workDetect.blockedLine`. See _blockedLinePattern(). */
@@ -4036,7 +4038,17 @@ export class Session extends EventEmitter {
     if (!pattern) return;
     // `null` is "the screen could not be read". That is no evidence either way, so the
     // label falls to null (and the change is announced below like any other).
-    const label = paneText === null ? null : watchingLabel(paneText, pattern, this._watchingWindow);
+    const label =
+      paneText === null
+        ? null
+        : (watchingLabel(paneText, pattern, this._watchingWindow) ??
+          (this._watchingAboveComposer
+            ? watchingLabelAboveComposer(
+                paneText,
+                pattern,
+                getCli(this.mode)?.capabilities.workDetect?.promptGlyph ?? '❯'
+              )
+            : null));
     if (label === this._watching) return;
     this._watching = label;
     // ⚠️ This CHANGES while the session's status does not, so it needs an event of its
@@ -4064,6 +4076,7 @@ export class Session extends EventEmitter {
       const detect = getCli(this.mode)?.capabilities.workDetect;
       this._watchingLineRe = detect?.watchingLine ? compileVersionRegex(detect.watchingLine) : null;
       this._watchingWindow = detect?.watchingLines ?? WATCHING_TAIL_LINES;
+      this._watchingAboveComposer = detect?.watchingAboveComposer === true;
     }
     return this._watchingLineRe;
   }
@@ -4239,6 +4252,16 @@ export class Session extends EventEmitter {
       return;
     }
     if (!isPaneQuiet(this._lastActivityAt, Date.now())) {
+      // Refresh watching/blocked/model state on the same slow probe cadence while a
+      // busy pane keeps ticking (e.g. Codex updating "Waiting for background terminal
+      // (2h 08m 11s ...)" once per second never pauses for IDLE_SILENCE_MS).
+      if (
+        this._isWorking &&
+        this._watchingLinePattern() &&
+        Date.now() - this._lastPaneProbeAt >= PANE_PROBE_RECHECK_MS
+      ) {
+        this._probePaneWorking();
+      }
       this.activityTimeout = setTimeout(() => this._confirmIdle(), IDLE_RECHECK_MS);
       return; // stays _awaitingIdleConfirmation, so ❯ redraws do not pile up timers
     }

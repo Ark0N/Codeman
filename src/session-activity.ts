@@ -160,6 +160,54 @@ export function watchingLabel(
 }
 
 /**
+ * How many non-blank rows immediately above the composer (`promptGlyph`)
+ * `watchingLabelAboveComposer()` searches. Covers the composer's top border, an optional
+ * banner (e.g. `New activity`), 1-2 indented detail lines (`└ <cmd>`), and the status or
+ * background-terminal row itself, without reaching deep into older transcript scrollback.
+ */
+export const WATCHING_ABOVE_COMPOSER_ROWS = 5;
+
+/**
+ * Fallback companion to `watchingLabel()` for CLIs (such as Codex) whose background-work
+ * row sits ABOVE the composer rather than on the last line of the screen.
+ *
+ * On narrow mobile terminals, Codex's status bar below the composer can wrap onto 3-4
+ * rows, pushing `Waiting for background terminal (...)` or `1 background terminal running`
+ * past the fixed bottom-of-screen `watchingLines` window. Anchoring on the last row that
+ * starts with `promptGlyph` keeps the search strictly bounded to the immediate chrome
+ * above the composer regardless of footer wrapping.
+ */
+export function watchingLabelAboveComposer(
+  paneText: string | null | undefined,
+  pattern: RegExp,
+  promptGlyph: string,
+  maxRowsAbove: number = WATCHING_ABOVE_COMPOSER_ROWS
+): string | null {
+  if (!paneText) return null;
+  const rows = stripAnsi(paneText)
+    .split('\n')
+    .map((row) => row.trimEnd())
+    .filter((row) => row !== '');
+  let composer = -1;
+  for (let i = rows.length - 1; i >= 0; i--) {
+    if (rows[i].replace(/^[\s│]+/, '').startsWith(promptGlyph)) {
+      composer = i;
+      break;
+    }
+  }
+  if (composer < 0) return null;
+  const start = Math.max(0, composer - Math.max(1, maxRowsAbove));
+  for (let i = composer - 1; i >= start; i--) {
+    pattern.lastIndex = 0;
+    const match = pattern.exec(rows[i]);
+    if (!match) continue;
+    const label = (match[1] ?? match[0]).trim().slice(0, MAX_WATCHING_LABEL_CHARS);
+    if (label) return label;
+  }
+  return null;
+}
+
+/**
  * How many non-blank rows at the foot of a pane capture `isBlockedScreen()` reads for a
  * CLI that declares no number of its own (`capabilities.workDetect.blockedLines`).
  */

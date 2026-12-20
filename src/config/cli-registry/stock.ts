@@ -805,9 +805,15 @@ const CODEX: CliEntry = {
     // such a pane read as WORKING before this field: a blocked screen now wins over it.
     workDetect: {
       promptGlyph: '›',
-      workingLine: '[Ee]sc to interrupt',
-      watchingLine: String.raw`^\s{0,4}(\d+ background terminals?) running · /ps to view · /stop to close$`,
-      watchingLines: 4,
+      // Wide panes print `... (40m 13s • esc to interrupt)`; narrow mobile panes (~46 cols)
+      // truncate `esc to interrupt` to `(40m 13s • es…` / `(2h 08m 11s •…` / `(48m 01s • esc to int…`,
+      // and ultra-narrow panes can cut `Waiting for background terminal (2h 08m…` before `•`.
+      workingLine: String.raw`[Ee]sc to interrupt|\((?:\d+h )?(?:\d+m )?\d+s •[a-zA-Z ]{0,16}…|(?:^|\n)Waiting for background(?: [a-z]{1,20})? \(\d+[hms]`,
+      // Matches both the post-turn background-terminal chip (full or narrow-ellipsized) and
+      // the live `Waiting for background terminal (...)` status header drawn above the composer.
+      watchingLine: String.raw`(?:^\s{0,4}(\d+ background terminals?) running · /ps(?: to view · /stop to close|[^\n]*…)$|^Waiting for background(?: [a-z]{1,20})?(?= \(\d+[hms]))`,
+      watchingLines: 8,
+      watchingAboveComposer: true,
       blockedLine: String.raw`(?:^|\n) {0,4}› \d\. [\s\S]*\n {2}(?:Press enter to confirm|tab (?:to add|or esc to clear) notes|enter continue)(?:[^\n]|\n {2}(?=[a-z←])){0,120}(?:cancel|interrupt|quit|back|answer|all)$`,
       blockedLines: 20,
       // The rows codex draws under an idle composer, tested one at a time by guarded
