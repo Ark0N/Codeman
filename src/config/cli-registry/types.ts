@@ -414,6 +414,14 @@ export interface CliCapabilities {
      */
     watchingLines?: number;
     /**
+     * When true, also search up to `WATCHING_ABOVE_COMPOSER_ROWS` non-blank rows
+     * immediately above the composer (`promptGlyph`) if the bottom `watchingLines`
+     * window did not match. Needed for CLIs like Codex whose background-work row sits
+     * above the composer while a wrapped status footer below it can exceed `watchingLines`
+     * on narrow mobile terminals.
+     */
+    watchingAboveComposer?: boolean;
+    /**
      * Source of a regex matching the row this CLI closes a turn with when it ended that
      * turn to WAIT for workers it started and will resume on its own once they finish,
      * e.g. Claude's `✻ Waiting for 1 dynamic workflow to finish`. A pane showing it counts

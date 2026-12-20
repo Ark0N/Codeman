@@ -17,9 +17,11 @@ import { getCli } from '../src/config/cli-registry/index.js';
 import { compileVersionRegex } from '../src/config/cli-registry/patterns.js';
 import {
   watchingLabel,
+  watchingLabelAboveComposer,
   WATCHING_TAIL_LINES,
   MAX_WATCHING_LABEL_CHARS,
   IDLE_SILENCE_MS,
+  PANE_PROBE_RECHECK_MS,
 } from '../src/session-activity.js';
 
 /** The registry's own patterns, which are what every consumer runs. */
@@ -469,5 +471,168 @@ describe('the registry pattern Claude declares', () => {
     // Plan-usage and context figures live one row above the footer and carry numbers.
     const statusLine = '  ~/innovi/gtd-board [main] Opus 5 (1M context) high ctx: 10% 5h: 48% (32m) 7d: 15% (6d10h)';
     expect(CLAUDE_WATCHING.test(statusLine)).toBe(false);
+  });
+});
+
+describe('Codex Waiting for background & narrow-pane watching detection (codex-cli 0.179)', () => {
+  const RULE = '─'.repeat(46);
+
+  const CODEX_WAITING_BG_NARROW_46 = [
+    '    ▸ Ran 6 commands',
+    'Waiting for background terminal (2h 08m 11s •…',
+    '  └ d=temp/w3full1220_1430; b=war3map/build;…',
+    RULE,
+    '› Ask Codex to do anything',
+    RULE,
+    '  GPT-6.3-Astra high · /mnt/d/Syn/ORPG项目总包',
+    '  · 规划项目美术极致优化方案',
+    '  ← for agents       ⚠ 1 warning · f2 to view',
+    '',
+  ].join('\n');
+
+  const CODEX_WAITING_BG_NARROW_ES = [
+    '    ▸ 6 tool calls · Ran ssh w3y3',
+    'Waiting for background terminal (40m 13s • es…',
+    '  └ python3 temp/rob20/staged.py shots --run…',
+    RULE,
+    '› Ask Codex to do anything',
+    RULE,
+    '  GPT-6.3-Astra medium · /mnt/d/Syn/W3Y3生存项',
+    '  目 · 设计极限鲁棒性测试方案',
+    '  ← for agents       ⚠ 1 warning · f2 to view',
+    '',
+  ].join('\n');
+
+  const CODEX_WAITING_BG_WIDE = [
+    '    ▸ Ran 6 commands',
+    'Waiting for background terminal (40m 13s • esc to interrupt)',
+    '  └ python3 temp/rob20/staged.py shots --run all',
+    '─'.repeat(100),
+    '› Ask Codex to do anything',
+    '─'.repeat(100),
+    '  GPT-6.3-Astra medium · /mnt/d/Syn/W3Y3生存项目 · 设计极限鲁棒性测试方案',
+    '  ← for agents · ? for shortcuts                          ⚠ 1 warning · f2 to view',
+    '',
+  ].join('\n');
+
+  const CODEX_WAITING_BG_DEEP_FOOTER = [
+    '    ▸ Ran 12 commands',
+    'Waiting for background terminal (2h 43m 02s •…',
+    '  └ python3 temp/auto_boss.py --dual',
+    '    New activity · ↓ Back to bottom · esc',
+    RULE,
+    '› Ask Codex to do anything',
+    RULE,
+    '  GPT-6.3-Astra medium · /mnt/d/Syn/ORPG项目总',
+    '  包 · 优化 AutoBOSS 并双开通关测试 · Main',
+    '  [default]',
+    '  New activity · enter/esc latest    ⚠ 1 · f2',
+    '',
+  ].join('\n');
+
+  const CODEX_BG_CHIP_NARROW_TRUNCATED = [
+    '• Done.',
+    '  1 background terminal running · /ps to vie…',
+    RULE,
+    '› Ask Codex to do anything',
+    RULE,
+    '  GPT-6.3-Astra high · /mnt/d/Syn/ORPG项目总包',
+    '  ← for agents       ⚠ 1 warning · f2 to view',
+    '',
+  ].join('\n');
+
+  const CODEX_WAITED_PROSE = [
+    '• Waited for background terminal: done',
+    '  Waiting for background terminal (5s • esc to interrupt)',
+    RULE,
+    '› Ask Codex to do anything',
+    RULE,
+    '  GPT-6.3-Astra medium · /mnt/d/Syn/W3Y3生存项目',
+    '  ← for agents · ? for shortcuts',
+    '',
+  ].join('\n');
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('matches Waiting for background terminal on wide and narrow 46-col panes', () => {
+    expect(watchingLabel(CODEX_WAITING_BG_WIDE, CODEX_WATCHING, CODEX_TAIL)).toBe('Waiting for background terminal');
+    expect(watchingLabel(CODEX_WAITING_BG_NARROW_46, CODEX_WATCHING, CODEX_TAIL)).toBe(
+      'Waiting for background terminal'
+    );
+    expect(watchingLabel(CODEX_WAITING_BG_NARROW_ES, CODEX_WATCHING, CODEX_TAIL)).toBe(
+      'Waiting for background terminal'
+    );
+    expect(watchingLabel(CODEX_BG_CHIP_NARROW_TRUNCATED, CODEX_WATCHING, CODEX_TAIL)).toBe('1 background terminal');
+  });
+
+  it('uses composer-anchored lookup when a deeply wrapped narrow footer pushes the row past watchingLines', () => {
+    // 10 non-blank rows from bottom -> past watchingLines=8, but only 4 rows above `›`.
+    expect(watchingLabel(CODEX_WAITING_BG_DEEP_FOOTER, CODEX_WATCHING, CODEX_TAIL)).toBeNull();
+    expect(watchingLabelAboveComposer(CODEX_WAITING_BG_DEEP_FOOTER, CODEX_WATCHING, '›')).toBe(
+      'Waiting for background terminal'
+    );
+  });
+
+  it('rejects indented transcript prose and past-tense Waited lines', () => {
+    expect(watchingLabel(CODEX_WAITED_PROSE, CODEX_WATCHING, CODEX_TAIL)).toBeNull();
+    expect(watchingLabelAboveComposer(CODEX_WAITED_PROSE, CODEX_WATCHING, '›')).toBeNull();
+  });
+
+  it('keeps Codex busy + watching on narrow Waiting for background panes and clears when finished', () => {
+    vi.useFakeTimers();
+    let screen = CODEX_WAITING_BG_NARROW_46;
+    const session = withFakePane(() => screen, 'codex');
+    const changes: Array<string | null> = [];
+    session.on('watchingChanged', () => changes.push(session.watching));
+
+    runAndSettle(session, CODEX_COMPOSER_REPAINT);
+
+    expect(session.status).toBe('busy');
+    expect(session.watching).toBe('Waiting for background terminal');
+    expect(changes).toEqual(['Waiting for background terminal']);
+
+    // Deeply wrapped footer (10 rows from bottom) still keeps watching via composer fallback.
+    screen = CODEX_WAITING_BG_DEEP_FOOTER;
+    vi.advanceTimersByTime(PANE_PROBE_RECHECK_MS);
+    expect(session.status).toBe('busy');
+    expect(session.watching).toBe('Waiting for background terminal');
+
+    // Turn finishes: both busy and watching clear cleanly.
+    screen = CODEX_STOPPED;
+    vi.advanceTimersByTime(PANE_PROBE_RECHECK_MS);
+    expect(session.status).toBe('idle');
+    expect(session.watching).toBeNull();
+    expect(changes).toEqual(['Waiting for background terminal', null]);
+  });
+
+  it('refreshes session.watching during continuous 1s timer ticks without waiting for pane silence', () => {
+    vi.useFakeTimers();
+    let screen = CODEX_WAITING_BG_WIDE.replace(
+      'Waiting for background terminal (40m 13s • esc to interrupt)',
+      'Working (5s • esc to interrupt)'
+    );
+    const session = withFakePane(() => screen, 'codex');
+    const changes: Array<string | null> = [];
+    session.on('watchingChanged', () => changes.push(session.watching));
+
+    // Enter busy state with normal working header (watching = null).
+    for (let i = 0; i < 3; i++) {
+      feed(session, CODEX_COMPOSER_REPAINT);
+      vi.advanceTimersByTime(1000);
+    }
+    expect(session.status).toBe('busy');
+    expect(session.watching).toBeNull();
+
+    // Codex switches to Waiting for background terminal and keeps ticking once per second.
+    screen = CODEX_WAITING_BG_NARROW_ES;
+    for (let i = 0; i < 6; i++) {
+      feed(session, `\x1b[24;34H40m ${14 + i}s`);
+      vi.advanceTimersByTime(1000);
+    }
+    expect(session.status).toBe('busy');
+    expect(session.watching).toBe('Waiting for background terminal');
+    expect(changes).toEqual(['Waiting for background terminal']);
   });
 });

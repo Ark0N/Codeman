@@ -412,6 +412,9 @@ const capabilitiesSchema = z
         // Bounded hard: this is how far up the screen a config file may push the search,
         // and every row it adds is one more row the agent itself may be able to write.
         watchingLines: z.number().int().min(1).max(8).optional(),
+        // For CLIs like Codex whose background-work row sits above the composer while the
+        // footer below the composer may wrap onto 3-4 rows on narrow mobile panes.
+        watchingAboveComposer: z.boolean().optional(),
         // Same guard again: tested against a pane row every time a session settles.
         awaitingLine: z
           .string()
@@ -475,6 +478,10 @@ const capabilitiesSchema = z
       .refine(
         (v) => v.watchingLines === undefined || v.watchingLine !== undefined,
         'watchingLines has nothing to bound without a watchingLine'
+      )
+      .refine(
+        (v) => v.watchingAboveComposer === undefined || v.watchingLine !== undefined,
+        'watchingAboveComposer has nothing to search without a watchingLine'
       )
       .refine(
         (v) => v.blockedLines === undefined || v.blockedLine !== undefined,
