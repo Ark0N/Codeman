@@ -278,7 +278,6 @@
     'Split right': '右半屏',
     'Split top': '上半屏',
     'Split bottom': '下半屏',
-    'Drag to resize': '拖动调整大小',
     'No previewable files in the latest response.': '最新回复中没有可预览的文件。',
     'Unable to load response files': '无法加载回复中的文件',
     'Discard unsaved changes?': '放弃未保存的更改？',
