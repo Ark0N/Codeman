@@ -1,7 +1,8 @@
 /**
  * @fileoverview Subagent panel (discovery, detail view, kill), subagent parent tracking,
  * agent teams (teammate badges), project insights (bash tool tracking),
- * file browser (directory tree, preview), log viewer (floating file streamers),
+ * file browser (directory tree, preview, and the Markdown "Open in new tab" URL of the
+ * file preview tab, `/file-preview`), log viewer (floating file streamers),
  * image popups (auto-popup for screenshots), mux sessions, monitor panel,
  * token statistics, toast notifications, and system stats.
  * Includes 19 SSE handlers for tasks, mux, bash tools, subagents, and images.
@@ -4211,6 +4212,8 @@ Object.assign(CodemanApp.prototype, {
     overlay.classList.add('visible');
     this._applyFilePreviewExpanded();
     titleEl.textContent = filePath;
+    // A file preview tab is named after its file, as a raw file tab would be.
+    if (this.isFilePreviewPage) document.title = filePath.split('/').pop() || filePath;
     bodyEl.innerHTML = '<div class="binary-message">Loading...</div>';
     footerEl.textContent = '';
 
@@ -4267,13 +4270,18 @@ Object.assign(CodemanApp.prototype, {
       : folderFile
         ? `/api/sessions/${sessionId}/folders/${encodeURIComponent(folderFile.folderId)}/files/${encodeURIComponent(folderFile.name)}`
         : null;
-    this.filePreviewDetachUrl = CodemanBase.url(
-      byIdBase
-        ? `${byIdBase}/${officeDoc ? 'preview' : 'raw'}`
-        : officeDoc
-          ? `/api/sessions/${sessionId}/file-preview?path=${encodeURIComponent(filePath)}`
-          : `/api/sessions/${sessionId}/file-raw?path=${encodeURIComponent(filePath)}`
-    );
+    // Markdown is the exception: its raw bytes are source text (or a download),
+    // while the overlay shows a rendered document, so it detaches to a file
+    // preview tab that renders it with this same code.
+    this.filePreviewDetachUrl = MARKDOWN_EXTS.has(ext)
+      ? this._filePreviewPageUrl(filePath, sessionId, attachmentId, folderFile)
+      : CodemanBase.url(
+          byIdBase
+            ? `${byIdBase}/${officeDoc ? 'preview' : 'raw'}`
+            : officeDoc
+              ? `/api/sessions/${sessionId}/file-preview?path=${encodeURIComponent(filePath)}`
+              : `/api/sessions/${sessionId}/file-raw?path=${encodeURIComponent(filePath)}`
+        );
     if (detachBtn) detachBtn.hidden = false;
 
     // Registered attachment: render straight from its by-id routes — images and
@@ -4603,6 +4611,9 @@ Object.assign(CodemanApp.prototype, {
     grid.index = index;
     grid.lastIndex = index;
     this._updateFolderPreviewNav(null);
+    // In a file preview tab the grid sits over the preview, so step aside for the
+    // file. Hidden, not closed: the preview's prev/next still page this folder.
+    if (this.isFilePreviewPage) this.$('folderGridOverlay')?.classList.remove('visible');
   },
 
   /** Page through the open folder from its preview (‹ › buttons, ←/→). */
@@ -4761,7 +4772,8 @@ Object.assign(CodemanApp.prototype, {
   openFolderOfPreview() {
     const target = this.filePreviewFolderTarget;
     if (!target) return;
-    this.closeFilePreview();
+    // A file preview tab keeps its preview: the grid opens over it there.
+    if (!this.isFilePreviewPage) this.closeFilePreview();
     this.openFolderGrid(target.dir, target.sessionId);
   },
 
@@ -4854,6 +4866,24 @@ Object.assign(CodemanApp.prototype, {
     this.filePreviewDetachUrl = '';
     const detachBtn = this.$('filePreviewDetachBtn');
     if (detachBtn) detachBtn.hidden = true;
+  },
+
+  /**
+   * URL of a file preview tab (`/file-preview`, app.js `_initFilePreviewPage()`)
+   * for what the overlay is showing. It names the source the overlay already
+   * resolved (a workspace path, a registered attachment id, or a folder grant
+   * plus a file name), never a new one, so the tab reads exactly the bytes the
+   * overlay read, through the same session-scoped routes. `path` is kept beside
+   * an id because the rendered document resolves its relative refs from it.
+   */
+  _filePreviewPageUrl(filePath, sessionId, attachmentId, folderFile) {
+    const params = { session: sessionId, path: filePath };
+    if (attachmentId) params.attachment = attachmentId;
+    else if (folderFile) Object.assign(params, { folder: folderFile.folderId, name: folderFile.name });
+    const query = Object.entries(params)
+      .map(([key, value]) => `${key}=${encodeURIComponent(value)}`)
+      .join('&');
+    return CodemanBase.url(`/file-preview?${query}`);
   },
 
   /**

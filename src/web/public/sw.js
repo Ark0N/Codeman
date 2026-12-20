@@ -4,7 +4,8 @@
  * App-shell caching: on install, precaches the core UI assets so the app
  * launches instantly and works offline (or on flaky connections). Uses a
  * network-first strategy for navigation and API calls, cache-first for
- * static assets.
+ * static assets. Not cached at all: `/api/`, `/html-view/` and the file
+ * preview tab (`/file-preview`, one page per file).
  *
  * Push notifications: receives push events from the Codeman server (via
  * web-push library) and displays OS-level notifications. Handles notification
@@ -105,6 +106,10 @@ self.addEventListener('fetch', (event) => {
   // revokes; caching a popped-out page here would let the offline fallback
   // serve it after the capability is gone.
   if (request.url.includes('/html-view/')) return;
+  // A file preview tab (`/file-preview?session=...&path=...`) is one page per
+  // file: caching each one only fills the cache, and an offline copy would be
+  // an app shell with nothing it can load.
+  if (new URL(request.url).pathname === B('/file-preview')) return;
 
   event.respondWith(
     fetch(request)
