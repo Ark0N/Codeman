@@ -2364,14 +2364,70 @@ xml_unescape() {
     printf '%s' "$1" | sed -e 's/&lt;/</g' -e 's/&gt;/>/g' -e 's/&amp;/\&/g'
 }
 
+# Quote a raw systemd Environment= value for Environment="KEY=value" without
+# interpreting escapes other than keeping backslash pairs verbatim; escapes
+# bare double quotes and a trailing lone backslash. Reads stdin so awk never
+# treats the value as a variable assignment or file operand.
+systemd_env_quote_raw() {
+    printf '%s\n' "$1" | awk '
+        {
+            out = ""
+            n = length($0)
+            for (i = 1; i <= n; i++) {
+                c = substr($0, i, 1)
+                if (c == "\\") {
+                    if (i < n) {
+                        out = out c substr($0, i + 1, 1)
+                        i++
+                    } else {
+                        out = out "\\\\"
+                    }
+                } else if (c == "\"") {
+                    out = out "\\\""
+                } else {
+                    out = out c
+                }
+            }
+            print out
+        }
+    '
+}
+
+# Join systemd backslash-continued lines before parsing (stripping trailing CR,
+# preserving standalone comments, and skipping comments inside a continuation).
+join_systemd_lines() {
+    awk '
+        function trailing_bs(s,   i, n) {
+            n = 0
+            for (i = length(s); i >= 1 && substr(s, i, 1) == "\\"; i--) n++
+            return n
+        }
+        {
+            sub(/\r$/, "")
+            if (!cont && $0 ~ /^[[:space:]]*[#;]/) { print; next }
+            if (cont && $0 ~ /^[[:space:]]*[#;]/) next
+            buf = cont ? buf " " $0 : $0
+            if (trailing_bs(buf) % 2 == 1) {
+                buf = substr(buf, 1, length(buf) - 1)
+                cont = 1
+            } else {
+                print buf
+                buf = ""
+                cont = 0
+            }
+        }
+        END { if (cont) print buf }
+    ' "$1"
+}
+
 # Read one assignment from the unit's Environment= directives. Each line can
 # hold several assignments. Quotes are removed wherever they sit in a word, as
 # systemd does (KEY="a b" and "KEY=a b" are the same assignment); backslash
-# escapes inside quotes are kept for systemd_env_unescape, and a line whose
-# quote never closes assigns nothing. Later assignments and empty directives
-# override earlier values. The unit is read as data.
+# escapes inside and outside quotes are kept for systemd_env_unescape, and a
+# line whose quote never closes assigns nothing. Later assignments and empty
+# directives override earlier values. The unit is read as data.
 read_systemd_environment() {
-    awk -v key="$2=" '
+    join_systemd_lines "$1" | awk -v key="$2=" '
         /^[[:space:]]*Environment[[:space:]]*=/ {
             line = $0
             sub(/^[[:space:]]*Environment[[:space:]]*=[[:space:]]*/, "", line)
@@ -2384,6 +2440,7 @@ read_systemd_environment() {
                     if (c == q) { q = ""; continue }
                     word = word c; continue
                 }
+                if (c == "\\" && i < n) { word = word c substr(line, i + 1, 1); inword = 1; i++; continue }
                 if (c == "\"" || c == "\047") { q = c; inword = 1; continue }
                 if (c ~ /[[:space:]]/) {
                     if (inword && index(word, key) == 1) value = substr(word, length(key) + 1)
@@ -2393,7 +2450,143 @@ read_systemd_environment() {
             }
         }
         END { print value }
+    '
+}
+
+# Settings the installer writes into the service itself. Everything else a
+# previous unit or plist carried (CODEMAN_USERNAME, CODEMAN_ALLOWED_HOSTS, an
+# EnvironmentFile=, a proxy variable) was put there by the user and is carried
+# over on a re-run: rewriting the file from scratch used to drop it, which
+# signed a reverse-proxy setup out ("Forbidden: host not allowed") and moved
+# the dashboard login back to the default username. Lists are per supervisor
+# because systemd writes NODE_ENV (not HOME/LANG) while launchd writes HOME and
+# LANG (not NODE_ENV). A variable a setup function starts writing must be added
+# to its list, or a re-run writes it twice.
+SERVICE_MANAGED_ENV_COMMON="CODEMAN_HOST CODEMAN_PASSWORD CODEMAN_ALLOW_UNAUTHENTICATED_NETWORK CODEMAN_BASE_URL CODEMAN_PORT CODEMAN_MULTIUSER"
+SERVICE_MANAGED_ENV_SYSTEMD=" NODE_ENV PATH $SERVICE_MANAGED_ENV_COMMON "
+SERVICE_MANAGED_ENV_LAUNCHD=" PATH HOME LANG $SERVICE_MANAGED_ENV_COMMON "
+SERVICE_BACKUP_DIR="$HOME/.codeman/service-backup"
+SERVICE_BACKUP_MAX=10
+
+# The unit's Environment= assignments for keys the installer does not manage,
+# one KEY=value per line in the order they first appeared, with the value as
+# written (backslash escapes kept, for systemd_env_quote_raw). Same word rules
+# as read_systemd_environment: a later assignment wins, and an empty
+# Environment= directive resets everything before it, as systemd does.
+read_systemd_extra_environment() {
+    join_systemd_lines "$1" | awk -v managed="$SERVICE_MANAGED_ENV_SYSTEMD" '
+        function keep(word,   eq, k) {
+            eq = index(word, "=")
+            if (eq < 2) return
+            k = substr(word, 1, eq - 1)
+            if (k !~ /^[A-Za-z_][A-Za-z0-9_]*$/ || index(managed, " " k " ")) return
+            if (!(k in val)) order[++n] = k
+            val[k] = substr(word, eq + 1)
+        }
+        /^[[:space:]]*Environment[[:space:]]*=/ {
+            line = $0
+            sub(/^[[:space:]]*Environment[[:space:]]*=[[:space:]]*/, "", line)
+            if (line == "") { split("", val); n = 0; next }
+            len = length(line); word = ""; inword = 0; q = ""
+            for (i = 1; i <= len + 1; i++) {
+                c = (i <= len) ? substr(line, i, 1) : " "
+                if (q != "") {
+                    if (c == "\\" && i < len) { word = word c substr(line, i + 1, 1); i++; continue }
+                    if (c == q) { q = ""; continue }
+                    word = word c; continue
+                }
+                if (c == "\\" && i < len) { word = word c substr(line, i + 1, 1); inword = 1; i++; continue }
+                if (c == "\"" || c == "\047") { q = c; inword = 1; continue }
+                if (c ~ /[[:space:]]/) {
+                    if (inword) keep(word)
+                    word = ""; inword = 0; continue
+                }
+                word = word c; inword = 1
+            }
+        }
+        END { for (i = 1; i <= n; i++) if (order[i] in val) print order[i] "=" val[order[i]] }
+    '
+}
+
+# [Service] lines of the unit that the installer does not write itself
+# (EnvironmentFile=, ExecStartPre=, TimeoutStopSec=, ...), kept verbatim.
+# Comments, blank lines, and malformed non-assignment lines are dropped;
+# Environment= is handled above.
+read_systemd_extra_directives() {
+    join_systemd_lines "$1" | awk '
+        /^[[:space:]]*\[/ { section = $0; gsub(/[[:space:]]/, "", section); next }
+        section != "[Service]" { next }
+        /^[[:space:]]*($|[#;])/ { next }
+        !/^[[:space:]]*[A-Za-z][A-Za-z0-9_-]*[[:space:]]*=/ { next }
+        {
+            name = $0
+            sub(/^[[:space:]]*/, "", name); sub(/[[:space:]]*=.*/, "", name)
+            if (name ~ /^(Type|ExecStart|WorkingDirectory|Restart|RestartSec|Environment)$/) next
+            line = $0; sub(/^[[:space:]]*/, "", line)
+            print line
+        }
+    '
+}
+
+# The plist's EnvironmentVariables entries for keys the installer does not
+# manage, as KEY<TAB>value lines with the value still XML-escaped.
+read_launchd_extra_environment() {
+    awk -v managed="$SERVICE_MANAGED_ENV_LAUNCHD" '
+        { text = text $0 "\n" }
+        END {
+            while ((cs = index(text, "<!--")) > 0) {
+                ce = index(substr(text, cs + 4), "-->")
+                if (!ce) { text = substr(text, 1, cs - 1); break }
+                text = substr(text, 1, cs - 1) substr(text, cs + 4 + ce + 2)
+            }
+            start = index(text, "<key>EnvironmentVariables</key>")
+            if (!start) exit
+            rest = substr(text, start)
+            dopen = index(rest, "<dict>"); dclose = index(rest, "</dict>")
+            if (!dopen || !dclose || dclose < dopen) exit
+            body = substr(rest, dopen + 6, dclose - dopen - 6)
+            while (match(body, /<key>[^<]*<\/key>[[:space:]]*<string>[^<]*<\/string>/)) {
+                entry = substr(body, RSTART, RLENGTH)
+                body = substr(body, RSTART + RLENGTH)
+                k = entry; sub(/^<key>/, "", k); sub(/<\/key>.*/, "", k)
+                v = entry; sub(/.*<string>/, "", v); sub(/<\/string>$/, "", v)
+                gsub(/\r/, "\\&#13;", v); gsub(/\n/, "\\&#10;", v); gsub(/\t/, "\\&#9;", v)
+                if (k !~ /^[A-Za-z_][A-Za-z0-9_]*$/ || index(managed, " " k " ")) continue
+                if (!(k in val)) order[++n] = k
+                val[k] = v
+            }
+            for (i = 1; i <= n; i++) print order[i] "\t" val[order[i]]
+        }
     ' "$1"
+}
+
+# Keep a private timestamped copy of a service file before it is rewritten: it
+# can hold the dashboard password, so each copy is 0600 in a 0700 folder, and it
+# lives outside LaunchAgents and the systemd unit folder so nothing loads it.
+# Retains the newest SERVICE_BACKUP_MAX copies per file so repeated re-runs do
+# not overwrite the user's original file.
+backup_service_file() {
+    [[ -f "$1" ]] || return 0
+    local base stamp dest n=0 old count=0
+    base=$(basename "$1")
+    stamp=$(date +%Y%m%d-%H%M%S)
+    dest="$SERVICE_BACKUP_DIR/${base}.${stamp}"
+    while [[ -e "$dest" ]]; do
+        n=$((n + 1))
+        dest=$(printf '%s/%s.%s.%02d' "$SERVICE_BACKUP_DIR" "$base" "$stamp" "$n")
+    done
+    if ! (umask 077 && mkdir -p "$SERVICE_BACKUP_DIR" && cp "$1" "$dest") \
+        || ! chmod 600 "$dest" 2>/dev/null; then
+        warn "Could not back up $1 before rewriting it"
+        return 0
+    fi
+    while IFS= read -r old; do
+        [[ -n "$old" ]] || continue
+        count=$((count + 1))
+        if (( count > SERVICE_BACKUP_MAX )); then
+            rm -f "$old"
+        fi
+    done < <(ls -1 "$SERVICE_BACKUP_DIR/${base}."* 2>/dev/null | LC_ALL=C sort -r)
 }
 
 # Read the binding out of an already-installed service file, if any. A service
@@ -3710,6 +3903,22 @@ setup_launchd_service() {
     <string>1</string>"
     fi
 
+    # Carry over the EnvironmentVariables a previous agent had that this
+    # function does not write (see SERVICE_MANAGED_ENV_LAUNCHD), still XML-escaped.
+    local kept_names="" key value
+    if [[ -f "$agent_plist" ]]; then
+        while IFS=$'\t' read -r key value; do
+            [[ -n "$key" ]] || continue
+            bind_plist+=$'\n'"    <key>$key</key>
+    <string>$value</string>"
+            kept_names+=" $key"
+        done < <(read_launchd_extra_environment "$agent_plist")
+        backup_service_file "$agent_plist"
+    fi
+    if [[ -n "$kept_names" ]]; then
+        info "Keeping your own service settings:$kept_names"
+    fi
+
     cat > "$agent_plist" << EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -3797,6 +4006,35 @@ setup_systemd_service() {
         bind_env="${bind_env:+$bind_env$'\n'}Environment=CODEMAN_MULTIUSER=1"
     fi
 
+    # Whatever a previous unit carried that this function does not write
+    # (see SERVICE_MANAGED_ENV_SYSTEMD) is carried over. An EnvironmentFile= kept
+    # here still overrides our Environment= lines, as systemd always has it.
+    local kept_env="" kept_names="" kept_env_file="0" assignment key value
+    if [[ -f "$service_file" ]]; then
+        while IFS= read -r assignment; do
+            [[ -n "$assignment" ]] || continue
+            key="${assignment%%=*}"
+            value=$(systemd_env_quote_raw "${assignment#*=}")
+            kept_env+=$'\n'"Environment=\"$key=$value\""
+            kept_names+=" $key"
+        done < <(read_systemd_extra_environment "$service_file")
+        while IFS= read -r assignment; do
+            [[ -n "$assignment" ]] || continue
+            key="${assignment%%=*}"
+            key="${key%"${key##*[![:space:]]}"}"
+            kept_env+=$'\n'"$assignment"
+            kept_names+=" $key"
+            [[ "$key" == "EnvironmentFile" ]] && kept_env_file="1"
+        done < <(read_systemd_extra_directives "$service_file")
+        backup_service_file "$service_file"
+    fi
+    if [[ -n "$kept_names" ]]; then
+        info "Keeping your own service settings:$kept_names"
+        if [[ "$kept_env_file" == "1" ]]; then
+            warn "Kept EnvironmentFile= can override installer-managed variables (such as CODEMAN_HOST or CODEMAN_PASSWORD)."
+        fi
+    fi
+
     # Create service file
     cat > "$service_file" << EOF
 [Unit]
@@ -3811,7 +4049,7 @@ Restart=always
 RestartSec=10
 Environment=NODE_ENV=production
 Environment=PATH=$PATH
-$bind_env
+$bind_env$kept_env
 
 [Install]
 WantedBy=default.target
