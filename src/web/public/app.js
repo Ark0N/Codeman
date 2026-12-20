@@ -3262,6 +3262,7 @@ class CodemanApp {
     const backdrop = document.getElementById('responseViewerBackdrop');
     viewer.classList.remove('visible');
     if (backdrop) backdrop.classList.remove('visible');
+    this._onViewerWindowClose?.('responseViewer');
     const terminal = this._responseViewerReturnTerminal;
     this._responseViewerReturnTerminal = null;
     if (terminal && terminal.element?.isConnected !== false && this._shouldFocusTerminalForTabSwitch()) {
@@ -3498,7 +3499,8 @@ class CodemanApp {
 
       this._responseViewerReturnTerminal = returnTerminal;
       viewer.classList.add('visible');
-      backdrop.classList.add('visible');
+      if (this._applyViewerWindowOnOpen) this._applyViewerWindowOnOpen('responseViewer');
+      else if (backdrop) backdrop.classList.add('visible');
       // A multi-row turn opens at its NEWEST text, matching loadFullContext's
       // "scroll to bottom (latest message)". `scrollTop = 0` was right when the
       // brief view was a single card holding the last row; with the whole turn

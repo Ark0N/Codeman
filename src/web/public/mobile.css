@@ -2287,6 +2287,32 @@ html.mobile-init .file-browser-panel {
     display: none;
   }
 
+  /* Detached floating/split file previews still honour their chosen geometry on phones
+     and folded foldables, while the default centered overlay remains full-screen above. */
+  .file-preview-overlay[data-window-layout='float'] .file-preview-window,
+  .file-preview-overlay[data-window-layout='float'] .file-preview-window.expanded {
+    width: var(--vw-w, min(360px, 90vw)) !important;
+    height: var(--vw-h, min(420px, 56vh)) !important;
+    border-radius: 12px;
+    border: 1px solid var(--control-border);
+  }
+
+  .file-preview-overlay[data-window-layout='float'] .file-preview-resize {
+    display: block;
+  }
+
+  .file-preview-overlay:is([data-window-layout='left'], [data-window-layout='right']) .file-preview-window,
+  .file-preview-overlay:is([data-window-layout='left'], [data-window-layout='right']) .file-preview-window.expanded {
+    width: var(--vw-split-size, 50vw) !important;
+    height: auto !important;
+  }
+
+  .file-preview-overlay:is([data-window-layout='top'], [data-window-layout='bottom']) .file-preview-window,
+  .file-preview-overlay:is([data-window-layout='top'], [data-window-layout='bottom']) .file-preview-window.expanded {
+    width: auto !important;
+    height: var(--vw-split-size, 50vh) !important;
+  }
+
   .file-preview-editbar {
     padding-bottom: calc(0.4rem + var(--safe-area-bottom));
   }

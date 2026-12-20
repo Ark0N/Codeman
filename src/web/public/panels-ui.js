@@ -38,6 +38,33 @@ const FILE_PREVIEW_PREF_KEYS = {
 const FILE_PREVIEW_PREF_DEFAULTS = { mdRendered: true, htmlRendered: true, lineNumbers: false, wrap: true, expanded: false };
 // Back/forward list of previews opened from one overlay session (links between documents).
 const FILE_PREVIEW_HISTORY_MAX = 50;
+// Shared floating & split-screen window layouts for Response Viewer and File Preview.
+const VIEWER_WINDOW_LAYOUTS = new Set(['default', 'float', 'left', 'right', 'top', 'bottom']);
+const VIEWER_WINDOW_SPLIT_LAYOUTS = new Set(['left', 'right', 'top', 'bottom']);
+const VIEWER_WINDOW_OPPOSITE = { left: 'right', right: 'left', top: 'bottom', bottom: 'top' };
+const VIEWER_WINDOW_PREF_PREFIX = 'codeman:viewerWindow:';
+const VIEWER_WINDOW_MIN_W = 260;
+const VIEWER_WINDOW_MIN_H = 180;
+const VIEWER_WINDOW_SPLIT_MIN_RATIO = 0.25;
+const VIEWER_WINDOW_SPLIT_MAX_RATIO = 0.75;
+const VIEWER_WINDOW_Z_BACK = 5105;
+const VIEWER_WINDOW_Z_FRONT = 5110;
+const VIEWER_LAYOUT_ICONS = {
+  default:
+    '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><rect x="6" y="7" width="12" height="10" rx="1" fill="currentColor" fill-opacity="0.22"/></svg>',
+  sheet:
+    '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 12h18"/><rect x="4" y="13" width="16" height="6" rx="1" fill="currentColor" fill-opacity="0.28" stroke="none"/></svg>',
+  float:
+    '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2" stroke-opacity="0.45"/><rect x="9" y="8" width="10" height="8" rx="1.5" fill="currentColor" fill-opacity="0.24"/></svg>',
+  left:
+    '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M12 4v16"/><rect x="4" y="5" width="7" height="14" rx="1" fill="currentColor" fill-opacity="0.28" stroke="none"/></svg>',
+  right:
+    '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M12 4v16"/><rect x="13" y="5" width="7" height="14" rx="1" fill="currentColor" fill-opacity="0.28" stroke="none"/></svg>',
+  top:
+    '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 12h18"/><rect x="4" y="5" width="16" height="6" rx="1" fill="currentColor" fill-opacity="0.28" stroke="none"/></svg>',
+  bottom:
+    '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 12h18"/><rect x="4" y="13" width="16" height="6" rx="1" fill="currentColor" fill-opacity="0.28" stroke="none"/></svg>',
+};
 const AWAY_DIGEST_SECTIONS = [
   ['needsAttention', 'Needs Attention'],
   ['completed', 'Completed'],
@@ -4037,6 +4064,9 @@ Object.assign(CodemanApp.prototype, {
     if (dock === overlay.classList.contains('is-docked')) return;
     if (dock) {
       if (!overlay.parentElement) return;
+      if (this._isViewerWindowDetached?.('filePreview')) {
+        this.setViewerWindowLayout('filePreview', 'default', { persist: false, autoPair: false });
+      }
       this._filePreviewOverlayHome = overlay.parentElement;
       terminalWrap.after(overlay);
     } else {
@@ -4063,13 +4093,34 @@ Object.assign(CodemanApp.prototype, {
   },
 
   _maybeCloseDockedFilePreviewOnEscape(event) {
+    const layoutMenu = this.$('viewerLayoutMenu');
+    if (layoutMenu && !layoutMenu.hidden) {
+      event.preventDefault();
+      event.stopPropagation();
+      this.closeViewerLayoutMenu();
+      return true;
+    }
     const overlay = this.$('filePreviewOverlay');
-    if (!this._isFilePreviewDocked() || !overlay?.classList.contains('visible') || !overlay.contains(event.target)) return false;
-    event.preventDefault();
-    event.stopPropagation();
-    this.closeFilePreview();
-    if (!overlay.classList.contains('visible')) this.terminal?.focus();
-    return true;
+    if (
+      (this._isFilePreviewDocked() || this._isViewerWindowDetached?.('filePreview')) &&
+      overlay?.classList.contains('visible') &&
+      overlay.contains(event.target)
+    ) {
+      event.preventDefault();
+      event.stopPropagation();
+      this.closeFilePreview();
+      if (!overlay.classList.contains('visible')) this.terminal?.focus();
+      return true;
+    }
+    const viewer = this.$('responseViewer');
+    if (this._isViewerWindowDetached?.('responseViewer') && viewer?.classList.contains('visible') && viewer.contains(event.target)) {
+      event.preventDefault();
+      event.stopPropagation();
+      this.closeResponseViewer?.();
+      if (!viewer.classList.contains('visible')) this.terminal?.focus();
+      return true;
+    }
+    return false;
   },
 
   /**
@@ -4210,6 +4261,9 @@ Object.assign(CodemanApp.prototype, {
     // Show overlay with loading state
     overlay.classList.add('visible');
     this._applyFilePreviewExpanded();
+    if (!overlay.classList.contains('is-docked')) {
+      this._applyViewerWindowOnOpen?.('filePreview');
+    }
     titleEl.textContent = filePath;
     bodyEl.innerHTML = '<div class="binary-message">Loading...</div>';
     footerEl.textContent = '';
@@ -4684,6 +4738,9 @@ Object.assign(CodemanApp.prototype, {
 
   /** Expand button: fill the screen, remembered across opens. */
   toggleFilePreviewExpanded() {
+    if (this._isViewerWindowDetached?.('filePreview')) {
+      this.setViewerWindowLayout('filePreview', 'default');
+    }
     this._setFilePreviewPref('expanded', !this._filePreviewPref('expanded'));
     this._applyFilePreviewExpanded();
   },
@@ -4727,7 +4784,7 @@ Object.assign(CodemanApp.prototype, {
     this._bindFilePreviewResize();
   },
 
-  /** Drag the corner grip to size the window; the window is centred, so the delta counts twice. */
+  /** Drag the corner grip to size the window; centred in default mode (2x delta), top-left anchored when floating (1x delta). */
   _bindFilePreviewResize() {
     const grip = this.$('filePreviewResize');
     const win = grip?.parentElement;
@@ -4735,12 +4792,27 @@ Object.assign(CodemanApp.prototype, {
     grip.addEventListener('pointerdown', (ev) => {
       if (ev.button !== 0) return; // a right-click on the grip must not start a resize
       ev.preventDefault();
+      const floating = this._getViewerWindowLayout?.('filePreview') === 'float';
+      if (floating) this._focusViewerWindow?.('filePreview');
       const startX = ev.clientX;
       const startY = ev.clientY;
       const startW = win.offsetWidth;
       const startH = win.offsetHeight;
+      const stage = floating ? this._getViewerStageRect() : null;
+      const rect = floating ? this._getViewerFloatRect('filePreview', stage) : null;
       grip.setPointerCapture?.(ev.pointerId);
+      if (floating) document.body?.classList?.add('codeman-window-dragging');
+      let latestRect = rect;
       const move = (e) => {
+        if (floating && stage && rect) {
+          const maxW = Math.max(VIEWER_WINDOW_MIN_W, stage.width - rect.x);
+          const maxH = Math.max(VIEWER_WINDOW_MIN_H, stage.bottom - rect.y);
+          const w = Math.max(Math.min(VIEWER_WINDOW_MIN_W, maxW), Math.min(maxW, startW + (e.clientX - startX)));
+          const h = Math.max(Math.min(VIEWER_WINDOW_MIN_H, maxH), Math.min(maxH, startH + (e.clientY - startY)));
+          latestRect = { x: rect.x, y: rect.y, w: Math.round(w), h: Math.round(h) };
+          this._applyViewerFloatVars(win, latestRect);
+          return;
+        }
         const w = Math.max(320, Math.min(window.innerWidth * 0.96, startW + 2 * (e.clientX - startX)));
         const h = Math.max(240, Math.min(window.innerHeight * 0.94, startH + 2 * (e.clientY - startY)));
         win.style.width = `${Math.round(w)}px`;
@@ -4750,10 +4822,658 @@ Object.assign(CodemanApp.prototype, {
         grip.removeEventListener('pointermove', move);
         grip.removeEventListener('pointerup', up);
         grip.removeEventListener('pointercancel', up);
+        if (floating) {
+          document.body?.classList?.remove('codeman-window-dragging');
+          if (latestRect) this._saveViewerWindowState('filePreview', { float: latestRect });
+        }
       };
       grip.addEventListener('pointermove', move);
       grip.addEventListener('pointerup', up);
       grip.addEventListener('pointercancel', up);
+    });
+  },
+
+  // ═══════════════════════════════════════════════════════════════
+  // Floating & split-screen window management (Response Viewer + File Preview)
+  // ═══════════════════════════════════════════════════════════════
+
+  _getViewerWindowElements(kind) {
+    if (kind === 'responseViewer') {
+      const root = this.$('responseViewer');
+      return {
+        kind,
+        root,
+        win: root,
+        header: root?.querySelector?.('.response-viewer-header') || null,
+        resizeGrip: this.$('responseViewerResize'),
+        splitHandle: this.$('responseViewerSplitHandle'),
+        layoutBtn: this.$('responseViewerLayoutBtn'),
+        otherKind: 'filePreview',
+      };
+    }
+    const root = this.$('filePreviewOverlay');
+    return {
+      kind: 'filePreview',
+      root,
+      win: root?.querySelector?.('.file-preview-window') || null,
+      header: root?.querySelector?.('.file-preview-header') || null,
+      resizeGrip: this.$('filePreviewResize'),
+      splitHandle: this.$('filePreviewSplitHandle'),
+      layoutBtn: this.$('filePreviewLayoutBtn'),
+      otherKind: 'responseViewer',
+    };
+  },
+
+  _loadViewerWindowState(kind) {
+    try {
+      const raw = localStorage.getItem(`${VIEWER_WINDOW_PREF_PREFIX}${kind}`);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === 'object') {
+          return {
+            layout: VIEWER_WINDOW_LAYOUTS.has(parsed.layout) ? parsed.layout : 'default',
+            float: parsed.float && typeof parsed.float === 'object' ? parsed.float : null,
+            splitRatio: parsed.splitRatio && typeof parsed.splitRatio === 'object' ? parsed.splitRatio : {},
+          };
+        }
+      }
+    } catch {
+      /* private mode or invalid JSON */
+    }
+    return { layout: 'default', float: null, splitRatio: {} };
+  },
+
+  _saveViewerWindowState(kind, patch) {
+    const prev = this._loadViewerWindowState(kind);
+    const next = {
+      layout: patch.layout !== undefined ? patch.layout : prev.layout,
+      float: patch.float !== undefined ? patch.float : prev.float,
+      splitRatio: patch.splitRatio ? { ...prev.splitRatio, ...patch.splitRatio } : prev.splitRatio,
+    };
+    try {
+      localStorage.setItem(`${VIEWER_WINDOW_PREF_PREFIX}${kind}`, JSON.stringify(next));
+    } catch {
+      /* private mode: runtime state still applies */
+    }
+    return next;
+  },
+
+  _getViewerWindowLayout(kind) {
+    const active = this._viewerActiveLayout?.[kind];
+    if (active && VIEWER_WINDOW_LAYOUTS.has(active)) return active;
+    return this._loadViewerWindowState(kind).layout;
+  },
+
+  _isViewerWindowDetached(kind) {
+    return this._getViewerWindowLayout(kind) !== 'default';
+  },
+
+  _isViewerWindowVisible(kind) {
+    const { root } = this._getViewerWindowElements(kind);
+    if (!root?.classList?.contains('visible')) return false;
+    if (kind === 'filePreview' && root.classList.contains('is-docked')) return false;
+    return true;
+  },
+
+  _getViewerStageRect() {
+    const vw = window.innerWidth || 1024;
+    const vh = window.visualViewport?.height || window.innerHeight || 768;
+    const header = document.querySelector?.('.header');
+    const toolbar = document.querySelector?.('.toolbar');
+    const headerBottom = header?.getBoundingClientRect ? Math.max(0, Math.round(header.getBoundingClientRect().bottom)) : 0;
+    const toolbarTopRaw = toolbar?.getBoundingClientRect ? Math.round(toolbar.getBoundingClientRect().top) : vh;
+    const bottom = toolbarTopRaw > headerBottom + 120 ? Math.min(vh, toolbarTopRaw) : vh;
+    const top = Math.min(headerBottom, Math.max(0, bottom - 160));
+    return {
+      left: 0,
+      top,
+      bottom,
+      width: vw,
+      height: Math.max(160, bottom - top),
+      vw,
+      vh,
+    };
+  },
+
+  _clampViewerFloatRect(rect, stage) {
+    const maxW = Math.max(180, stage.width - 12);
+    const maxH = Math.max(150, stage.height - 12);
+    const minW = Math.min(VIEWER_WINDOW_MIN_W, maxW);
+    const minH = Math.min(VIEWER_WINDOW_MIN_H, maxH);
+    const w = Math.round(Math.max(minW, Math.min(maxW, Number(rect?.w) || minW)));
+    const h = Math.round(Math.max(minH, Math.min(maxH, Number(rect?.h) || minH)));
+    const maxX = Math.max(0, stage.width - w);
+    const maxY = Math.max(stage.top, stage.bottom - h);
+    const x = Math.round(Math.max(0, Math.min(maxX, Number.isFinite(rect?.x) ? rect.x : 12)));
+    const y = Math.round(Math.max(stage.top, Math.min(maxY, Number.isFinite(rect?.y) ? rect.y : stage.top + 12)));
+    return { x, y, w, h };
+  },
+
+  _defaultViewerFloatRect(kind, stage) {
+    const wide = stage.width >= 720;
+    const w = Math.round(wide ? Math.min(540, stage.width * 0.54) : Math.min(360, stage.width * 0.9));
+    const h = Math.round(wide ? Math.min(560, stage.height * 0.72) : Math.min(440, stage.height * 0.56));
+    const x = kind === 'filePreview' ? Math.max(8, stage.width - w - 16) : 16;
+    const y = kind === 'filePreview' ? stage.top + 12 : Math.max(stage.top + 12, stage.bottom - h - 12);
+    return this._clampViewerFloatRect({ x, y, w, h }, stage);
+  },
+
+  _getViewerFloatRect(kind, stage = this._getViewerStageRect()) {
+    const saved = this._loadViewerWindowState(kind).float;
+    return saved ? this._clampViewerFloatRect(saved, stage) : this._defaultViewerFloatRect(kind, stage);
+  },
+
+  _applyViewerFloatVars(win, rect) {
+    if (!win?.style?.setProperty || !rect) return;
+    win.style.setProperty('--vw-x', `${rect.x}px`);
+    win.style.setProperty('--vw-y', `${rect.y}px`);
+    win.style.setProperty('--vw-w', `${rect.w}px`);
+    win.style.setProperty('--vw-h', `${rect.h}px`);
+  },
+
+  _getViewerSplitRatio(kind, layout) {
+    const axis = layout === 'left' || layout === 'right' ? 'h' : 'v';
+    const saved = this._loadViewerWindowState(kind).splitRatio?.[axis];
+    if (Number.isFinite(saved)) {
+      return Math.max(VIEWER_WINDOW_SPLIT_MIN_RATIO, Math.min(VIEWER_WINDOW_SPLIT_MAX_RATIO, saved));
+    }
+    return 0.5;
+  },
+
+  _computeViewerSplitSize(layout, ratio, stage) {
+    const horizontal = layout === 'left' || layout === 'right';
+    const total = horizontal ? stage.width : stage.height;
+    const minPx = Math.min(horizontal ? 200 : 150, Math.round(total * 0.45));
+    const maxPx = Math.max(minPx, total - minPx);
+    return Math.round(Math.max(minPx, Math.min(maxPx, total * ratio)));
+  },
+
+  _syncViewerLayoutButton(kind) {
+    const { layoutBtn } = this._getViewerWindowElements(kind);
+    if (!layoutBtn) return;
+    const layout = this._getViewerWindowLayout(kind);
+    const iconKey = layout === 'default' && kind === 'responseViewer' ? 'sheet' : layout;
+    layoutBtn.innerHTML = VIEWER_LAYOUT_ICONS[iconKey] || VIEWER_LAYOUT_ICONS.left;
+    layoutBtn.setAttribute('aria-pressed', layout !== 'default' ? 'true' : 'false');
+    layoutBtn.classList?.toggle?.('viewer-layout-btn--active', layout !== 'default');
+  },
+
+  _renderViewerWindowLayout(kind) {
+    const { root, win } = this._getViewerWindowElements(kind);
+    if (!root || !win) return;
+    const layout = this._getViewerWindowLayout(kind);
+    if (layout === 'default') {
+      if (root.dataset) delete root.dataset.windowLayout;
+      if (win.style) {
+        win.style.removeProperty?.('--vw-x');
+        win.style.removeProperty?.('--vw-y');
+        win.style.removeProperty?.('--vw-w');
+        win.style.removeProperty?.('--vw-h');
+        win.style.removeProperty?.('--vw-split-size');
+      }
+      if (root.style) root.style.zIndex = '';
+      if (kind === 'filePreview') this._applyFilePreviewExpanded();
+    } else {
+      if (root.dataset) root.dataset.windowLayout = layout;
+      const stage = this._getViewerStageRect();
+      this._syncViewerStageVars(stage);
+      if (layout === 'float') {
+        const rect = this._getViewerFloatRect(kind, stage);
+        this._applyViewerFloatVars(win, rect);
+        win.style?.removeProperty?.('--vw-split-size');
+      } else {
+        const ratio = this._getViewerSplitRatio(kind, layout);
+        const px = this._computeViewerSplitSize(layout, ratio, stage);
+        win.style?.setProperty?.('--vw-split-size', `${px}px`);
+      }
+    }
+    this._syncViewerLayoutButton(kind);
+  },
+
+  _syncViewerStageVars(stage = this._getViewerStageRect()) {
+    const rootStyle = document.documentElement?.style;
+    if (!rootStyle?.setProperty) return;
+    rootStyle.setProperty('--viewer-stage-top', `${stage.top}px`);
+    rootStyle.setProperty('--viewer-stage-bottom', `${Math.max(0, stage.vh - stage.bottom)}px`);
+  },
+
+  _syncViewerBackdrop() {
+    const backdrop = this.$('responseViewerBackdrop');
+    if (!backdrop?.classList) return;
+    const show = this._isViewerWindowVisible('responseViewer') && this._getViewerWindowLayout('responseViewer') === 'default';
+    backdrop.classList.toggle('visible', show);
+  },
+
+  _focusViewerWindow(kind) {
+    const cur = this._getViewerWindowElements(kind);
+    const other = this._getViewerWindowElements(cur.otherKind);
+    if (!this._isViewerWindowDetached(kind)) {
+      if (kind === 'filePreview' && other.root?.style && this._isViewerWindowDetached(cur.otherKind)) {
+        other.root.style.zIndex = '5095';
+      }
+      return;
+    }
+    if (cur.root?.style) cur.root.style.zIndex = String(VIEWER_WINDOW_Z_FRONT);
+    if (other.root?.style && this._isViewerWindowDetached(cur.otherKind)) {
+      other.root.style.zIndex = String(VIEWER_WINDOW_Z_BACK);
+    }
+  },
+
+  _syncViewerSplitStageInsets(deferFit = false) {
+    const rootStyle = document.documentElement?.style;
+    if (!rootStyle?.setProperty) return;
+    const stage = this._getViewerStageRect();
+    this._syncViewerStageVars(stage);
+
+    let left = 0;
+    let right = 0;
+    let top = 0;
+    let bottom = 0;
+    for (const kind of ['responseViewer', 'filePreview']) {
+      if (!this._isViewerWindowVisible(kind)) continue;
+      const layout = this._getViewerWindowLayout(kind);
+      if (!VIEWER_WINDOW_SPLIT_LAYOUTS.has(layout)) continue;
+      const ratio = this._getViewerSplitRatio(kind, layout);
+      const px = this._computeViewerSplitSize(layout, ratio, stage);
+      if (layout === 'left') left = Math.max(left, px);
+      else if (layout === 'right') right = Math.max(right, px);
+      else if (layout === 'top') top = Math.max(top, px);
+      else if (layout === 'bottom') bottom = Math.max(bottom, px);
+    }
+
+    // If opposite halves are BOTH occupied (e.g. Response Viewer left + HTML Preview right),
+    // leave .main's dimensions intact underneath so xterm never collapses to zero cols/rows.
+    if (left + right > stage.width - 200) {
+      left = 0;
+      right = 0;
+    }
+    if (top + bottom > stage.height - 140) {
+      top = 0;
+      bottom = 0;
+    }
+
+    const prevKey = this._viewerLastInsetKey || '0,0,0,0';
+    const nextKey = `${left},${right},${top},${bottom}`;
+    rootStyle.setProperty('--viewer-split-inset-left', `${left}px`);
+    rootStyle.setProperty('--viewer-split-inset-right', `${right}px`);
+    rootStyle.setProperty('--viewer-split-inset-top', `${top}px`);
+    rootStyle.setProperty('--viewer-split-inset-bottom', `${bottom}px`);
+
+    if (prevKey !== nextKey) {
+      this._viewerLastInsetKey = nextKey;
+      if (!deferFit && typeof this.fitTerminal === 'function') {
+        if (typeof requestAnimationFrame === 'function') {
+          requestAnimationFrame(() => this.fitTerminal?.());
+        } else {
+          this.fitTerminal();
+        }
+      }
+    }
+  },
+
+  _applyViewerWindowOnOpen(kind) {
+    this._bindViewerWindowChrome();
+    this._viewerActiveLayout = this._viewerActiveLayout || {};
+    const saved = this._loadViewerWindowState(kind);
+    let targetLayout = saved.layout;
+
+    // Smart companion pairing: if the other viewer is already snapped to one half
+    // (e.g. Response Viewer on the left) and this one would open in default modal mode
+    // or on the same side, place this one on the opposite half automatically.
+    const { otherKind } = this._getViewerWindowElements(kind);
+    if (this._isViewerWindowVisible(otherKind)) {
+      const otherLayout = this._getViewerWindowLayout(otherKind);
+      if (VIEWER_WINDOW_SPLIT_LAYOUTS.has(otherLayout) && (targetLayout === 'default' || targetLayout === otherLayout)) {
+        targetLayout = VIEWER_WINDOW_OPPOSITE[otherLayout];
+        const axis = targetLayout === 'left' || targetLayout === 'right' ? 'h' : 'v';
+        const otherRatio = this._getViewerSplitRatio(otherKind, otherLayout);
+        this._saveViewerWindowState(kind, { splitRatio: { [axis]: 1 - otherRatio } });
+      }
+    }
+
+    this._viewerActiveLayout[kind] = targetLayout;
+    this._renderViewerWindowLayout(kind);
+    this._syncViewerBackdrop();
+    this._syncViewerSplitStageInsets();
+    this._focusViewerWindow(kind);
+  },
+
+  _onViewerWindowClose(kind) {
+    if (this._viewerLayoutMenuKind === kind) this.closeViewerLayoutMenu();
+    if (this._viewerActiveLayout) delete this._viewerActiveLayout[kind];
+    this._syncViewerBackdrop();
+    this._syncViewerSplitStageInsets();
+  },
+
+  setViewerWindowLayout(kind, layout, options = {}) {
+    if (!VIEWER_WINDOW_LAYOUTS.has(layout)) return;
+    this._bindViewerWindowChrome();
+    this._viewerActiveLayout = this._viewerActiveLayout || {};
+    if (kind === 'filePreview' && layout !== 'default') {
+      this._setFilePreviewDocked?.(false);
+    }
+    this._viewerActiveLayout[kind] = layout;
+    if (options.persist !== false) {
+      this._saveViewerWindowState(kind, { layout });
+    }
+
+    // When both viewers are open and the user snaps one to a half, move the other
+    // out of blocking default mode or a conflicting split axis into the opposite half
+    // (leaving an intentionally floating companion untouched).
+    if (options.autoPair !== false && VIEWER_WINDOW_SPLIT_LAYOUTS.has(layout)) {
+      const { otherKind } = this._getViewerWindowElements(kind);
+      if (this._isViewerWindowVisible(otherKind)) {
+        const otherLayout = this._getViewerWindowLayout(otherKind);
+        const opposite = VIEWER_WINDOW_OPPOSITE[layout];
+        if (otherLayout === 'default' || (VIEWER_WINDOW_SPLIT_LAYOUTS.has(otherLayout) && otherLayout !== opposite)) {
+          const axis = layout === 'left' || layout === 'right' ? 'h' : 'v';
+          const myRatio = this._getViewerSplitRatio(kind, layout);
+          this._saveViewerWindowState(otherKind, { splitRatio: { [axis]: 1 - myRatio } });
+          this.setViewerWindowLayout(otherKind, opposite, { persist: false, autoPair: false });
+        }
+      }
+    }
+
+    this._renderViewerWindowLayout(kind);
+    this._syncViewerBackdrop();
+    this._syncViewerSplitStageInsets();
+    this._focusViewerWindow(kind);
+    if (options.closeMenu !== false) this.closeViewerLayoutMenu();
+  },
+
+  toggleViewerLayoutMenu(kind, event) {
+    event?.stopPropagation?.();
+    const menu = this.$('viewerLayoutMenu');
+    const { layoutBtn } = this._getViewerWindowElements(kind);
+    if (!menu || !layoutBtn) return;
+
+    if (!menu.hidden && this._viewerLayoutMenuKind === kind) {
+      this.closeViewerLayoutMenu();
+      return;
+    }
+
+    this.closeViewerLayoutMenu();
+    this._bindViewerWindowChrome();
+    this._viewerLayoutMenuKind = kind;
+    const current = this._getViewerWindowLayout(kind);
+    const t = (text) => window.codemanT?.(text) || window.CodemanI18n?.t?.(text) || text;
+    const defaultLabel = kind === 'responseViewer' ? 'Bottom sheet' : 'Centered';
+    const defaultIcon = kind === 'responseViewer' ? 'sheet' : 'default';
+    const items = [
+      { id: 'default', label: defaultLabel, icon: defaultIcon },
+      { id: 'float', label: 'Floating', icon: 'float' },
+      { id: 'left', label: 'Split left', icon: 'left' },
+      { id: 'right', label: 'Split right', icon: 'right' },
+      { id: 'top', label: 'Split top', icon: 'top' },
+      { id: 'bottom', label: 'Split bottom', icon: 'bottom' },
+    ];
+
+    menu.innerHTML = '';
+    for (const item of items) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'viewer-layout-option';
+      btn.setAttribute('role', 'menuitemradio');
+      btn.setAttribute('aria-checked', current === item.id ? 'true' : 'false');
+      if (current === item.id) btn.classList.add('active');
+      btn.dataset.layout = item.id;
+      btn.innerHTML = `${VIEWER_LAYOUT_ICONS[item.icon]}<span>${escapeHtml(t(item.label))}</span>`;
+      btn.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        this.setViewerWindowLayout(kind, item.id);
+      });
+      menu.appendChild(btn);
+    }
+
+    menu.hidden = false;
+    layoutBtn.setAttribute('aria-expanded', 'true');
+
+    // Position the menu under the clicked button and clamp inside the viewport.
+    if (layoutBtn.getBoundingClientRect && menu.getBoundingClientRect) {
+      const btnRect = layoutBtn.getBoundingClientRect();
+      const menuRect = menu.getBoundingClientRect();
+      const vw = window.innerWidth || 1024;
+      const vh = window.innerHeight || 768;
+      const menuW = menuRect.width || 224;
+      const menuH = menuRect.height || 148;
+      let left = btnRect.right - menuW;
+      left = Math.max(8, Math.min(vw - menuW - 8, left));
+      let top = btnRect.bottom + 6;
+      if (top + menuH > vh - 8 && btnRect.top - menuH - 6 >= 8) {
+        top = btnRect.top - menuH - 6;
+      }
+      menu.style.left = `${Math.round(left)}px`;
+      menu.style.top = `${Math.round(top)}px`;
+    }
+  },
+
+  closeViewerLayoutMenu() {
+    const menu = this.$('viewerLayoutMenu');
+    if (menu) menu.hidden = true;
+    if (this._viewerLayoutMenuKind) {
+      const { layoutBtn } = this._getViewerWindowElements(this._viewerLayoutMenuKind);
+      layoutBtn?.setAttribute?.('aria-expanded', 'false');
+      this._viewerLayoutMenuKind = null;
+    }
+  },
+
+  _refreshVisibleViewerWindows() {
+    this.closeViewerLayoutMenu();
+    for (const kind of ['responseViewer', 'filePreview']) {
+      if (this._isViewerWindowVisible(kind) && this._isViewerWindowDetached(kind)) {
+        this._renderViewerWindowLayout(kind);
+      }
+    }
+    this._syncViewerSplitStageInsets();
+  },
+
+  _bindViewerWindowChrome() {
+    if (this._viewerWindowChromeBound) return;
+    this._viewerWindowChromeBound = true;
+
+    for (const kind of ['responseViewer', 'filePreview']) {
+      const { root, win, header, splitHandle } = this._getViewerWindowElements(kind);
+      if (win?.addEventListener) {
+        win.addEventListener('pointerdown', () => {
+          if (this._isViewerWindowDetached(kind)) this._focusViewerWindow(kind);
+        });
+      }
+      if (header?.addEventListener) this._bindViewerHeaderDrag(kind, header, win);
+      if (splitHandle?.addEventListener) this._bindViewerSplitResize(kind, splitHandle);
+      if (kind === 'responseViewer') this._bindResponseViewerFloatResize();
+      // Keep root reference live for focus checks
+      void root;
+    }
+
+    document.addEventListener?.('pointerdown', (ev) => {
+      const menu = this.$('viewerLayoutMenu');
+      if (!menu || menu.hidden) return;
+      if (menu.contains(ev.target)) return;
+      if (ev.target?.closest?.('.viewer-layout-btn')) return;
+      this.closeViewerLayoutMenu();
+    });
+
+    const onViewportResize = () => this._refreshVisibleViewerWindows();
+    window.addEventListener?.('resize', onViewportResize);
+    window.visualViewport?.addEventListener?.('resize', onViewportResize);
+  },
+
+  _bindViewerHeaderDrag(kind, header, win) {
+    if (!header || !win) return;
+    header.addEventListener('pointerdown', (ev) => {
+      if (ev.button !== 0) return;
+      if (ev.target?.closest?.('button, a, input, select, textarea, [role="button"]')) return;
+      const layout = this._getViewerWindowLayout(kind);
+      if (layout === 'default') return;
+
+      const startX = ev.clientX;
+      const startY = ev.clientY;
+      const isSplit = VIEWER_WINDOW_SPLIT_LAYOUTS.has(layout);
+      const dragThreshold = isSplit ? 24 : 4;
+      const stage = this._getViewerStageRect();
+      let dragging = false;
+      let originRect = isSplit ? this._getViewerFloatRect(kind, stage) : this._getViewerFloatRect(kind, stage);
+      let latestRect = originRect;
+
+      header.setPointerCapture?.(ev.pointerId);
+
+      const move = (e) => {
+        const dx = e.clientX - startX;
+        const dy = e.clientY - startY;
+        if (!dragging) {
+          if (Math.hypot(dx, dy) < dragThreshold) return;
+          dragging = true;
+          this.closeViewerLayoutMenu();
+          document.body?.classList?.add('codeman-window-dragging');
+          if (isSplit) {
+            const detached = this._clampViewerFloatRect(
+              {
+                x: Math.round(e.clientX - originRect.w / 2),
+                y: Math.round(Math.max(stage.top, e.clientY - 20)),
+                w: originRect.w,
+                h: originRect.h,
+              },
+              stage
+            );
+            originRect = { x: detached.x - dx, y: detached.y - dy, w: detached.w, h: detached.h };
+            this._saveViewerWindowState(kind, { float: detached });
+            this.setViewerWindowLayout(kind, 'float', { autoPair: false, closeMenu: false });
+          } else {
+            this._focusViewerWindow(kind);
+          }
+        }
+        latestRect = this._clampViewerFloatRect(
+          {
+            x: originRect.x + dx,
+            y: originRect.y + dy,
+            w: originRect.w,
+            h: originRect.h,
+          },
+          stage
+        );
+        this._applyViewerFloatVars(win, latestRect);
+      };
+
+      const up = () => {
+        header.removeEventListener('pointermove', move);
+        header.removeEventListener('pointerup', up);
+        header.removeEventListener('pointercancel', up);
+        if (dragging) {
+          document.body?.classList?.remove('codeman-window-dragging');
+          this._saveViewerWindowState(kind, { float: latestRect });
+        }
+      };
+
+      header.addEventListener('pointermove', move);
+      header.addEventListener('pointerup', up);
+      header.addEventListener('pointercancel', up);
+    });
+  },
+
+  _bindResponseViewerFloatResize() {
+    const grip = this.$('responseViewerResize');
+    const win = this.$('responseViewer');
+    if (!grip || !win) return;
+    grip.addEventListener('pointerdown', (ev) => {
+      if (ev.button !== 0 || this._getViewerWindowLayout('responseViewer') !== 'float') return;
+      ev.preventDefault();
+      this._focusViewerWindow('responseViewer');
+      const startX = ev.clientX;
+      const startY = ev.clientY;
+      const startW = win.offsetWidth;
+      const startH = win.offsetHeight;
+      const stage = this._getViewerStageRect();
+      const rect = this._getViewerFloatRect('responseViewer', stage);
+      let latestRect = rect;
+      grip.setPointerCapture?.(ev.pointerId);
+      document.body?.classList?.add('codeman-window-dragging');
+
+      const move = (e) => {
+        const maxW = Math.max(VIEWER_WINDOW_MIN_W, stage.width - rect.x);
+        const maxH = Math.max(VIEWER_WINDOW_MIN_H, stage.bottom - rect.y);
+        const w = Math.max(Math.min(VIEWER_WINDOW_MIN_W, maxW), Math.min(maxW, startW + (e.clientX - startX)));
+        const h = Math.max(Math.min(VIEWER_WINDOW_MIN_H, maxH), Math.min(maxH, startH + (e.clientY - startY)));
+        latestRect = { x: rect.x, y: rect.y, w: Math.round(w), h: Math.round(h) };
+        this._applyViewerFloatVars(win, latestRect);
+      };
+
+      const up = () => {
+        grip.removeEventListener('pointermove', move);
+        grip.removeEventListener('pointerup', up);
+        grip.removeEventListener('pointercancel', up);
+        document.body?.classList?.remove('codeman-window-dragging');
+        this._saveViewerWindowState('responseViewer', { float: latestRect });
+      };
+
+      grip.addEventListener('pointermove', move);
+      grip.addEventListener('pointerup', up);
+      grip.addEventListener('pointercancel', up);
+    });
+  },
+
+  _bindViewerSplitResize(kind, handle) {
+    if (!handle) return;
+    handle.addEventListener('pointerdown', (ev) => {
+      if (ev.button !== 0) return;
+      const layout = this._getViewerWindowLayout(kind);
+      if (!VIEWER_WINDOW_SPLIT_LAYOUTS.has(layout)) return;
+      ev.preventDefault();
+      ev.stopPropagation();
+      this._focusViewerWindow(kind);
+
+      const { win, otherKind } = this._getViewerWindowElements(kind);
+      const horizontal = layout === 'left' || layout === 'right';
+      const axis = horizontal ? 'h' : 'v';
+      const stage = this._getViewerStageRect();
+      const total = horizontal ? stage.width : stage.height;
+      const startPos = horizontal ? ev.clientX : ev.clientY;
+      const startSize = this._computeViewerSplitSize(layout, this._getViewerSplitRatio(kind, layout), stage);
+      const sign = layout === 'left' || layout === 'top' ? 1 : -1;
+      const pairedOpposite =
+        this._isViewerWindowVisible(otherKind) &&
+        this._getViewerWindowLayout(otherKind) === VIEWER_WINDOW_OPPOSITE[layout];
+      const otherWin = pairedOpposite ? this._getViewerWindowElements(otherKind).win : null;
+      let latestRatio = this._getViewerSplitRatio(kind, layout);
+
+      handle.setPointerCapture?.(ev.pointerId);
+      document.body?.classList?.add('codeman-window-dragging');
+
+      const move = (e) => {
+        const curPos = horizontal ? e.clientX : e.clientY;
+        const rawPx = startSize + sign * (curPos - startPos);
+        const ratio = Math.max(
+          VIEWER_WINDOW_SPLIT_MIN_RATIO,
+          Math.min(VIEWER_WINDOW_SPLIT_MAX_RATIO, total > 0 ? rawPx / total : 0.5)
+        );
+        latestRatio = ratio;
+        const px = this._computeViewerSplitSize(layout, ratio, stage);
+        win?.style?.setProperty?.('--vw-split-size', `${px}px`);
+        if (pairedOpposite && otherWin) {
+          const otherPx = Math.max(0, total - px);
+          otherWin.style?.setProperty?.('--vw-split-size', `${otherPx}px`);
+        }
+        this._saveViewerWindowState(kind, { splitRatio: { [axis]: ratio } });
+        if (pairedOpposite) {
+          this._saveViewerWindowState(otherKind, { splitRatio: { [axis]: 1 - ratio } });
+        }
+        this._syncViewerSplitStageInsets(true);
+      };
+
+      const up = () => {
+        handle.removeEventListener('pointermove', move);
+        handle.removeEventListener('pointerup', up);
+        handle.removeEventListener('pointercancel', up);
+        document.body?.classList?.remove('codeman-window-dragging');
+        this._saveViewerWindowState(kind, { splitRatio: { [axis]: latestRatio } });
+        if (pairedOpposite) {
+          this._saveViewerWindowState(otherKind, { splitRatio: { [axis]: 1 - latestRatio } });
+        }
+        this._syncViewerSplitStageInsets(false);
+      };
+
+      handle.addEventListener('pointermove', move);
+      handle.addEventListener('pointerup', up);
+      handle.addEventListener('pointercancel', up);
     });
   },
 
@@ -4844,6 +5564,7 @@ Object.assign(CodemanApp.prototype, {
       overlay.classList.remove('visible');
       this._setFilePreviewDocked?.(false);
     }
+    this._onViewerWindowClose?.('filePreview');
     // The overlay is hidden with display:none, which stops it being PAINTED and
     // nothing else: a <video>/<audio> inside it keeps playing, keeps its audio
     // audible and keeps streaming from the server. Closing has to stop it.
