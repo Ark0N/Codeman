@@ -12240,11 +12240,119 @@ html:is([data-skin="paper-gray"], [data-skin="solarized-light"], [data-skin="cat
   letter-spacing: 0.02em;
 }
 
+/* Body and outline side by side. The outline sits at the inline start and
+   scrolls on its own; nothing here is positioned above the window's content,
+   so it stays inside the preview's own stacking (no z-index of its own beyond
+   the overlay mode below, which is local to this box). */
+.file-preview-main {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  container: file-preview-main / inline-size;
+}
+
 .file-preview-body {
   flex: 1;
+  min-width: 0;
   overflow: auto;
   padding: 0;
   background: var(--bg-dark);
+}
+
+/* ---- File Viewer outline (rendered markdown, panels-ui.js) ---- */
+
+.file-preview-outline {
+  flex: 0 0 clamp(180px, 24%, 280px);
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 0.5rem 0.25rem;
+  background: var(--bg-input);
+  border-inline-end: 1px solid var(--border);
+  font-size: 0.8rem;
+}
+
+.file-preview-outline[hidden] {
+  display: none;
+}
+
+.file-preview-outline-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.fp-outline-link {
+  display: block;
+  width: 100%;
+  padding-block: 0.25rem;
+  padding-inline: 0.5rem;
+  border: 0;
+  border-inline-start: 2px solid transparent;
+  border-radius: 0;
+  background: none;
+  color: var(--text-muted);
+  font: inherit;
+  line-height: 1.35;
+  text-align: start;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.fp-outline-depth-1 .fp-outline-link {
+  padding-inline-start: 1.25rem;
+}
+
+.fp-outline-depth-2 .fp-outline-link {
+  padding-inline-start: 2rem;
+}
+
+.fp-outline-link:hover {
+  color: var(--text);
+  background: var(--bg-hover, rgba(255, 255, 255, 0.08));
+}
+
+.fp-outline-link:focus-visible {
+  outline: 2px solid var(--accent, #4ea1ff);
+  outline-offset: -2px;
+}
+
+.fp-outline-link[aria-current] {
+  color: var(--accent, #4ea1ff);
+  border-inline-start-color: var(--accent, #4ea1ff);
+}
+
+.file-preview-outline-more {
+  margin: 0.5rem 0.5rem 0;
+  color: var(--text-muted);
+  font-size: 0.75rem;
+}
+
+/* Too narrow to share (a phone, the docked pane, a window dragged small): the
+   outline lies over the start of the document instead of squeezing it, and
+   closes when an entry is picked. The width comes from the container, not the
+   viewport, so the docked pane on a wide screen gets this too. */
+@container file-preview-main (max-width: 719px) {
+  .file-preview-outline {
+    position: absolute;
+    inset-block: 0;
+    inset-inline-start: 0;
+    z-index: 1;
+    width: min(85%, 300px);
+    box-shadow: var(--elevated-shadow);
+  }
+}
+
+/* ---- File Viewer reading view: a comfortable measure for the document ----
+   Off by default: the document otherwise reflows to fill the window (see the
+   rendered markdown block below). */
+.file-preview-body.fp-reading > .file-preview-md {
+  max-width: calc(72ch + 2.5rem);
+  margin-inline: auto;
+  line-height: 1.7;
 }
 
 .file-preview-body pre {
@@ -12350,11 +12458,23 @@ html:is([data-skin="paper-gray"], [data-skin="solarized-light"], [data-skin="cat
 }
 
 .file-preview-footer {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 0.75rem;
   padding: 0.35rem 0.75rem;
   font-size: 0.7rem;
   color: var(--text-muted);
   border-top: 1px solid var(--border);
   flex-shrink: 0;
+}
+
+/* Word count and reading time, at the end of the footer row. */
+.file-preview-stats {
+  margin-inline-start: auto;
+}
+
+.file-preview-stats[hidden] {
+  display: none;
 }
 
 /* ---- File Viewer edit mode (issue #212) ---- */

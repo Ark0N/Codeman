@@ -1,7 +1,8 @@
 /**
  * @fileoverview Subagent panel (discovery, detail view, kill), subagent parent tracking,
  * agent teams (teammate badges), project insights (bash tool tracking),
- * file browser (directory tree, preview), log viewer (floating file streamers),
+ * file browser (directory tree, preview: rendered markdown with an outline,
+ * reading view and word count), log viewer (floating file streamers),
  * image popups (auto-popup for screenshots), mux sessions, monitor panel,
  * token statistics, toast notifications, and system stats.
  * Includes 19 SSE handlers for tasks, mux, bash tools, subagents, and images.
@@ -34,8 +35,57 @@ const FILE_PREVIEW_PREF_KEYS = {
   lineNumbers: 'codeman:filePreviewLineNumbers',
   wrap: 'codeman:filePreviewWrap',
   expanded: 'codeman:filePreviewExpanded',
+  outline: 'codeman:filePreviewOutline',
+  readingView: 'codeman:filePreviewReadingView',
 };
-const FILE_PREVIEW_PREF_DEFAULTS = { mdRendered: true, htmlRendered: true, lineNumbers: false, wrap: true, expanded: false };
+const FILE_PREVIEW_PREF_DEFAULTS = {
+  mdRendered: true,
+  htmlRendered: true,
+  lineNumbers: false,
+  wrap: true,
+  expanded: false,
+  outline: false,
+  readingView: false,
+};
+// Rendered-markdown outline: h1..h3 entries, at most this many (a generated
+// API reference can carry thousands of headings; the list stays a list, not a
+// second copy of the document). Shown from 2 entries up. The note shown past
+// the cap is static text in index.html (and i18n.js): change all three together.
+const FILE_PREVIEW_OUTLINE_MAX_ENTRIES = 1000;
+// Scroll spy: a heading is current once its top is within this many px of the
+// top of the preview body (an outline click puts it at 0).
+const FILE_PREVIEW_OUTLINE_SPY_OFFSET = 8;
+// Word count and reading time in the footer: prose formats only (a source file
+// or a log has no reading time). 200 words a minute, a common figure for
+// technical reading.
+const FILE_PREVIEW_STATS_EXTS = new Set(['md', 'markdown', 'txt']);
+const FILE_PREVIEW_WORDS_PER_MINUTE = 200;
+// Han, Hiragana and Katakana are written without spaces: each character counts
+// as one word, the way word processors count East Asian text.
+const UNSPACED_SCRIPT_CHAR = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/gu;
+const HAS_LETTER_OR_DIGIT = /[\p{L}\p{N}]/u;
+
+/**
+ * Words in a text: whitespace-separated tokens holding a letter or digit (so a
+ * markdown `#`, `|`, `---` or `*` bullet is not a word, and the count is the
+ * same for the rendered view and the source), plus one per unspaced-script
+ * character.
+ */
+function countPreviewWords(text) {
+  const src = String(text || '');
+  const unspaced = src.match(UNSPACED_SCRIPT_CHAR)?.length || 0;
+  let words = 0;
+  for (const token of src.replace(UNSPACED_SCRIPT_CHAR, ' ').split(/\s+/)) {
+    if (token && HAS_LETTER_OR_DIGIT.test(token)) words += 1;
+  }
+  return words + unspaced;
+}
+
+/** Footer text for a word count: `1,234 words • 7 min read` (at least 1 minute). */
+function formatPreviewReadingStats(words) {
+  const minutes = Math.max(1, Math.round(words / FILE_PREVIEW_WORDS_PER_MINUTE));
+  return `${words.toLocaleString('en-US')} ${words === 1 ? 'word' : 'words'} \u2022 ${minutes} min read`;
+}
 // Back/forward list of previews opened from one overlay session (links between documents).
 const FILE_PREVIEW_HISTORY_MAX = 50;
 const AWAY_DIGEST_SECTIONS = [
@@ -4045,6 +4095,11 @@ Object.assign(CodemanApp.prototype, {
     }
     overlay.classList.toggle('is-docked', dock);
     this.$('filePreviewDockBtn')?.setAttribute('aria-pressed', String(dock));
+    // Docking shrinks the container into the overlay layout: close an open
+    // side outline so it does not cover most of the docked pane.
+    if (dock && this._isFilePreviewOutlineOverlay() && !this.$('filePreviewOutline')?.hidden) {
+      this._showFilePreviewOutline(false);
+    }
   },
 
   _isFilePreviewDocked() {
@@ -4331,7 +4386,13 @@ Object.assign(CodemanApp.prototype, {
           this.filePreviewContent = shown;
           // attachmentId: a card's filePath is the bare file name, so the
           // rebase pass must know there is no directory to resolve against.
-          this.filePreviewText = { ext, sessionId, filePath, attachmentId: attachmentId || folderFile?.folderId };
+          this.filePreviewText = {
+            ext,
+            sessionId,
+            filePath,
+            attachmentId: attachmentId || folderFile?.folderId,
+            truncated: clippedByLines || clippedByBytes,
+          };
           this._renderFilePreviewText();
           if (clippedByLines || clippedByBytes) {
             const note = clippedByLines ? `showing first ${lineCap} lines` : 'showing the start of the file';
@@ -4421,7 +4482,7 @@ Object.assign(CodemanApp.prototype, {
       } else {
         // Text content: rendered markdown or plain text, per the viewer's toggles.
         this.filePreviewContent = data.content;
-        this.filePreviewText = { ext, sessionId, filePath };
+        this.filePreviewText = { ext, sessionId, filePath, truncated: !!data.truncated };
         this._renderFilePreviewText();
         const truncNote = data.truncated ? ` (showing ${lineCap}/${data.totalLines} lines)` : '';
         footerEl.textContent = `${data.totalLines} lines \u2022 ${this.formatFileSize(data.size)}${truncNote}`;
@@ -4988,6 +5049,8 @@ Object.assign(CodemanApp.prototype, {
     if (!info || !bodyEl) return;
     const isMarkdown = MARKDOWN_EXTS.has(info.ext);
     const rendered = isMarkdown && this._filePreviewPref('mdRendered');
+    // The previous render's outline and scroll spy point at nodes about to go.
+    this._clearFilePreviewOutline();
     if (rendered) {
       // data-i18n-skip: the translator's MutationObserver would otherwise
       // rewrite the document's own headings and paragraphs.
@@ -5005,6 +5068,7 @@ Object.assign(CodemanApp.prototype, {
       // buttons, loopback links): container-bound and idempotent, so binding it
       // on the body once serves every preview.
       this._bindResponseViewerInteractions(bodyEl);
+      this._buildFilePreviewOutline(bodyEl.querySelector(':scope > .file-preview-md'));
     } else {
       const pre = document.createElement('pre');
       pre.className = 'file-preview-text';
@@ -5022,6 +5086,317 @@ Object.assign(CodemanApp.prototype, {
       bodyEl.replaceChildren(pre);
     }
     this._updateFilePreviewToolbar(rendered ? 'markdown' : 'text');
+    // Remembered open, except where the outline would cover the document (a
+    // phone, the docked pane, a small window): there it waits for its button.
+    if (this._filePreviewOutline && this._filePreviewPref('outline') && !this._isFilePreviewOutlineOverlay()) {
+      this._showFilePreviewOutline(true);
+    }
+    const stats = this._filePreviewStatsEl();
+    if (stats) {
+      if (info.truncated) {
+        stats.textContent = '';
+        stats.hidden = true;
+      } else {
+        // Counted on the source, once per load: the same figure in both views.
+        if (info.words === undefined) {
+          info.words = FILE_PREVIEW_STATS_EXTS.has(info.ext) ? countPreviewWords(this.filePreviewContent) : 0;
+        }
+        stats.textContent = info.words ? formatPreviewReadingStats(info.words) : '';
+        stats.hidden = !info.words;
+      }
+    }
+  },
+
+  /**
+   * The footer's word-count span, found by structure rather than by id: the
+   * sanitizer keeps an author's `id`, and the span comes AFTER the rendered
+   * document in tree order, so `getElementById('filePreviewStats')` would
+   * return a heading that a document named that way.
+   */
+  _filePreviewStatsEl() {
+    return (
+      this.$('filePreviewOverlay')?.querySelector?.(
+        ':scope > .file-preview-window > .file-preview-footer > .file-preview-stats'
+      ) || null
+    );
+  },
+
+  // ═══════════════════════════════════════════════════════════════
+  // File Viewer outline and reading view (rendered markdown only)
+  // ═══════════════════════════════════════════════════════════════
+
+  /**
+   * Read the outline off the rendered, sanitized document: never a second
+   * markdown parse. h1..h3 with text, in document order, capped at
+   * FILE_PREVIEW_OUTLINE_MAX_ENTRIES. The document is not touched: no `id`
+   * (a heading named "Settings" must claim nothing in the app's DOM) and no
+   * slug pass (the in-document link resolver assigns its own on a click, and
+   * a render-time pass over thousands of same-named headings is quadratic).
+   * Entries hold the heading nodes, so a click never looks a name up.
+   */
+  _buildFilePreviewOutline(doc) {
+    const list = this.$('filePreviewOutlineList');
+    if (!doc || !list) return;
+    const entries = [];
+    let total = 0;
+    for (const heading of doc.querySelectorAll('h1, h2, h3')) {
+      const text = (heading.textContent || '').replace(/\s+/g, ' ').trim();
+      if (!text) continue;
+      total += 1;
+      if (entries.length < FILE_PREVIEW_OUTLINE_MAX_ENTRIES) entries.push({ heading, level: Number(heading.tagName[1]), text });
+    }
+    if (entries.length < 2) return;
+    // Indent relative to the shallowest level present, so a document that
+    // starts at h2 does not open with an empty indent.
+    const top = Math.min(...entries.map((e) => e.level));
+    const items = entries.map((entry, index) => {
+      const li = document.createElement('li');
+      li.className = `fp-outline-item fp-outline-depth-${entry.level - top}`;
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'fp-outline-link';
+      btn.dataset.index = String(index);
+      // Each entry reads in its own heading's direction, like the document.
+      btn.dir = 'auto';
+      btn.textContent = entry.text;
+      btn.title = entry.text;
+      li.appendChild(btn);
+      return li;
+    });
+    list.replaceChildren(...items);
+    const more = this.$('filePreviewOutlineMore');
+    if (more) more.hidden = total <= entries.length;
+    this._filePreviewOutline = { entries, active: -1, picked: -1 };
+    this._bindFilePreviewOutline();
+  },
+
+  /** One click delegate on the outline list, bound once per page. */
+  _bindFilePreviewOutline() {
+    const list = this.$('filePreviewOutlineList');
+    if (!list || list.dataset.fpOutlineBound === '1') return;
+    list.dataset.fpOutlineBound = '1';
+    list.addEventListener('click', (ev) => {
+      const btn = ev.target.closest?.('button.fp-outline-link');
+      const outline = this._filePreviewOutline;
+      if (!btn || !outline) return;
+      const index = Number(btn.dataset.index);
+      const entry = outline.entries[index];
+      if (!entry) return;
+      this._scrollFilePreviewToHeading(entry.heading);
+      outline.picked = index;
+      this._setFilePreviewOutlineActive(index);
+      // As an overlay it covers the document it just scrolled: get out of the way
+      // and return focus to its toggle button so Escape still closes a docked preview.
+      if (this._isFilePreviewOutlineOverlay()) {
+        this._showFilePreviewOutline(false);
+        this.$('filePreviewOutlineBtn')?.focus?.();
+      }
+    });
+  },
+
+  /**
+   * Put a heading at the top of the preview body. Scrolls the body itself, not
+   * scrollIntoView, which would also scroll every scrollable ancestor (the
+   * docked pane's column, the page). Smooth only for a short hop: across a
+   * long document a smooth scroll was still running more than a second later
+   * (measured: 70,000 px in a 1,600-line file), with the scroll spy walking
+   * the highlight through every heading on the way.
+   */
+  _scrollFilePreviewToHeading(heading) {
+    const body = this.$('filePreviewBody');
+    if (!body || !heading?.isConnected) return;
+    const delta = heading.getBoundingClientRect().top - body.getBoundingClientRect().top;
+    const calm = window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches;
+    const smooth = !calm && Math.abs(delta) <= 2 * body.clientHeight;
+    const top = body.scrollTop + delta;
+    if (typeof body.scrollTo === 'function') body.scrollTo({ top, behavior: smooth ? 'smooth' : 'auto' });
+    else body.scrollTop = top;
+  },
+
+  /**
+   * True while the outline is laid out over the document rather than beside it
+   * (the container query in styles.css: a phone, the docked pane, a window
+   * dragged small). Read from the computed style so CSS stays the one place
+   * that decides the breakpoint.
+   */
+  _isFilePreviewOutlineOverlay() {
+    const nav = this.$('filePreviewOutline');
+    if (!nav || typeof getComputedStyle !== 'function') return false;
+    return getComputedStyle(nav).position === 'absolute';
+  },
+
+  _showFilePreviewOutline(open) {
+    const nav = this.$('filePreviewOutline');
+    if (!nav) return;
+    const show = !!open && !!this._filePreviewOutline;
+    nav.hidden = !show;
+    this.$('filePreviewOutlineBtn')?.setAttribute('aria-pressed', String(show));
+    // The spy runs only while there is an outline on screen to update.
+    if (show) this._startFilePreviewOutlineSpy();
+    else this._stopFilePreviewOutlineSpy();
+  },
+
+  /** Outline button: open or close it, remembered per device when it sits beside the document. */
+  toggleFilePreviewOutline() {
+    const nav = this.$('filePreviewOutline');
+    if (!nav || !this._filePreviewOutline) return;
+    const open = nav.hidden;
+    if (!this._isFilePreviewOutlineOverlay()) this._setFilePreviewPref('outline', open);
+    this._showFilePreviewOutline(open);
+  },
+
+  /** Reading view button: a comfortable line length for the rendered document. */
+  toggleFilePreviewReadingView() {
+    const body = this.$('filePreviewBody');
+    const doc = body?.querySelector?.('.file-preview-md');
+    let anchor = null;
+    let offset = 0;
+    if (body && doc && body.scrollTop > 0) {
+      const bodyTop = body.getBoundingClientRect().top;
+      const CONTAINERS = new Set([
+        'UL',
+        'OL',
+        'LI',
+        'DL',
+        'TABLE',
+        'TBODY',
+        'THEAD',
+        'TFOOT',
+        'BLOCKQUOTE',
+        'SECTION',
+        'ARTICLE',
+        'DIV',
+        'DETAILS',
+      ]);
+      let candidate = null;
+      let parent = doc;
+      while (parent) {
+        let hit = null;
+        for (const child of parent.children || []) {
+          const rect = child.getBoundingClientRect();
+          if (rect.bottom > bodyTop) {
+            hit = { child, rect };
+            break;
+          }
+        }
+        if (!hit) break;
+        candidate = hit;
+        parent = CONTAINERS.has(hit.child.tagName) ? hit.child : null;
+      }
+      if (candidate) {
+        anchor = candidate.child;
+        offset = candidate.rect.top - bodyTop;
+      }
+    }
+    this._setFilePreviewPref('readingView', !this._filePreviewPref('readingView'));
+    this._updateFilePreviewToolbar('markdown');
+    if (anchor && anchor.isConnected) {
+      const delta = anchor.getBoundingClientRect().top - body.getBoundingClientRect().top - offset;
+      body.scrollTop += delta;
+      if (this._filePreviewOutline && !this.$('filePreviewOutline')?.hidden) {
+        this._updateFilePreviewOutlineActive();
+      }
+    }
+  },
+
+  /**
+   * Drop the outline: stop the spy, empty the list, hide it. Runs before every
+   * render and from `_updateFilePreviewToolbar` for any view that is not the
+   * rendered document (a new file, folder stepping, history, edit mode, close),
+   * so no scroll listener outlives the document it watched.
+   */
+  _clearFilePreviewOutline() {
+    this._stopFilePreviewOutlineSpy();
+    this._filePreviewOutline = null;
+    const nav = this.$('filePreviewOutline');
+    if (nav) nav.hidden = true;
+    this.$('filePreviewOutlineList')?.replaceChildren();
+    const more = this.$('filePreviewOutlineMore');
+    if (more) more.hidden = true;
+  },
+
+  /**
+   * Scroll spy: one passive scroll listener on the preview body, coalesced to
+   * one update per frame. Each update is a binary search over the entries'
+   * positions (document order is position order), so a 1000-entry outline
+   * reads about ten rects a frame.
+   */
+  _startFilePreviewOutlineSpy() {
+    this._stopFilePreviewOutlineSpy();
+    const body = this.$('filePreviewBody');
+    if (!body || !this._filePreviewOutline) return;
+    const raf = typeof requestAnimationFrame === 'function' ? requestAnimationFrame : (fn) => setTimeout(fn, 16);
+    const cancel = typeof cancelAnimationFrame === 'function' ? cancelAnimationFrame : clearTimeout;
+    let frame = 0;
+    const onScroll = () => {
+      if (frame) return;
+      frame = raf(() => {
+        frame = 0;
+        this._updateFilePreviewOutlineActive();
+      });
+    };
+    body.addEventListener('scroll', onScroll, { passive: true });
+    this._filePreviewOutlineSpy = () => {
+      body.removeEventListener('scroll', onScroll);
+      if (frame) cancel(frame);
+      frame = 0;
+    };
+    this._updateFilePreviewOutlineActive();
+  },
+
+  _stopFilePreviewOutlineSpy() {
+    const stop = this._filePreviewOutlineSpy;
+    this._filePreviewOutlineSpy = null;
+    if (stop) stop();
+  },
+
+  /** Mark the entry whose heading is the last one at or above the top of the body. */
+  _updateFilePreviewOutlineActive() {
+    const outline = this._filePreviewOutline;
+    const body = this.$('filePreviewBody');
+    if (!outline || !body) return;
+    const { entries } = outline;
+    const bodyRect = body.getBoundingClientRect();
+    const line = bodyRect.top + FILE_PREVIEW_OUTLINE_SPY_OFFSET;
+    let lo = 0;
+    let hi = entries.length - 1;
+    let found = -1;
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1;
+      if (entries[mid].heading.getBoundingClientRect().top <= line) {
+        found = mid;
+        lo = mid + 1;
+      } else {
+        hi = mid - 1;
+      }
+    }
+    // At the end of the document a heading near the bottom can never reach the
+    // top: the one the user picked stays current while it is on screen.
+    const picked = entries[outline.picked];
+    if (picked && body.scrollTop + body.clientHeight >= body.scrollHeight - 2) {
+      const rect = picked.heading.getBoundingClientRect();
+      if (rect.top >= bodyRect.top - 1 && rect.top < bodyRect.bottom) found = outline.picked;
+    }
+    this._setFilePreviewOutlineActive(found);
+  },
+
+  _setFilePreviewOutlineActive(index) {
+    const outline = this._filePreviewOutline;
+    const list = this.$('filePreviewOutlineList');
+    if (!outline || !list || outline.active === index) return;
+    outline.active = index;
+    for (const btn of list.querySelectorAll('button.fp-outline-link[aria-current]')) btn.removeAttribute('aria-current');
+    const btn = index >= 0 ? list.querySelector(`button.fp-outline-link[data-index="${index}"]`) : null;
+    if (!btn) return;
+    btn.setAttribute('aria-current', 'location');
+    // Keep the current entry in view inside the outline's own scroller.
+    const nav = this.$('filePreviewOutline');
+    if (!nav || nav.hidden) return;
+    const navRect = nav.getBoundingClientRect();
+    const btnRect = btn.getBoundingClientRect();
+    if (btnRect.top < navRect.top || btnRect.bottom > navRect.bottom) {
+      nav.scrollTop += btnRect.top - navRect.top - (nav.clientHeight - btnRect.height) / 2;
+    }
   },
 
   /**
@@ -5113,7 +5488,8 @@ Object.assign(CodemanApp.prototype, {
   /**
    * Show the toggles that apply to the current view: MD for a markdown file in
    * either view, Page for an HTML file in either view (`'page'` = rendered),
-   * Lines/Wrap for the plain-text view only; `'none'` (loading, image, media,
+   * Lines/Wrap for the plain-text view only, Outline (2+ headings) and Reading
+   * view for the rendered markdown view only; `'none'` (loading, image, media,
    * PDF, edit mode) hides them all.
    */
   _updateFilePreviewToolbar(view) {
@@ -5136,6 +5512,22 @@ Object.assign(CodemanApp.prototype, {
     set('filePreviewPageBtn', view === 'page' || htmlSource, view === 'page');
     set('filePreviewLinesBtn', view === 'text', this._filePreviewPref('lineNumbers'));
     set('filePreviewWrapBtn', view === 'text', this._filePreviewPref('wrap'));
+    // Outline and Reading view belong to the rendered document. Any other view
+    // (source, a new load, edit mode, close) drops the outline and its spy.
+    const markdown = view === 'markdown';
+    if (!markdown) this._clearFilePreviewOutline();
+    set('filePreviewOutlineBtn', markdown && !!this._filePreviewOutline, !this.$('filePreviewOutline')?.hidden);
+    const reading = this._filePreviewPref('readingView');
+    set('filePreviewReadingBtn', markdown, reading);
+    const bodyClasses = this.$('filePreviewBody')?.classList;
+    if (markdown && reading) bodyClasses?.add('fp-reading');
+    else bodyClasses?.remove('fp-reading');
+    // Word count: hidden while nothing textual is on screen (loading, edit mode,
+    // an image, a rendered HTML page); `_renderFilePreviewText` fills it.
+    if (view === 'none' || view === 'page') {
+      const stats = this._filePreviewStatsEl();
+      if (stats) stats.hidden = true;
+    }
   },
 
   /** Mint the sandboxed page URL for an HTML file; null when the server refuses. */
