@@ -3645,7 +3645,7 @@ Object.assign(CodemanApp.prototype, {
       const stored = localStorage.getItem('caseSettings_' + caseName);
       if (stored) return JSON.parse(stored);
     } catch { /* ignore */ }
-    return { agentTeams: false, opusContext1m: true };
+    return { agentTeams: false, opusContext1m: false };
   },
 
   saveCaseSettings(caseName, settings) {
