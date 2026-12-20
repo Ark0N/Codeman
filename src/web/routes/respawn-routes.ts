@@ -14,6 +14,7 @@ import { getLifecycleLog } from '../../session-lifecycle-log.js';
 import { isExternalCliMode } from '../../session.js';
 import {
   AI_CHECK_MODEL,
+  currentAiCheckModel,
   AI_IDLE_CHECK_MAX_CONTEXT,
   AI_PLAN_CHECK_MAX_CONTEXT,
   AI_IDLE_CHECK_TIMEOUT_MS,
@@ -207,7 +208,8 @@ export function registerRespawnRoutes(
       autoAcceptPrompts: config.autoAcceptPrompts ?? currentConfig?.autoAcceptPrompts ?? true,
       autoAcceptDelayMs: config.autoAcceptDelayMs ?? currentConfig?.autoAcceptDelayMs ?? 8000,
       aiIdleCheckEnabled: config.aiIdleCheckEnabled ?? currentConfig?.aiIdleCheckEnabled ?? true,
-      aiIdleCheckModel: config.aiIdleCheckModel ?? currentConfig?.aiIdleCheckModel ?? AI_CHECK_MODEL,
+      aiIdleCheckModel:
+        config.aiIdleCheckModel ?? currentAiCheckModel(currentConfig?.aiIdleCheckModel) ?? AI_CHECK_MODEL,
       aiIdleCheckMaxContext:
         config.aiIdleCheckMaxContext ?? currentConfig?.aiIdleCheckMaxContext ?? AI_IDLE_CHECK_MAX_CONTEXT,
       aiIdleCheckTimeoutMs:
@@ -215,7 +217,8 @@ export function registerRespawnRoutes(
       aiIdleCheckCooldownMs:
         config.aiIdleCheckCooldownMs ?? currentConfig?.aiIdleCheckCooldownMs ?? AI_IDLE_CHECK_COOLDOWN_MS,
       aiPlanCheckEnabled: config.aiPlanCheckEnabled ?? currentConfig?.aiPlanCheckEnabled ?? true,
-      aiPlanCheckModel: config.aiPlanCheckModel ?? currentConfig?.aiPlanCheckModel ?? AI_CHECK_MODEL,
+      aiPlanCheckModel:
+        config.aiPlanCheckModel ?? currentAiCheckModel(currentConfig?.aiPlanCheckModel) ?? AI_CHECK_MODEL,
       aiPlanCheckMaxContext:
         config.aiPlanCheckMaxContext ?? currentConfig?.aiPlanCheckMaxContext ?? AI_PLAN_CHECK_MAX_CONTEXT,
       aiPlanCheckTimeoutMs:

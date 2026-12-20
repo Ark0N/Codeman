@@ -222,6 +222,21 @@ describe('respawn-routes', () => {
       expect(body.config).toBeDefined();
       expect(harness.ctx.mux.updateRespawnConfig).toHaveBeenCalled();
     });
+
+    it('drops a saved retired default model from the pre-config', async () => {
+      vi.mocked(harness.ctx.mux.getSession).mockReturnValue({
+        respawnConfig: { aiIdleCheckModel: 'claude-opus-4-5-20251101', aiPlanCheckModel: 'claude-sonnet-5-5' },
+      } as never);
+      const res = await harness.app.inject({
+        method: 'PUT',
+        url: `/api/sessions/${harness.ctx._sessionId}/respawn/config`,
+        payload: { idleTimeoutMs: 5000 },
+      });
+      expect(res.statusCode).toBe(200);
+      const body = JSON.parse(res.body);
+      expect(body.config.aiIdleCheckModel).toBe('claude-opus-5-5');
+      expect(body.config.aiPlanCheckModel).toBe('claude-sonnet-5-5');
+    });
   });
 
   // ========== POST /api/sessions/:id/respawn/enable ==========
