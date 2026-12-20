@@ -4095,6 +4095,11 @@ Object.assign(CodemanApp.prototype, {
     }
     overlay.classList.toggle('is-docked', dock);
     this.$('filePreviewDockBtn')?.setAttribute('aria-pressed', String(dock));
+    // Docking shrinks the container into the overlay layout: close an open
+    // side outline so it does not cover most of the docked pane.
+    if (dock && this._isFilePreviewOutlineOverlay() && !this.$('filePreviewOutline')?.hidden) {
+      this._showFilePreviewOutline(false);
+    }
   },
 
   _isFilePreviewDocked() {
@@ -4381,7 +4386,13 @@ Object.assign(CodemanApp.prototype, {
           this.filePreviewContent = shown;
           // attachmentId: a card's filePath is the bare file name, so the
           // rebase pass must know there is no directory to resolve against.
-          this.filePreviewText = { ext, sessionId, filePath, attachmentId: attachmentId || folderFile?.folderId };
+          this.filePreviewText = {
+            ext,
+            sessionId,
+            filePath,
+            attachmentId: attachmentId || folderFile?.folderId,
+            truncated: clippedByLines || clippedByBytes,
+          };
           this._renderFilePreviewText();
           if (clippedByLines || clippedByBytes) {
             const note = clippedByLines ? `showing first ${lineCap} lines` : 'showing the start of the file';
@@ -4471,7 +4482,7 @@ Object.assign(CodemanApp.prototype, {
       } else {
         // Text content: rendered markdown or plain text, per the viewer's toggles.
         this.filePreviewContent = data.content;
-        this.filePreviewText = { ext, sessionId, filePath };
+        this.filePreviewText = { ext, sessionId, filePath, truncated: !!data.truncated };
         this._renderFilePreviewText();
         const truncNote = data.truncated ? ` (showing ${lineCap}/${data.totalLines} lines)` : '';
         footerEl.textContent = `${data.totalLines} lines \u2022 ${this.formatFileSize(data.size)}${truncNote}`;
@@ -5082,12 +5093,17 @@ Object.assign(CodemanApp.prototype, {
     }
     const stats = this._filePreviewStatsEl();
     if (stats) {
-      // Counted on the source, once per load: the same figure in both views.
-      if (info.words === undefined) {
-        info.words = FILE_PREVIEW_STATS_EXTS.has(info.ext) ? countPreviewWords(this.filePreviewContent) : 0;
+      if (info.truncated) {
+        stats.textContent = '';
+        stats.hidden = true;
+      } else {
+        // Counted on the source, once per load: the same figure in both views.
+        if (info.words === undefined) {
+          info.words = FILE_PREVIEW_STATS_EXTS.has(info.ext) ? countPreviewWords(this.filePreviewContent) : 0;
+        }
+        stats.textContent = info.words ? formatPreviewReadingStats(info.words) : '';
+        stats.hidden = !info.words;
       }
-      stats.textContent = info.words ? formatPreviewReadingStats(info.words) : '';
-      stats.hidden = !info.words;
     }
   },
 
@@ -5169,8 +5185,12 @@ Object.assign(CodemanApp.prototype, {
       this._scrollFilePreviewToHeading(entry.heading);
       outline.picked = index;
       this._setFilePreviewOutlineActive(index);
-      // As an overlay it covers the document it just scrolled: get out of the way.
-      if (this._isFilePreviewOutlineOverlay()) this._showFilePreviewOutline(false);
+      // As an overlay it covers the document it just scrolled: get out of the way
+      // and return focus to its toggle button so Escape still closes a docked preview.
+      if (this._isFilePreviewOutlineOverlay()) {
+        this._showFilePreviewOutline(false);
+        this.$('filePreviewOutlineBtn')?.focus?.();
+      }
     });
   },
 
@@ -5227,8 +5247,30 @@ Object.assign(CodemanApp.prototype, {
 
   /** Reading view button: a comfortable line length for the rendered document. */
   toggleFilePreviewReadingView() {
+    const body = this.$('filePreviewBody');
+    const doc = body?.querySelector?.('.file-preview-md');
+    let anchor = null;
+    let offset = 0;
+    if (body && doc && body.scrollTop > 0) {
+      const bodyTop = body.getBoundingClientRect().top;
+      for (const child of doc.children || []) {
+        const rect = child.getBoundingClientRect();
+        if (rect.bottom > bodyTop) {
+          anchor = child;
+          offset = rect.top - bodyTop;
+          break;
+        }
+      }
+    }
     this._setFilePreviewPref('readingView', !this._filePreviewPref('readingView'));
     this._updateFilePreviewToolbar('markdown');
+    if (anchor && anchor.isConnected) {
+      const delta = anchor.getBoundingClientRect().top - body.getBoundingClientRect().top - offset;
+      body.scrollTop += delta;
+      if (this._filePreviewOutline && !this.$('filePreviewOutline')?.hidden) {
+        this._updateFilePreviewOutlineActive();
+      }
+    }
   },
 
   /**

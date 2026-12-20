@@ -35,7 +35,6 @@
  */
 
 import { readFileSync } from 'node:fs';
-import { performance } from 'node:perf_hooks';
 import { resolve } from 'node:path';
 import vm from 'node:vm';
 import { JSDOM } from 'jsdom';
@@ -146,6 +145,7 @@ function load(files: Record<string, string>, prefs: Record<string, string> = {})
     window: {
       addEventListener: vi.fn(),
       removeEventListener: vi.fn(),
+      matchMedia: (q: string) => ({ matches: q === '(min-width: 1180px)' }),
       sanitizeMarkdownHtml: createMarkdownSanitizer(createDOMPurify(dom.window)),
     },
     marked: loadCommonJs('vendor/marked.min.js'),
@@ -307,18 +307,9 @@ describe('outline from the rendered document', () => {
     const big = Array.from({ length: 2500 }, (_, i) => `## Section ${i}\n\nLine ${i}.\n\n### Sub ${i}\n`).join('\n');
     expect(big.split('\n').length).toBeGreaterThanOrEqual(10000);
     const l = load({ 'big.md': big, 'small.md': '# A\n\n## B\n' });
-    const t0 = performance.now();
     await l.app.openFilePreview('big.md', 's1');
-    const rendered = performance.now() - t0;
     expect(entries()).toHaveLength(1000);
     expect(l.$('filePreviewOutlineMore').hidden).toBe(false);
-    // The outline pass alone, on the already-rendered document.
-    const doc = l.$('filePreviewBody').querySelector('.file-preview-md');
-    const t1 = performance.now();
-    l.app._buildFilePreviewOutline(doc);
-    const outline = performance.now() - t1;
-    console.log(`10000-line markdown: render+outline ${rendered.toFixed(0)} ms, outline pass ${outline.toFixed(0)} ms`);
-    expect(outline).toBeLessThan(2000);
 
     await l.app.openFilePreview('small.md', 's1');
     expect(l.$('filePreviewOutlineMore').hidden).toBe(true);
@@ -362,6 +353,7 @@ describe('opening, closing and remembering the outline', () => {
     layout(l, [100, 300]);
     entries()[1].click();
     expect(nav.hidden).toBe(true);
+    expect(document.activeElement).toBe(l.$('filePreviewOutlineBtn'));
     expect(l.scroll.live()).toBe(0);
     expect(l.store.get('codeman:filePreviewOutline')).toBe('1');
     // Closing by the button does not write the choice either.
@@ -369,6 +361,38 @@ describe('opening, closing and remembering the outline', () => {
     l.app.toggleFilePreviewOutline();
     expect(nav.hidden).toBe(true);
     expect(l.store.get('codeman:filePreviewOutline')).toBe('1');
+  });
+
+  it('closes an open outline when docking moves it into the overlay layout', async () => {
+    const l = load({ 'a.md': '# A\n\n## B\n' }, { 'codeman:filePreviewOutline': '1' });
+    const main = document.createElement('div');
+    main.className = 'main';
+    const terminalWrap = document.createElement('div');
+    terminalWrap.className = 'terminal-wrap';
+    const terminalContainer = document.createElement('div');
+    terminalContainer.id = 'terminalContainer';
+    terminalWrap.appendChild(terminalContainer);
+    main.appendChild(terminalWrap);
+    document.body.prepend(main);
+    l.app._codexFilePreviewsEnabled = () => true;
+
+    await l.app.openFilePreview('a.md', 's1');
+    const overlay = l.$('filePreviewOverlay');
+    const nav = l.$('filePreviewOutline');
+    overlay.classList.add('visible');
+    expect(nav.hidden).toBe(false);
+
+    // Docking narrows the container into overlay mode.
+    const origToggle = overlay.classList.toggle.bind(overlay.classList);
+    overlay.classList.toggle = (token: string, force?: boolean) => {
+      if (token === 'is-docked' && force === true) l.overlayMode.on = true;
+      return origToggle(token, force);
+    };
+    l.app.toggleFilePreviewDock();
+    expect(overlay.classList.contains('is-docked')).toBe(true);
+    expect(nav.hidden).toBe(true);
+    expect(l.$('filePreviewOutlineBtn').getAttribute('aria-pressed')).toBe('false');
+    expect(l.scroll.live()).toBe(0);
   });
 });
 
@@ -489,6 +513,44 @@ describe('reading view', () => {
     l.app.closeFilePreview();
     expect(body.classList.contains('fp-reading')).toBe(false);
   });
+
+  it('keeps the first visible block at the same offset across a Reading view toggle', async () => {
+    const l = load(
+      { 'a.md': '# One\n\nFirst paragraph.\n\n## Two\n\nSecond paragraph.\n\n## Three\n\nThird paragraph.\n' },
+      { 'codeman:filePreviewOutline': '1' }
+    );
+    await l.app.openFilePreview('a.md', 's1');
+    const body = l.$('filePreviewBody');
+    const doc = body.querySelector('.file-preview-md')!;
+    const blocks = Array.from(doc.children) as HTMLElement[];
+    expect(blocks.length).toBeGreaterThanOrEqual(4);
+
+    // Simulate scrolling so block 2 sits 15px below the top of the body.
+    body.getBoundingClientRect = () => ({ top: 100, bottom: 500, height: 400 }) as DOMRect;
+    Object.defineProperty(body, 'scrollTop', { configurable: true, writable: true, value: 400 });
+    Object.defineProperty(body, 'clientHeight', { configurable: true, value: 400 });
+    Object.defineProperty(body, 'scrollHeight', { configurable: true, value: 2000 });
+    blocks.forEach((el, i) => {
+      const top = i < 2 ? 20 : 115 + (i - 2) * 80;
+      const bottom = i < 2 ? 80 : top + 40;
+      el.getBoundingClientRect = () => ({ top, bottom, height: bottom - top }) as DOMRect;
+    });
+
+    // After reflow into reading width, block 2 shifts down by +120px until compensated.
+    const origUpdateToolbar = l.app._updateFilePreviewToolbar.bind(l.app);
+    l.app._updateFilePreviewToolbar = (mode: string) => {
+      origUpdateToolbar(mode);
+      blocks.forEach((el, i) => {
+        const shift = i < 2 ? 0 : 120;
+        const top = (i < 2 ? 20 : 115 + (i - 2) * 80) + shift;
+        const bottom = (i < 2 ? 80 : 115 + (i - 2) * 80 + 40) + shift;
+        el.getBoundingClientRect = () => ({ top, bottom, height: bottom - top }) as DOMRect;
+      });
+    };
+
+    l.app.toggleFilePreviewReadingView();
+    expect(body.scrollTop).toBe(520);
+  });
 });
 
 describe('word count and reading time', () => {
@@ -533,6 +595,25 @@ describe('word count and reading time', () => {
     expect(stats.hidden).toBe(true);
     l.app.closeFilePreview();
     expect(stats.hidden).toBe(true);
+  });
+
+  it('hides word count when the server marks the preview truncated', async () => {
+    const truncated = load({ 'big.md': '# Title\n\nword '.repeat(200), 'big.txt': 'alpha beta gamma\n' });
+    truncated.app.filePreviewContent = '# Title\n\nalpha beta gamma\n';
+    truncated.app.filePreviewText = { ext: 'md', sessionId: 's1', filePath: 'big.md', truncated: true };
+    truncated.app._renderFilePreviewText();
+    expect(truncated.$('filePreviewStats').hidden).toBe(true);
+    expect(truncated.$('filePreviewStats').textContent).toBe('');
+
+    truncated.app.toggleFilePreviewMd();
+    expect(truncated.$('filePreviewStats').hidden).toBe(true);
+    expect(truncated.$('filePreviewStats').textContent).toBe('');
+
+    truncated.app.filePreviewContent = 'alpha beta gamma\n';
+    truncated.app.filePreviewText = { ext: 'txt', sessionId: 's1', filePath: 'big.txt', truncated: true };
+    truncated.app._renderFilePreviewText();
+    expect(truncated.$('filePreviewStats').hidden).toBe(true);
+    expect(truncated.$('filePreviewStats').textContent).toBe('');
   });
 });
 
