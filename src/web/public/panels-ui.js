@@ -5253,13 +5253,39 @@ Object.assign(CodemanApp.prototype, {
     let offset = 0;
     if (body && doc && body.scrollTop > 0) {
       const bodyTop = body.getBoundingClientRect().top;
-      for (const child of doc.children || []) {
-        const rect = child.getBoundingClientRect();
-        if (rect.bottom > bodyTop) {
-          anchor = child;
-          offset = rect.top - bodyTop;
-          break;
+      const CONTAINERS = new Set([
+        'UL',
+        'OL',
+        'LI',
+        'DL',
+        'TABLE',
+        'TBODY',
+        'THEAD',
+        'TFOOT',
+        'BLOCKQUOTE',
+        'SECTION',
+        'ARTICLE',
+        'DIV',
+        'DETAILS',
+      ]);
+      let candidate = null;
+      let parent = doc;
+      while (parent) {
+        let hit = null;
+        for (const child of parent.children || []) {
+          const rect = child.getBoundingClientRect();
+          if (rect.bottom > bodyTop) {
+            hit = { child, rect };
+            break;
+          }
         }
+        if (!hit) break;
+        candidate = hit;
+        parent = CONTAINERS.has(hit.child.tagName) ? hit.child : null;
+      }
+      if (candidate) {
+        anchor = candidate.child;
+        offset = candidate.rect.top - bodyTop;
       }
     }
     this._setFilePreviewPref('readingView', !this._filePreviewPref('readingView'));

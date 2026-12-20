@@ -114,7 +114,12 @@ interface Loaded {
   $: (id: string) => HTMLElement;
 }
 
-function load(files: Record<string, string>, prefs: Record<string, string> = {}): Loaded {
+interface LoadOptions {
+  truncated?: Record<string, boolean>;
+  attachments?: Record<string, { content: string; status?: number }>;
+}
+
+function load(files: Record<string, string>, prefs: Record<string, string> = {}, options: LoadOptions = {}): Loaded {
   const store = new Map(Object.entries(prefs));
   const createDOMPurify = loadCommonJs<(win: unknown) => unknown>('vendor/dompurify.min.js');
   const { createMarkdownSanitizer } = loadCommonJs<{ createMarkdownSanitizer: (dp: unknown) => unknown }>(
@@ -152,6 +157,12 @@ function load(files: Record<string, string>, prefs: Record<string, string> = {})
     MobileDetection: {},
     confirm: () => true,
     fetch: vi.fn(async (url: string) => {
+      const attMatch = url.match(/\/attachments\/([^/]+)\/raw$/);
+      if (attMatch) {
+        const att = options.attachments?.[decodeURIComponent(attMatch[1])] ?? { content: '', status: 200 };
+        const status = att.status ?? 200;
+        return { ok: true, status, json: async () => ({}), text: async () => att.content };
+      }
       const path = decodeURIComponent(new URL(url, 'http://x').searchParams.get('path') || '');
       const ext = path.split('.').pop() || '';
       if (ext === 'png') {
@@ -166,7 +177,14 @@ function load(files: Record<string, string>, prefs: Record<string, string> = {})
       }
       return jsonResponse({
         success: true,
-        data: { content, totalLines: 3, size: content.length, truncated: false, extension: ext, editable: true },
+        data: {
+          content,
+          totalLines: 3,
+          size: content.length,
+          truncated: !!options.truncated?.[path],
+          extension: ext,
+          editable: true,
+        },
       });
     }),
   });
@@ -303,7 +321,7 @@ describe('outline from the rendered document', () => {
     expect(l.scroll.live()).toBe(0);
   });
 
-  it('caps the list at 1000 entries and says so, and builds a 10000-line document quickly', async () => {
+  it('caps the list at 1000 entries and says so', async () => {
     const big = Array.from({ length: 2500 }, (_, i) => `## Section ${i}\n\nLine ${i}.\n\n### Sub ${i}\n`).join('\n');
     expect(big.split('\n').length).toBeGreaterThanOrEqual(10000);
     const l = load({ 'big.md': big, 'small.md': '# A\n\n## B\n' });
@@ -551,6 +569,45 @@ describe('reading view', () => {
     l.app.toggleFilePreviewReadingView();
     expect(body.scrollTop).toBe(520);
   });
+
+  it('descends into a long list when anchoring a Reading view toggle', async () => {
+    const l = load({ 'list.md': '# Top\n\n- item 0\n- item 1\n- item 2\n- item 3\n' });
+    await l.app.openFilePreview('list.md', 's1');
+    const body = l.$('filePreviewBody');
+    const doc = body.querySelector('.file-preview-md')!;
+    const heading = doc.children[0] as HTMLElement;
+    const ul = doc.children[1] as HTMLElement;
+    const items = Array.from(ul.children) as HTMLElement[];
+    expect(ul.tagName).toBe('UL');
+    expect(items).toHaveLength(4);
+
+    body.getBoundingClientRect = () => ({ top: 100, bottom: 500, height: 400 }) as DOMRect;
+    Object.defineProperty(body, 'scrollTop', { configurable: true, writable: true, value: 300 });
+    Object.defineProperty(body, 'clientHeight', { configurable: true, value: 400 });
+    Object.defineProperty(body, 'scrollHeight', { configurable: true, value: 2000 });
+    heading.getBoundingClientRect = () => ({ top: -200, bottom: -160, height: 40 }) as DOMRect;
+    ul.getBoundingClientRect = () => ({ top: -150, bottom: 600, height: 750 }) as DOMRect;
+    // item 2 is the first visible <li> (bottom 140 > bodyTop 100).
+    items.forEach((li, i) => {
+      const top = i < 2 ? -100 + i * 80 : 110 + (i - 2) * 80;
+      li.getBoundingClientRect = () => ({ top, bottom: top + 30, height: 30 }) as DOMRect;
+    });
+
+    // After reflow, the outer <ul> shifts by +10px while item 2 shifts by +75px.
+    const origUpdateToolbar = l.app._updateFilePreviewToolbar.bind(l.app);
+    l.app._updateFilePreviewToolbar = (mode: string) => {
+      origUpdateToolbar(mode);
+      ul.getBoundingClientRect = () => ({ top: -140, bottom: 610, height: 750 }) as DOMRect;
+      items.forEach((li, i) => {
+        const shift = i < 2 ? 0 : 75;
+        const top = (i < 2 ? -100 + i * 80 : 110 + (i - 2) * 80) + shift;
+        li.getBoundingClientRect = () => ({ top, bottom: top + 30, height: 30 }) as DOMRect;
+      });
+    };
+
+    l.app.toggleFilePreviewReadingView();
+    expect(body.scrollTop).toBe(375);
+  });
 });
 
 describe('word count and reading time', () => {
@@ -597,23 +654,40 @@ describe('word count and reading time', () => {
     expect(stats.hidden).toBe(true);
   });
 
-  it('hides word count when the server marks the preview truncated', async () => {
-    const truncated = load({ 'big.md': '# Title\n\nword '.repeat(200), 'big.txt': 'alpha beta gamma\n' });
-    truncated.app.filePreviewContent = '# Title\n\nalpha beta gamma\n';
-    truncated.app.filePreviewText = { ext: 'md', sessionId: 's1', filePath: 'big.md', truncated: true };
-    truncated.app._renderFilePreviewText();
-    expect(truncated.$('filePreviewStats').hidden).toBe(true);
-    expect(truncated.$('filePreviewStats').textContent).toBe('');
+  it('hides word count when /file-content or an attachment Range read marks the preview truncated', async () => {
+    const lineClipped = Array.from({ length: 505 }, (_, i) => `line ${i}`).join('\n');
+    const byteClipped = `# Title\n\n${'word '.repeat(Math.ceil((512 * 1024) / 5))}`;
+    const l = load(
+      { 'big.md': '# Title\n\nalpha beta gamma\n', 'big.txt': 'alpha beta gamma\n' },
+      {},
+      {
+        truncated: { 'big.md': true, 'big.txt': true },
+        attachments: {
+          'att-lines': { content: lineClipped, status: 200 },
+          'att-bytes': { content: byteClipped, status: 206 },
+        },
+      }
+    );
 
-    truncated.app.toggleFilePreviewMd();
-    expect(truncated.$('filePreviewStats').hidden).toBe(true);
-    expect(truncated.$('filePreviewStats').textContent).toBe('');
+    await l.app.openFilePreview('big.md', 's1');
+    expect(l.$('filePreviewStats').hidden).toBe(true);
+    expect(l.$('filePreviewStats').textContent).toBe('');
 
-    truncated.app.filePreviewContent = 'alpha beta gamma\n';
-    truncated.app.filePreviewText = { ext: 'txt', sessionId: 's1', filePath: 'big.txt', truncated: true };
-    truncated.app._renderFilePreviewText();
-    expect(truncated.$('filePreviewStats').hidden).toBe(true);
-    expect(truncated.$('filePreviewStats').textContent).toBe('');
+    l.app.toggleFilePreviewMd();
+    expect(l.$('filePreviewStats').hidden).toBe(true);
+    expect(l.$('filePreviewStats').textContent).toBe('');
+
+    await l.app.openFilePreview('big.txt', 's1');
+    expect(l.$('filePreviewStats').hidden).toBe(true);
+    expect(l.$('filePreviewStats').textContent).toBe('');
+
+    await l.app.openFilePreview('log.txt', 's1', 'att-lines');
+    expect(l.$('filePreviewStats').hidden).toBe(true);
+    expect(l.$('filePreviewStats').textContent).toBe('');
+
+    await l.app.openFilePreview('doc.md', 's1', 'att-bytes');
+    expect(l.$('filePreviewStats').hidden).toBe(true);
+    expect(l.$('filePreviewStats').textContent).toBe('');
   });
 });
 
