@@ -2401,7 +2401,8 @@ read_systemd_environment() {
 # EnvironmentFile=, a proxy variable) was put there by the user and is carried
 # over on a re-run: rewriting the file from scratch used to drop it, which
 # signed a reverse-proxy setup out ("Forbidden: host not allowed") and moved
-# the dashboard login back to the default username.
+# the dashboard login back to the default username. A variable the setup
+# functions start writing must be added here, or a re-run writes it twice.
 SERVICE_MANAGED_ENV=" NODE_ENV PATH HOME LANG CODEMAN_HOST CODEMAN_PASSWORD CODEMAN_ALLOW_UNAUTHENTICATED_NETWORK CODEMAN_BASE_URL CODEMAN_PORT CODEMAN_MULTIUSER "
 SERVICE_BACKUP_DIR="$HOME/.codeman/service-backup"
 
