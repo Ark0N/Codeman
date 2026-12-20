@@ -1209,7 +1209,7 @@ describe('install.sh multi-user guidance and reconfiguration', () => {
         read_existing_binding
         print_done_screen "" ""
         echo 'SERVICE FILE'
-        sed -n '/CODEMAN_MULTIUSER/{p;n;p;}' "$HOME/${path}"
+        sed -n -e '/^Environment=CODEMAN_MULTIUSER/{p;n;p;}' -e '/<key>CODEMAN_MULTIUSER/{p;n;p;}' "$HOME/${path}"
       `,
       { path, content: setting + '\n' }
     );
@@ -1261,6 +1261,136 @@ describe('install.sh multi-user guidance and reconfiguration', () => {
       { path: unit, content: ['[Service]', 'Environment=CODEMAN_HOST=0.0.0.0', written].join('\n') }
     );
     expect(output.split('\n')).toContain(kept);
+  });
+
+  it('carries over the systemd settings it does not manage', () => {
+    const output = drive(
+      `
+        parse_flags --port 4000 --service
+        choose_network_binding >/dev/null
+        setup_systemd_service
+        echo 'SERVICE FILE'
+        cat "$HOME/${unit}"
+        echo 'BACKUP'
+        stat -c '%a' "$HOME/.codeman/service-backup" "$HOME/.codeman/service-backup/codeman-web.service"
+        grep -c 'CODEMAN_ALLOWED_HOSTS' "$HOME/.codeman/service-backup/codeman-web.service"
+      `,
+      {
+        path: unit,
+        content: [
+          '[Unit]',
+          'Description=Codeman Web Server',
+          '',
+          '[Service]',
+          '# a comment',
+          'Type=simple',
+          'ExecStart=/old/node /old/app/dist/index.js web',
+          'Environment=NODE_ENV=production',
+          'Environment=CODEMAN_HOST=0.0.0.0 CODEMAN_USERNAME=alice "CODEMAN_PASSWORD=pw"',
+          'Environment=CODEMAN_ALLOWED_HOSTS=claude.example.org',
+          'Environment="NOTE=two words \\"quoted\\""',
+          'Environment=CODEMAN_USERNAME=bob',
+          'EnvironmentFile=%h/.codeman/.env',
+          'TimeoutStopSec=30',
+          '',
+          '[Install]',
+          'WantedBy=default.target',
+        ].join('\n'),
+      }
+    );
+    const [log, rest] = output.split('SERVICE FILE\n');
+    const [service, backup] = rest.split('BACKUP\n');
+    const lines = service.split('\n');
+    expect(log).toContain(
+      'Keeping your own service settings: CODEMAN_USERNAME CODEMAN_ALLOWED_HOSTS NOTE EnvironmentFile TimeoutStopSec'
+    );
+    expect(lines).toContain('Environment="CODEMAN_USERNAME=bob"');
+    expect(lines).not.toContain('Environment="CODEMAN_USERNAME=alice"');
+    expect(lines).toContain('Environment="CODEMAN_ALLOWED_HOSTS=claude.example.org"');
+    expect(lines).toContain('Environment="NOTE=two words \\"quoted\\""');
+    expect(lines).toContain('EnvironmentFile=%h/.codeman/.env');
+    expect(lines).toContain('TimeoutStopSec=30');
+    expect(lines).toContain('Environment="CODEMAN_PASSWORD=pw"');
+    // The installer's own settings appear once, from the installer, and nothing it writes is copied.
+    expect(lines.filter((l) => l.includes('CODEMAN_HOST='))).toEqual(['Environment=CODEMAN_HOST=0.0.0.0']);
+    expect(lines.filter((l) => l.includes('NODE_ENV'))).toHaveLength(1);
+    expect(lines.filter((l) => l.startsWith('ExecStart='))).toHaveLength(1);
+    expect(service).not.toContain('/old/node');
+    expect(service).not.toContain('# a comment');
+    expect(backup.trim().split('\n')).toEqual(['700', '600', '1']);
+  });
+
+  it('honours an empty Environment= that reset the settings before it', () => {
+    const output = drive(
+      `
+        parse_flags --port 4000 --service
+        choose_network_binding >/dev/null
+        setup_systemd_service >/dev/null
+        cat "$HOME/${unit}"
+      `,
+      {
+        path: unit,
+        content: ['[Service]', 'Environment=OLD=1', 'Environment=', 'Environment=NEW=2'].join('\n'),
+      }
+    );
+    expect(output).toContain('Environment="NEW=2"');
+    expect(output).not.toContain('OLD');
+  });
+
+  it('keeps nothing extra and backs nothing up on a first install', () => {
+    const output = drive(`
+      parse_flags --port 4000 --service
+      choose_network_binding >/dev/null
+      setup_systemd_service
+      cat "$HOME/${unit}"
+      [[ -e "$HOME/.codeman/service-backup" ]] && echo 'HAS BACKUP' || true
+    `);
+    expect(output).not.toContain('Keeping your own service settings');
+    expect(output).not.toContain('HAS BACKUP');
+    expect(output).not.toMatch(/^Environment="/m);
+  });
+
+  it('carries over the LaunchAgent environment it does not manage', () => {
+    if (existsSync('/Library/LaunchDaemons/com.codeman.web.plist')) return;
+    const output = drive(
+      `
+        parse_flags --port 4000 --service
+        choose_network_binding >/dev/null
+        setup_launchd_service
+        echo 'SERVICE FILE'
+        cat "$HOME/${agent}"
+        echo 'BACKUP'
+        stat -c '%a' "$HOME/.codeman/service-backup/com.codeman.web.plist" 2>/dev/null \\
+          || stat -f '%Lp' "$HOME/.codeman/service-backup/com.codeman.web.plist"
+      `,
+      {
+        path: agent,
+        content: [
+          '<plist version="1.0"><dict>',
+          '  <key>EnvironmentVariables</key>',
+          '  <dict>',
+          '    <key>PATH</key>',
+          '    <string>/old/bin</string>',
+          '    <key>CODEMAN_HOST</key><string>0.0.0.0</string>',
+          '    <key>CODEMAN_USERNAME</key>',
+          '    <string>alice</string>',
+          '    <key>CODEMAN_ALLOWED_HOSTS</key>',
+          '    <string>a.example&amp;b</string>',
+          '  </dict>',
+          '  <key>WorkingDirectory</key><string>/x</string>',
+          '</dict></plist>',
+        ].join('\n'),
+      }
+    );
+    const [log, rest] = output.split('SERVICE FILE\n');
+    const [plist, backup] = rest.split('BACKUP\n');
+    expect(log).toContain('Keeping your own service settings: CODEMAN_USERNAME CODEMAN_ALLOWED_HOSTS');
+    expect(plist).toMatch(/<key>CODEMAN_USERNAME<\/key>\s*<string>alice<\/string>/);
+    expect(plist).toMatch(/<key>CODEMAN_ALLOWED_HOSTS<\/key>\s*<string>a\.example&amp;b<\/string>/);
+    expect(plist.match(/<key>PATH<\/key>/g)).toHaveLength(1);
+    expect(plist).not.toContain('/old/bin');
+    expect(plist.match(/<key>CODEMAN_HOST<\/key>/g)).toHaveLength(1);
+    expect(backup.trim()).toBe('600');
   });
 
   it('assigns nothing from a line whose quote never closes', () => {

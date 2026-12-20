@@ -2396,6 +2396,108 @@ read_systemd_environment() {
     ' "$1"
 }
 
+# Settings the installer writes into the service itself. Everything else a
+# previous unit or plist carried (CODEMAN_USERNAME, CODEMAN_ALLOWED_HOSTS, an
+# EnvironmentFile=, a proxy variable) was put there by the user and is carried
+# over on a re-run: rewriting the file from scratch used to drop it, which
+# signed a reverse-proxy setup out ("Forbidden: host not allowed") and moved
+# the dashboard login back to the default username.
+SERVICE_MANAGED_ENV=" NODE_ENV PATH HOME LANG CODEMAN_HOST CODEMAN_PASSWORD CODEMAN_ALLOW_UNAUTHENTICATED_NETWORK CODEMAN_BASE_URL CODEMAN_PORT CODEMAN_MULTIUSER "
+SERVICE_BACKUP_DIR="$HOME/.codeman/service-backup"
+
+# The unit's Environment= assignments for keys the installer does not manage,
+# one KEY=value per line in the order they first appeared, with the value as
+# written (backslash escapes kept, for systemd_env_unescape). Same word rules
+# as read_systemd_environment: a later assignment wins, and an empty
+# Environment= directive resets everything before it, as systemd does.
+read_systemd_extra_environment() {
+    awk -v managed="$SERVICE_MANAGED_ENV" '
+        function keep(word,   eq, k) {
+            eq = index(word, "=")
+            if (eq < 2) return
+            k = substr(word, 1, eq - 1)
+            if (k !~ /^[A-Za-z_][A-Za-z0-9_]*$/ || index(managed, " " k " ")) return
+            if (!(k in val)) order[++n] = k
+            val[k] = substr(word, eq + 1)
+        }
+        /^[[:space:]]*Environment[[:space:]]*=/ {
+            line = $0
+            sub(/^[[:space:]]*Environment[[:space:]]*=[[:space:]]*/, "", line)
+            if (line == "") { split("", val); n = 0; next }
+            len = length(line); word = ""; inword = 0; q = ""
+            for (i = 1; i <= len + 1; i++) {
+                c = (i <= len) ? substr(line, i, 1) : " "
+                if (q != "") {
+                    if (c == "\\" && i < len) { word = word c substr(line, i + 1, 1); i++; continue }
+                    if (c == q) { q = ""; continue }
+                    word = word c; continue
+                }
+                if (c == "\"" || c == "\047") { q = c; inword = 1; continue }
+                if (c ~ /[[:space:]]/) {
+                    if (inword) keep(word)
+                    word = ""; inword = 0; continue
+                }
+                word = word c; inword = 1
+            }
+        }
+        END { for (i = 1; i <= n; i++) if (order[i] in val) print order[i] "=" val[order[i]] }
+    ' "$1"
+}
+
+# [Service] lines of the unit that the installer does not write itself
+# (EnvironmentFile=, ExecStartPre=, TimeoutStopSec=, ...), kept verbatim.
+# Comments and blank lines are dropped; Environment= is handled above.
+read_systemd_extra_directives() {
+    awk '
+        /^[[:space:]]*\[/ { section = $0; gsub(/[[:space:]]/, "", section); next }
+        section != "[Service]" { next }
+        /^[[:space:]]*($|[#;])/ { next }
+        {
+            name = $0
+            sub(/^[[:space:]]*/, "", name); sub(/[[:space:]]*=.*/, "", name)
+            if (name ~ /^(Type|ExecStart|WorkingDirectory|Restart|RestartSec|Environment)$/) next
+            line = $0; sub(/^[[:space:]]*/, "", line)
+            print line
+        }
+    ' "$1"
+}
+
+# The plist's EnvironmentVariables entries for keys the installer does not
+# manage, as KEY<TAB>value lines with the value still XML-escaped.
+read_launchd_extra_environment() {
+    awk -v managed="$SERVICE_MANAGED_ENV" '
+        { text = text $0 "\n" }
+        END {
+            start = index(text, "<key>EnvironmentVariables</key>")
+            if (!start) exit
+            rest = substr(text, start)
+            dopen = index(rest, "<dict>"); dclose = index(rest, "</dict>")
+            if (!dopen || !dclose || dclose < dopen) exit
+            body = substr(rest, dopen + 6, dclose - dopen - 6)
+            while (match(body, /<key>[^<]*<\/key>[[:space:]]*<string>[^<]*<\/string>/)) {
+                entry = substr(body, RSTART, RLENGTH)
+                body = substr(body, RSTART + RLENGTH)
+                k = entry; sub(/^<key>/, "", k); sub(/<\/key>.*/, "", k)
+                v = entry; sub(/.*<string>/, "", v); sub(/<\/string>$/, "", v)
+                if (k !~ /^[A-Za-z_][A-Za-z0-9_]*$/ || index(managed, " " k " ")) continue
+                if (!(k in val)) order[++n] = k
+                val[k] = v
+            }
+            for (i = 1; i <= n; i++) print order[i] "\t" val[order[i]]
+        }
+    ' "$1"
+}
+
+# Keep a private copy of a service file before it is rewritten: it can hold the
+# dashboard password, so the copy is 0600 in a 0700 folder, and it lives
+# outside LaunchAgents and the systemd unit folder so nothing loads it.
+backup_service_file() {
+    [[ -f "$1" ]] || return 0
+    (umask 077 && mkdir -p "$SERVICE_BACKUP_DIR" && cp "$1" "$SERVICE_BACKUP_DIR/$(basename "$1")") \
+        && chmod 600 "$SERVICE_BACKUP_DIR/$(basename "$1")" 2>/dev/null \
+        || warn "Could not back up $1 before rewriting it"
+}
+
 # Read the binding out of an already-installed service file, if any. A service
 # file WITHOUT our CODEMAN_HOST line is a pre-1.8 install, which effectively
 # ran loopback (the server default), so it reports 127.0.0.1. Also reads back
@@ -3710,6 +3812,22 @@ setup_launchd_service() {
     <string>1</string>"
     fi
 
+    # Carry over the EnvironmentVariables a previous agent had that this
+    # function does not write (see SERVICE_MANAGED_ENV), still XML-escaped.
+    local kept_names="" key value
+    if [[ -f "$agent_plist" ]]; then
+        while IFS=$'\t' read -r key value; do
+            [[ -n "$key" ]] || continue
+            bind_plist+=$'\n'"    <key>$key</key>
+    <string>$value</string>"
+            kept_names+=" $key"
+        done < <(read_launchd_extra_environment "$agent_plist")
+        backup_service_file "$agent_plist"
+    fi
+    if [[ -n "$kept_names" ]]; then
+        info "Keeping your own service settings:$kept_names"
+    fi
+
     cat > "$agent_plist" << EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -3797,6 +3915,29 @@ setup_systemd_service() {
         bind_env="${bind_env:+$bind_env$'\n'}Environment=CODEMAN_MULTIUSER=1"
     fi
 
+    # Whatever a previous unit carried that this function does not write
+    # (see SERVICE_MANAGED_ENV) is carried over. An EnvironmentFile= kept
+    # here still overrides our Environment= lines, as systemd always has it.
+    local kept_env="" kept_names="" assignment key value
+    if [[ -f "$service_file" ]]; then
+        while IFS= read -r assignment; do
+            [[ -n "$assignment" ]] || continue
+            key="${assignment%%=*}"
+            value=$(systemd_env_unescape "${assignment#*=}")
+            kept_env+=$'\n'"Environment=\"$key=$(systemd_env_escape "$value")\""
+            kept_names+=" $key"
+        done < <(read_systemd_extra_environment "$service_file")
+        while IFS= read -r assignment; do
+            [[ -n "$assignment" ]] || continue
+            kept_env+=$'\n'"$assignment"
+            kept_names+=" ${assignment%%=*}"
+        done < <(read_systemd_extra_directives "$service_file")
+        backup_service_file "$service_file"
+    fi
+    if [[ -n "$kept_names" ]]; then
+        info "Keeping your own service settings:$kept_names"
+    fi
+
     # Create service file
     cat > "$service_file" << EOF
 [Unit]
@@ -3811,7 +3952,7 @@ Restart=always
 RestartSec=10
 Environment=NODE_ENV=production
 Environment=PATH=$PATH
-$bind_env
+$bind_env$kept_env
 
 [Install]
 WantedBy=default.target
