@@ -69,6 +69,7 @@ import { RespawnCycleMetricsTracker } from './respawn-metrics.js';
 import { calculateHealthScore, shouldSkipClear, type HealthInputs } from './respawn-health.js';
 import {
   AI_CHECK_MODEL,
+  currentAiCheckModel,
   AI_IDLE_CHECK_MAX_CONTEXT,
   AI_PLAN_CHECK_MAX_CONTEXT,
   AI_IDLE_CHECK_TIMEOUT_MS,
@@ -317,7 +318,7 @@ export interface RespawnConfig {
 
   /**
    * Model to use for AI idle check.
-   * @default 'claude-opus-4-5-20251101'
+   * @default AI_CHECK_MODEL ('claude-opus-5-5')
    */
   aiIdleCheckModel: string;
 
@@ -349,7 +350,7 @@ export interface RespawnConfig {
 
   /**
    * Model to use for AI plan mode check.
-   * @default 'claude-opus-4-5-20251101' (thinking enabled by default)
+   * @default AI_CHECK_MODEL ('claude-opus-5-5') (thinking enabled by default)
    */
   aiPlanCheckModel: string;
 
@@ -751,6 +752,10 @@ export class RespawnController extends EventEmitter {
     const filteredConfig = Object.fromEntries(
       Object.entries(config).filter(([, v]) => v !== undefined)
     ) as Partial<RespawnConfig>;
+    // A config saved by an earlier version may still name a retired default model;
+    // drop it so the current default applies.
+    if (currentAiCheckModel(filteredConfig.aiIdleCheckModel) === undefined) delete filteredConfig.aiIdleCheckModel;
+    if (currentAiCheckModel(filteredConfig.aiPlanCheckModel) === undefined) delete filteredConfig.aiPlanCheckModel;
     this.config = { ...DEFAULT_CONFIG, ...filteredConfig };
 
     // Validate configuration values
