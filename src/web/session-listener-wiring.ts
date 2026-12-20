@@ -30,6 +30,12 @@ import { fileStreamManager } from '../file-stream-manager.js';
 import { sessionWaits } from './session-wait-registry.js';
 import { approvalInbox } from './approval-inbox.js';
 import { raiseScreenBlocked, clearScreenBlocked } from './screen-blocked.js';
+import {
+  raiseScreenTurnComplete,
+  scheduleScreenIdlePrompt,
+  cancelScreenIdlePrompt,
+  clearScreenTurnState,
+} from './screen-turn-complete.js';
 import { composeAutoSessionName, deriveAutoSessionName } from '../session-auto-name.js';
 import { MAX_SESSION_NAME_LENGTH } from '../config/terminal-limits.js';
 
@@ -43,7 +49,7 @@ export interface SessionListenerRefs {
   completion: (result: string, cost: number) => void;
   exit: (code: number | null) => void;
   working: () => void;
-  idle: () => void;
+  idle: (info?: { turnEnded?: boolean }) => void;
   watchingChanged: () => void;
   blockedChanged: (blocked: boolean, frame: string | null) => void;
   displayModelChanged: () => void;
@@ -108,6 +114,8 @@ interface SessionListenerDeps {
 export function createSessionListeners(session: Session, deps: SessionListenerDeps): SessionListenerRefs {
   /** The Approvals Inbox item the session's last screen-read dialog opened (see blockedChanged). */
   let screenBlockedItemId: string | null = null;
+  /** True when a real turn ended while `watching` background work, so clearing `watching` notifies. */
+  let turnEndedWhileWatching = false;
   return {
     // ─── Terminal Output ─────────────────────────────────────
 
@@ -183,6 +191,8 @@ export function createSessionListeners(session: Session, deps: SessionListenerDe
       // burning the caller's entire timeout learning nothing.
       sessionWaits.notifySignal(session.id, 'exit');
       sessionWaits.cancelAll(session.id);
+      clearScreenTurnState(session.id);
+      turnEndedWhileWatching = false;
       approvalInbox.resolveForSession(session.id, 'session_ended');
       getLifecycleLog().log({
         event: 'exit',
@@ -234,6 +244,8 @@ export function createSessionListeners(session: Session, deps: SessionListenerDe
 
     /** Broadcasts `session:working` — Claude started processing */
     working: () => {
+      cancelScreenIdlePrompt(session.id);
+      turnEndedWhileWatching = false;
       sessionWaits.notifySignal(session.id, 'working');
       // An idle-prompt inbox item means "composer is waiting"; any working
       // transition means input arrived, so the item is moot. ONLY the idle
@@ -268,8 +280,8 @@ export function createSessionListeners(session: Session, deps: SessionListenerDe
       }
     },
 
-    /** Broadcasts `session:idle` — Claude finished processing, waiting for input */
-    idle: () => {
+    /** Broadcasts `session:idle` — CLI finished processing, waiting for input */
+    idle: (info?: { turnEnded?: boolean }) => {
       sessionWaits.notifySignal(session.id, 'idle');
       deps.broadcast(SseEvent.SessionIdle, { id: session.id, ...(session.keepAliveTurnActive && { keepAlive: true }) });
       deps.broadcastSessionStateDebounced(session.id);
@@ -278,6 +290,11 @@ export function createSessionListeners(session: Session, deps: SessionListenerDe
       if (tracker) {
         tracker.recordIdle();
         tracker.recordTokens(session.inputTokens, session.outputTokens);
+      }
+      if (info?.turnEnded) {
+        turnEndedWhileWatching = Boolean(session.watching);
+        raiseScreenTurnComplete(session, deps);
+        scheduleScreenIdlePrompt(session, deps);
       }
     },
 
@@ -290,6 +307,11 @@ export function createSessionListeners(session: Session, deps: SessionListenerDe
      */
     watchingChanged: () => {
       deps.broadcastSessionStateDebounced(session.id);
+      if (turnEndedWhileWatching && !session.watching && session.status === 'idle' && !session.screenBlocked) {
+        turnEndedWhileWatching = false;
+        raiseScreenTurnComplete(session, deps);
+        scheduleScreenIdlePrompt(session, deps);
+      }
     },
 
     /**
@@ -300,6 +322,8 @@ export function createSessionListeners(session: Session, deps: SessionListenerDe
      */
     blockedChanged: (blocked: boolean, frame: string | null) => {
       if (blocked) {
+        cancelScreenIdlePrompt(session.id);
+        turnEndedWhileWatching = false;
         screenBlockedItemId = raiseScreenBlocked(session, deps, frame);
       } else {
         clearScreenBlocked(session.id, screenBlockedItemId);
@@ -520,6 +544,8 @@ export function createSessionListeners(session: Session, deps: SessionListenerDe
      * slash command) leaves the session eligible for the next one.
      */
     promptSubmitted: (prompt: string) => {
+      cancelScreenIdlePrompt(session.id);
+      turnEndedWhileWatching = false;
       if (session.nameSource !== 'placeholder') return;
       const title = deriveAutoSessionName(prompt);
       if (!title) return;
@@ -579,6 +605,7 @@ export function attachSessionListeners(session: Session, refs: SessionListenerRe
 
 /** Detach all listeners from a session (prevents memory leaks from closure references). */
 export function detachSessionListeners(session: Session, refs: SessionListenerRefs): void {
+  clearScreenTurnState(session.id);
   session.off('terminal', refs.terminal);
   session.off('clearTerminal', refs.clearTerminal);
   session.off('needsRefresh', refs.needsRefresh);
