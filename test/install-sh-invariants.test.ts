@@ -1268,12 +1268,13 @@ describe('install.sh multi-user guidance and reconfiguration', () => {
       `
         parse_flags --port 4000 --service
         choose_network_binding >/dev/null
-        setup_systemd_service
+        setup_systemd_service 2>&1
         echo 'SERVICE FILE'
         cat "$HOME/${unit}"
         echo 'BACKUP'
-        stat -c '%a' "$HOME/.codeman/service-backup" "$HOME/.codeman/service-backup/codeman-web.service"
-        grep -c 'CODEMAN_ALLOWED_HOSTS' "$HOME/.codeman/service-backup/codeman-web.service"
+        backup=$(ls -1 "$HOME/.codeman/service-backup/codeman-web.service."* | head -n 1)
+        stat -c '%a' "$HOME/.codeman/service-backup" "$backup"
+        grep -c 'CODEMAN_ALLOWED_HOSTS' "$backup"
       `,
       {
         path: unit,
@@ -1290,6 +1291,8 @@ describe('install.sh multi-user guidance and reconfiguration', () => {
           'Environment=CODEMAN_ALLOWED_HOSTS=claude.example.org',
           'Environment="NOTE=two words \\"quoted\\""',
           'Environment=CODEMAN_USERNAME=bob',
+          'Environment=LANG=de_DE.UTF-8',
+          'Environment=HOME=/custom/home',
           'EnvironmentFile=%h/.codeman/.env',
           'TimeoutStopSec=30',
           '',
@@ -1302,12 +1305,15 @@ describe('install.sh multi-user guidance and reconfiguration', () => {
     const [service, backup] = rest.split('BACKUP\n');
     const lines = service.split('\n');
     expect(log).toContain(
-      'Keeping your own service settings: CODEMAN_USERNAME CODEMAN_ALLOWED_HOSTS NOTE EnvironmentFile TimeoutStopSec'
+      'Keeping your own service settings: CODEMAN_USERNAME CODEMAN_ALLOWED_HOSTS NOTE LANG HOME EnvironmentFile TimeoutStopSec'
     );
+    expect(log).toContain('Kept EnvironmentFile= can override installer-managed variables');
     expect(lines).toContain('Environment="CODEMAN_USERNAME=bob"');
     expect(lines).not.toContain('Environment="CODEMAN_USERNAME=alice"');
     expect(lines).toContain('Environment="CODEMAN_ALLOWED_HOSTS=claude.example.org"');
     expect(lines).toContain('Environment="NOTE=two words \\"quoted\\""');
+    expect(lines).toContain('Environment="LANG=de_DE.UTF-8"');
+    expect(lines).toContain('Environment="HOME=/custom/home"');
     expect(lines).toContain('EnvironmentFile=%h/.codeman/.env');
     expect(lines).toContain('TimeoutStopSec=30');
     expect(lines).toContain('Environment="CODEMAN_PASSWORD=pw"');
@@ -1318,6 +1324,77 @@ describe('install.sh multi-user guidance and reconfiguration', () => {
     expect(service).not.toContain('/old/node');
     expect(service).not.toContain('# a comment');
     expect(backup.trim().split('\n')).toEqual(['700', '600', '1']);
+  });
+
+  it('joins systemd continuation lines and skips intervening comments without leaking tails', () => {
+    const output = drive(
+      `
+        read_existing_binding
+        echo "PW=$EXISTING_PASSWORD"
+        parse_flags --port 4000 --service
+        choose_network_binding >/dev/null
+        setup_systemd_service
+        echo 'SERVICE FILE'
+        cat "$HOME/${unit}"
+      `,
+      {
+        path: unit,
+        content: [
+          '[Service]',
+          'ExecStart=/old/node \\',
+          '  /old/app/dist/index.js \\',
+          '  web',
+          'Environment=CODEMAN_HOST=0.0.0.0 \\',
+          '# comment inside continuation',
+          '            CODEMAN_PASSWORD=hunter2 \\',
+          '            CODEMAN_USERNAME=carol',
+          'Environment="TAB=a\\tb"',
+          'Environment=HEX=two\\x20words',
+          'not a directive',
+        ].join('\n'),
+      }
+    );
+    const [log, service] = output.split('SERVICE FILE\n');
+    const lines = service.split('\n');
+    expect(log).toContain('PW=hunter2');
+    expect(log).toContain('Keeping your own service settings: CODEMAN_USERNAME TAB HEX');
+    expect(log).not.toContain('CODEMAN_PASSWORD');
+    expect(log).not.toContain('not a directive');
+    expect(lines).toContain('Environment="CODEMAN_PASSWORD=hunter2"');
+    expect(lines).toContain('Environment="CODEMAN_USERNAME=carol"');
+    expect(lines).toContain('Environment="TAB=a\\tb"');
+    expect(lines).toContain('Environment="HEX=two\\x20words"');
+    expect(lines.some((l) => /^CODEMAN_PASSWORD=/.test(l))).toBe(false);
+    expect(lines.some((l) => l.includes('/old/app/dist/index.js'))).toBe(false);
+    expect(service).not.toContain('not a directive');
+    expect(service).not.toContain('a\\\\tb');
+    expect(service).not.toContain('two\\\\x20words');
+  });
+
+  it('keeps distinct timestamped backups across repeated re-runs', () => {
+    const output = drive(
+      `
+        parse_flags --port 4000 --service
+        choose_network_binding >/dev/null
+        setup_systemd_service >/dev/null
+        setup_systemd_service >/dev/null
+        ls -1 "$HOME/.codeman/service-backup/codeman-web.service."* | LC_ALL=C sort
+        echo 'COUNT'
+        ls -1 "$HOME/.codeman/service-backup/codeman-web.service."* | wc -l
+        echo 'OLDEST'
+        oldest=$(ls -1 "$HOME/.codeman/service-backup/codeman-web.service."* | LC_ALL=C sort | head -n 1)
+        cat "$oldest"
+      `,
+      {
+        path: unit,
+        content: ['[Unit]', 'After=custom.target', '', '[Service]', 'ExecStart=/custom/node app.js'].join('\n'),
+      }
+    );
+    const [, rest] = output.split('COUNT\n');
+    const [countRaw, oldest] = rest.split('OLDEST\n');
+    expect(Number(countRaw.trim())).toBe(2);
+    expect(oldest).toContain('After=custom.target');
+    expect(oldest).toContain('ExecStart=/custom/node app.js');
   });
 
   it('honours an empty Environment= that reset the settings before it', () => {
@@ -1360,8 +1437,9 @@ describe('install.sh multi-user guidance and reconfiguration', () => {
         echo 'SERVICE FILE'
         cat "$HOME/${agent}"
         echo 'BACKUP'
-        stat -c '%a' "$HOME/.codeman/service-backup/com.codeman.web.plist" 2>/dev/null \\
-          || stat -f '%Lp' "$HOME/.codeman/service-backup/com.codeman.web.plist"
+        backup=$(ls -1 "$HOME/.codeman/service-backup/com.codeman.web.plist."* | head -n 1)
+        stat -c '%a' "$backup" 2>/dev/null \\
+          || stat -f '%Lp' "$backup"
       `,
       {
         path: agent,
@@ -1371,9 +1449,14 @@ describe('install.sh multi-user guidance and reconfiguration', () => {
           '  <dict>',
           '    <key>PATH</key>',
           '    <string>/old/bin</string>',
+          '    <key>NODE_ENV</key>',
+          '    <string>development</string>',
           '    <key>CODEMAN_HOST</key><string>0.0.0.0</string>',
+          '    <!-- <key>COMMENTED</key><string>x</string> -->',
           '    <key>CODEMAN_USERNAME</key>',
           '    <string>alice</string>',
+          '    <!-- multi-line',
+          '    <key>ALSO_COMMENTED</key><string>y</string> -->',
           '    <key>CODEMAN_ALLOWED_HOSTS</key>',
           '    <string>a.example&amp;b</string>',
           '  </dict>',
@@ -1384,9 +1467,13 @@ describe('install.sh multi-user guidance and reconfiguration', () => {
     );
     const [log, rest] = output.split('SERVICE FILE\n');
     const [plist, backup] = rest.split('BACKUP\n');
-    expect(log).toContain('Keeping your own service settings: CODEMAN_USERNAME CODEMAN_ALLOWED_HOSTS');
+    expect(log).toContain('Keeping your own service settings: NODE_ENV CODEMAN_USERNAME CODEMAN_ALLOWED_HOSTS');
+    expect(log).not.toContain('COMMENTED');
+    expect(plist).toMatch(/<key>NODE_ENV<\/key>\s*<string>development<\/string>/);
     expect(plist).toMatch(/<key>CODEMAN_USERNAME<\/key>\s*<string>alice<\/string>/);
     expect(plist).toMatch(/<key>CODEMAN_ALLOWED_HOSTS<\/key>\s*<string>a\.example&amp;b<\/string>/);
+    expect(plist).not.toContain('COMMENTED');
+    expect(plist).not.toContain('ALSO_COMMENTED');
     expect(plist.match(/<key>PATH<\/key>/g)).toHaveLength(1);
     expect(plist).not.toContain('/old/bin');
     expect(plist.match(/<key>CODEMAN_HOST<\/key>/g)).toHaveLength(1);

@@ -218,8 +218,8 @@ Save the drop-in and restart Codeman:
 systemctl --user restart codeman-web.service
 ```
 
-Re-running the installer or `codeman service install` rewrites `codeman-web.service`
-itself and does not carry `CODEMAN_ALLOWED_HOSTS` over, so keep the setting in the
+Re-running `install.sh` carries `CODEMAN_ALLOWED_HOSTS` over, but `codeman service install`
+rewrites `codeman-web.service` itself and does not, so keep the setting in the
 drop-in (`~/.config/systemd/user/codeman-web.service.d/override.conf`), not in the unit
 file. Installs, updates and `install.sh uninstall` leave that folder alone, so delete it
 by hand if you remove Codeman. Open the proxy URL and attach to a terminal to check both
