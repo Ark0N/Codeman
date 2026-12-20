@@ -134,6 +134,7 @@ import { agentInboxPersistence } from './agent-inbox-persistence.js';
 import { AI_CHECK_MODEL } from '../config/ai-defaults.js';
 import { approvalInbox } from './approval-inbox.js';
 import { SCREEN_BLOCKED_SOURCE } from './screen-blocked.js';
+import { SCREEN_TURN_COMPLETE_SOURCE } from './screen-turn-complete.js';
 import { PromptCacheKeepWarmService } from '../prompt-cache-keepwarm.js';
 import { fetchWorkspaceOnce } from '../git-fetch.js';
 import { GitFetchScheduler } from '../git-fetch-scheduler.js';
@@ -3447,8 +3448,13 @@ export class WebServer extends EventEmitter {
     } else if (event === SseEvent.HookPermissionPrompt && data.tool_name) {
       body += body ? ' ' : '';
       body += `Tool: ${String(data.tool_name)}`;
-    } else if (event === SseEvent.HookPermissionPrompt && data.source === SCREEN_BLOCKED_SOURCE && data.message) {
-      // A dialog read off a hook-less CLI's screen (web/screen-blocked.ts), whose message
+    } else if (
+      (event === SseEvent.HookPermissionPrompt && data.source === SCREEN_BLOCKED_SOURCE && data.message) ||
+      ((event === SseEvent.HookStop || event === SseEvent.HookIdlePrompt) &&
+        (data.source === SCREEN_TURN_COMPLETE_SOURCE || data.source === 'dsh-status-shim') &&
+        data.message)
+    ) {
+      // A dialog or turn-completion/idle notice raised for a non-Claude CLI, whose message
       // is built from the CLI's label, never from the screen. Keyed on the source so a
       // Claude hook's own `message` keeps the body it always had; capped like the error
       // text, since a hook poster holding the secret can claim the source too (as it can

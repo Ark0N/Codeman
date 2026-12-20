@@ -20,6 +20,11 @@ import {
 } from '../session-wait-registry.js';
 import { getCli } from '../../config/cli-registry/registry.js';
 import { approvalInbox, type ApprovalKind } from '../approval-inbox.js';
+import {
+  cancelScreenIdlePrompt,
+  scheduleScreenIdlePrompt,
+  screenTurnCompleteMessage,
+} from '../screen-turn-complete.js';
 import type { SessionPort, EventPort, RespawnPort, ConfigPort, InfraPort } from '../ports/index.js';
 
 /**
@@ -65,6 +70,8 @@ const APPROVAL_RESOLVING_EVENTS = new Set(['stop', 'elicitation_complete', 'elic
 const dshSeqBySession = new Map<string, { seq: number; at: number }>();
 const DSH_SEQ_STALE_WINDOW_MS = 60_000;
 const DSH_SEQ_MAX_SESSIONS = 500;
+/** Sessions where a supervised-hook CLI (dsh) reported `agent_working`, distinguishing a real turn end from launch idle. */
+const supervisedWorkedSessions = new Set<string>();
 
 export function registerHookEventRoutes(
   app: FastifyInstance,
@@ -156,6 +163,26 @@ export function registerHookEventRoutes(
     const safeData = sanitizeHookData(data);
     const session = ctx.sessions.get(sessionId);
     const sessionName = session?.name ?? sessionId.slice(0, 8);
+    const isSupervisedHookCli = !!session && getCli(session.mode)?.capabilities.hooks === 'supervised';
+
+    if (event === 'agent_working' || event === 'permission_prompt' || event === 'elicitation_dialog') {
+      cancelScreenIdlePrompt(sessionId);
+      if (event === 'agent_working' && isSupervisedHookCli) {
+        if (!supervisedWorkedSessions.has(sessionId) && supervisedWorkedSessions.size >= DSH_SEQ_MAX_SESSIONS) {
+          const oldest = supervisedWorkedSessions.values().next().value;
+          if (oldest !== undefined) supervisedWorkedSessions.delete(oldest);
+        }
+        supervisedWorkedSessions.add(sessionId);
+      }
+    }
+
+    // Supervised-hook CLIs (DeepSeek Harness) send `stop` without a message/reason string;
+    // fill a CLI-accurate fallback so notifications never say "Claude has finished responding".
+    if (event === 'stop' && isSupervisedHookCli && session) {
+      const cliMsg = screenTurnCompleteMessage(session.mode);
+      if (typeof safeData.message !== 'string' || !safeData.message) safeData.message = cliMsg;
+      if (typeof safeData.reason !== 'string' || !safeData.reason) safeData.reason = cliMsg;
+    }
 
     // Approvals Inbox: prompt events open an item, dialog-closed/stop events
     // clear it. Mode-gated like the wait signals above (hook events carry no
@@ -269,6 +296,15 @@ export function registerHookEventRoutes(
           getCli(session.mode)?.capabilities.hooks !== 'supervised' &&
           !approvalOnly && { approvalId }),
       });
+    }
+
+    // Supervised-hook CLIs (DeepSeek Harness) emit `stop` when a turn ends, never `idle_prompt`.
+    // Arm the same 60s `idle_prompt` countdown Claude fires natively once a real turn finishes.
+    if (event === 'stop' && isSupervisedHookCli && session && !acknowledgedReason) {
+      const hadRealTurn = supervisedWorkedSessions.delete(sessionId) || (session.lastSubmitAt ?? 0) > 0;
+      if (hadRealTurn) {
+        scheduleScreenIdlePrompt(session, ctx);
+      }
     }
 
     // Track in run summary. `prompt_submitted` fires on EVERY prompt of every
