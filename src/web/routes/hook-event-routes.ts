@@ -260,6 +260,11 @@ export function registerHookEventRoutes(
     }
 
     acknowledgedReason ??= keepAliveReason;
+    // Never push/alert on `stop` while a hook-capable CLI (e.g. Claude) is watching its
+    // own background work: only a pure-idle turn completion should alert the user.
+    if (event === 'stop' && !acknowledgedReason && typeof session?.watching === 'string' && session.watching) {
+      acknowledgedReason = `watching ${session.watching}`;
+    }
     // The keep-alive turn's own idle prompt is the last thing it sends, so the window ends here
     // rather than on a fixed clock that a slow turn could outlast.
     if (keepAliveReason && event === 'idle_prompt') session?.endKeepAliveTurn();

@@ -116,14 +116,15 @@ export function raiseScreenTurnComplete(
   // Hooks win: Claude and supervised DeepSeek Harness deliver their own `hook:stop`.
   if (hooksAvailableForMode(session.mode, sessionHookOptions(session))) return false;
   if (session.keepAliveTurnActive || session.screenBlocked || session.isStopped) return false;
+  // Never notify (SSE or push) while the CLI is watching its own background work:
+  // only a pure-idle turn completion should alert the user.
+  if (typeof session.watching === 'string' && session.watching) return false;
 
   const lastAt = lastStopAtBySession.get(session.id) ?? 0;
   if (now - lastAt < SCREEN_STOP_COOLDOWN_MS) return false;
   lastStopAtBySession.set(session.id, now);
 
   const message = screenTurnCompleteMessage(session.mode);
-  const watching = typeof session.watching === 'string' && session.watching ? session.watching : null;
-  const acknowledgedReason = watching ? `watching ${watching}` : undefined;
   const data = {
     source: SCREEN_TURN_COMPLETE_SOURCE,
     reason: message,
@@ -134,25 +135,20 @@ export function raiseScreenTurnComplete(
     sessionId: session.id,
     timestamp: now,
     ...data,
-    ...(acknowledgedReason && { acknowledgedReason }),
   });
 
-  if (!acknowledgedReason) {
-    deps.sendPushNotifications(SseEvent.HookStop, {
-      sessionId: session.id,
-      sessionName: session.name,
-      ...data,
-    });
-    deps.getRunSummaryTracker?.(session.id)?.recordHookEvent('stop', data);
-  }
+  deps.sendPushNotifications(SseEvent.HookStop, {
+    sessionId: session.id,
+    sessionName: session.name,
+    ...data,
+  });
+  deps.getRunSummaryTracker?.(session.id)?.recordHookEvent('stop', data);
   return true;
 }
 
 /**
  * Raise `hook:idle_prompt` ("Waiting for Input") once a finished turn has sat quiet.
- * Mirrors `hook-event-routes.ts` for `idle_prompt`: opens an Approvals Inbox `idle` item
- * (pre-acknowledged when `watching` background work), broadcasts `hook:idle_prompt`, and
- * sends push/webhook/Discord notifications when not acknowledged.
+ * Only fires when the session is purely idle (never while `watching` background work).
  */
 export function raiseScreenIdlePrompt(
   session: ScreenTurnSession,
@@ -162,19 +158,17 @@ export function raiseScreenIdlePrompt(
   if (!needsScreenIdlePrompt(session)) return null;
   if (session.isStopped || session.keepAliveTurnActive || session.screenBlocked) return null;
   if (session.status && session.status !== 'idle') return null;
+  if (typeof session.watching === 'string' && session.watching) return null;
 
   const message = screenIdlePromptMessage(session.mode);
-  const watching = typeof session.watching === 'string' && session.watching ? session.watching : null;
   const item = approvalInbox.notePrompt({
     sessionId: session.id,
     sessionName: session.name,
     kind: 'idle',
     message,
     answerInTerminal: true,
-    watching,
   });
 
-  const acknowledgedReason = item.acknowledgedReason;
   const data = {
     source: SCREEN_TURN_COMPLETE_SOURCE,
     message,
@@ -185,18 +179,15 @@ export function raiseScreenIdlePrompt(
     timestamp: now,
     ...data,
     approvalId: item.id,
-    ...(acknowledgedReason && { acknowledgedReason }),
   });
   deps.broadcastSessionStateDebounced(session.id);
 
-  if (!acknowledgedReason) {
-    deps.sendPushNotifications(SseEvent.HookIdlePrompt, {
-      sessionId: session.id,
-      sessionName: session.name,
-      ...data,
-    });
-    deps.getRunSummaryTracker?.(session.id)?.recordHookEvent('idle_prompt', data);
-  }
+  deps.sendPushNotifications(SseEvent.HookIdlePrompt, {
+    sessionId: session.id,
+    sessionName: session.name,
+    ...data,
+  });
+  deps.getRunSummaryTracker?.(session.id)?.recordHookEvent('idle_prompt', data);
   return item.id;
 }
 

@@ -116,18 +116,12 @@ describe('screen-turn-complete', () => {
     }
   });
 
-  it('suppresses push and marks acknowledgedReason when the CLI is watching background work', () => {
+  it('skips broadcast and push completely while watching background work', () => {
     const deps = makeDeps();
     const session = makeSession({ mode: 'antigravity', watching: 'build.py running' });
 
-    expect(raiseScreenTurnComplete(session, deps, 30_000)).toBe(true);
-    expect(deps.broadcast).toHaveBeenCalledWith(
-      SseEvent.HookStop,
-      expect.objectContaining({
-        sessionId: SESSION_ID,
-        acknowledgedReason: 'watching build.py running',
-      })
-    );
+    expect(raiseScreenTurnComplete(session, deps, 30_000)).toBe(false);
+    expect(deps.broadcast).not.toHaveBeenCalled();
     expect(deps.sendPushNotifications).not.toHaveBeenCalled();
   });
 
@@ -187,16 +181,12 @@ describe('screen-turn-complete', () => {
     expect(deps.sendPushNotifications).not.toHaveBeenCalled();
 
     const watchingDeps = makeDeps();
-    const itemId = raiseScreenIdlePrompt(
-      makeSession({ mode: 'codex', watching: '1 background terminal' }),
-      watchingDeps
-    );
-    expect(itemId).not.toBeNull();
-    expect(watchingDeps.broadcast).toHaveBeenCalledWith(
-      SseEvent.HookIdlePrompt,
-      expect.objectContaining({ acknowledgedReason: 'watching 1 background terminal' })
-    );
+    expect(
+      raiseScreenIdlePrompt(makeSession({ mode: 'codex', watching: '1 background terminal' }), watchingDeps)
+    ).toBeNull();
+    expect(watchingDeps.broadcast).not.toHaveBeenCalled();
     expect(watchingDeps.sendPushNotifications).not.toHaveBeenCalled();
+    expect(approvalInbox.getForSession(SESSION_ID)).toBeUndefined();
   });
 
   it('wires idle({ turnEnded }) and watchingChanged completion through createSessionListeners', () => {
