@@ -4272,16 +4272,19 @@ Object.assign(CodemanApp.prototype, {
         : null;
     // Markdown is the exception: its raw bytes are source text (or a download),
     // while the overlay shows a rendered document, so it detaches to a file
-    // preview tab that renders it with this same code.
-    this.filePreviewDetachUrl = MARKDOWN_EXTS.has(ext)
-      ? this._filePreviewPageUrl(filePath, sessionId, attachmentId, folderFile)
-      : CodemanBase.url(
-          byIdBase
-            ? `${byIdBase}/${officeDoc ? 'preview' : 'raw'}`
-            : officeDoc
-              ? `/api/sessions/${sessionId}/file-preview?path=${encodeURIComponent(filePath)}`
-              : `/api/sessions/${sessionId}/file-raw?path=${encodeURIComponent(filePath)}`
-        );
+    // preview tab that renders it with this same code. Native hosts
+    // (`hasHostWindows()`) keep the raw route because older Codeman Desktop
+    // builds only allowlist known popout paths in `popout_kind()`.
+    this.filePreviewDetachUrl =
+      MARKDOWN_EXTS.has(ext) && !this.hasHostWindows?.()
+        ? this._filePreviewPageUrl(filePath, sessionId, attachmentId, folderFile)
+        : CodemanBase.url(
+            byIdBase
+              ? `${byIdBase}/${officeDoc ? 'preview' : 'raw'}`
+              : officeDoc
+                ? `/api/sessions/${sessionId}/file-preview?path=${encodeURIComponent(filePath)}`
+                : `/api/sessions/${sessionId}/file-raw?path=${encodeURIComponent(filePath)}`
+          );
     if (detachBtn) detachBtn.hidden = false;
 
     // Registered attachment: render straight from its by-id routes — images and
@@ -4505,7 +4508,9 @@ Object.assign(CodemanApp.prototype, {
     // Drop the tiles: lazy <img>s still loading would keep fetching otherwise.
     if (body) body.innerHTML = '';
     this.folderGrid = null;
-    this._updateFolderPreviewNav(null);
+    // In a file preview tab the document stays open underneath, so keep its
+    // folder target and "Show folder" button after the grid closes.
+    this._updateFolderPreviewNav(this.isFilePreviewPage ? undefined : null);
   },
 
   folderGridUp() {
@@ -4818,20 +4823,32 @@ Object.assign(CodemanApp.prototype, {
         if (!grid || ev.altKey || ev.ctrlKey || ev.metaKey) return;
         const previewOpen = this.$('filePreviewOverlay')?.classList.contains('visible');
         const gridOpen = this.$('folderGridOverlay')?.classList.contains('visible');
-        if (!gridOpen) return;
+        const previewPaging = !!(this.isFilePreviewPage && previewOpen && grid.index !== null);
+        if (!gridOpen && !previewPaging) return;
         const t = ev.target;
         const typing =
           t && (t.isContentEditable || (/^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName) && !t.classList?.contains('xterm-helper-textarea')));
         if (typing || this.filePreviewEdit) return;
         let handled = true;
-        if (previewOpen && grid.index !== null && ev.key === 'ArrowLeft') this.stepFolderPreview(-1);
-        else if (previewOpen && grid.index !== null && ev.key === 'ArrowRight') this.stepFolderPreview(1);
-        // Grid alone: an arrow opens the last viewed tile (or the first), so it
-        // pages the folder instead of landing in the terminal behind the grid.
-        else if (!previewOpen && (ev.key === 'ArrowLeft' || ev.key === 'ArrowRight') && grid.files.length)
+        if (previewOpen && grid.index !== null && (!gridOpen || !this.isFilePreviewPage) && ev.key === 'ArrowLeft')
+          this.stepFolderPreview(-1);
+        else if (previewOpen && grid.index !== null && (!gridOpen || !this.isFilePreviewPage) && ev.key === 'ArrowRight')
+          this.stepFolderPreview(1);
+        // Grid alone (or over the preview in a file preview tab): an arrow opens
+        // the last viewed tile (or the first), so it pages the folder instead of
+        // landing in the terminal behind the grid.
+        else if (
+          gridOpen &&
+          (!previewOpen || this.isFilePreviewPage) &&
+          (ev.key === 'ArrowLeft' || ev.key === 'ArrowRight') &&
+          grid.files.length
+        )
           this._openFolderGridFile(grid.lastIndex ?? 0);
         else if (ev.key === 'Escape') {
-          if (previewOpen) this.closeFilePreview();
+          if (this.isFilePreviewPage) {
+            if (gridOpen) this.closeFolderGrid();
+            else handled = false;
+          } else if (previewOpen) this.closeFilePreview();
           else this.closeFolderGrid();
         } else handled = false;
         if (handled) {

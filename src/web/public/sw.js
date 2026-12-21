@@ -206,17 +206,21 @@ self.addEventListener('notificationclick', (event) => {
 
 function openOrFocus(sessionId, action, approvalId, targetUrl) {
   return self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((clients) => {
-    // Try to find an existing Codeman tab
+    // Try to find an existing Codeman tab (skip file preview tabs, which have no notification listener)
     for (const client of clients) {
-      if (client.url.includes(self.location.origin)) {
-        client.postMessage({
-          type: 'notification-click',
-          sessionId,
-          approvalId,
-          action,
-        });
-        return client.focus();
+      if (!client.url.includes(self.location.origin)) continue;
+      try {
+        if (new URL(client.url).pathname === B('/file-preview')) continue;
+      } catch {
+        continue;
       }
+      client.postMessage({
+        type: 'notification-click',
+        sessionId,
+        approvalId,
+        action,
+      });
+      return client.focus();
     }
     // No existing tab -- open a new one
     return self.clients.openWindow(targetUrl);

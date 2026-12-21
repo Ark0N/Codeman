@@ -1644,6 +1644,11 @@ class CodemanApp {
     this.applyLocalization();
     document.documentElement.classList.remove('mobile-init');
     document.body.classList.add('app-loaded');
+    window.addEventListener('beforeunload', (ev) => {
+      if (!this.filePreviewEdit?.dirty) return;
+      ev.preventDefault();
+      ev.returnValue = '';
+    });
     const params = new URLSearchParams(location.search);
     const sessionId = params.get('session') || '';
     const filePath = params.get('path') || '';

@@ -153,6 +153,20 @@ describe('file viewer detach button', () => {
     expect(app.filePreviewDetachUrl).toBe('/codeman/file-preview?session=s1&path=README.md');
   });
 
+  it('keeps the raw route for markdown under a native host window opener', async () => {
+    const { app } = loadApp();
+    app.hasHostWindows = () => true;
+
+    await app.openFilePreview('README.md', 's1');
+    expect(app.filePreviewDetachUrl).toBe('/api/sessions/s1/file-raw?path=README.md');
+
+    await app.openFilePreview('/tmp/plan.md', 's1', 'att-1');
+    expect(app.filePreviewDetachUrl).toBe('/api/sessions/s1/attachments/att-1/raw');
+
+    await app.openFilePreview('/srv/docs/a.md', 's1', null, { folderFile: { folderId: 'f-9', name: 'a.md' } });
+    expect(app.filePreviewDetachUrl).toBe('/api/sessions/s1/folders/f-9/files/a.md/raw');
+  });
+
   it('leaves every other text file on its raw route', async () => {
     const { app } = loadApp();
 

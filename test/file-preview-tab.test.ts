@@ -281,6 +281,53 @@ describe('file preview tab and the folder grid', () => {
     app._openFolderGridFile(0);
     expect(grid.classList.contains('visible')).toBe(true);
   });
+
+  it('keeps the folder target and Show folder button when the grid closes in a file preview tab', async () => {
+    const { app } = await bootPage({ search: '?session=s1&path=docs%2FNOTES.md' });
+    const grid = document.createElement('div');
+    grid.id = 'folderGridOverlay';
+    grid.className = 'visible';
+    const gridBody = document.createElement('div');
+    gridBody.id = 'folderGridBody';
+    gridBody.innerHTML = '<div>tile</div>';
+    const folderBtn = document.createElement('button');
+    folderBtn.id = 'filePreviewFolderBtn';
+    folderBtn.hidden = true;
+    document.body.append(grid, gridBody, folderBtn);
+
+    app.filePreviewFolderTarget = { dir: '/ws/docs', sessionId: 's1' };
+    app.folderGrid = { path: '/ws/docs', sessionId: 's1', folderId: 'f-1', files: [], index: null };
+    app.closeFolderGrid();
+    expect(grid.classList.contains('visible')).toBe(false);
+    expect(app.filePreviewFolderTarget).toEqual({ dir: '/ws/docs', sessionId: 's1' });
+    expect(folderBtn.hidden).toBe(false);
+
+    // On the dashboard closing the grid still clears the target.
+    app.isFilePreviewPage = false;
+    app.closeFolderGrid();
+    expect(app.filePreviewFolderTarget).toBeNull();
+    expect(folderBtn.hidden).toBe(true);
+  });
+
+  it('warns before unloading a file preview tab with unsaved edits', async () => {
+    const { app, context } = await bootPage({ search: '?session=s1&path=docs%2FNOTES.md' });
+    const addListener = (context as { window: { addEventListener: ReturnType<typeof vi.fn> } }).window.addEventListener;
+    const beforeUnload = addListener.mock.calls.find(([type]) => type === 'beforeunload')?.[1] as
+      | ((ev: { preventDefault: () => void; returnValue?: string }) => void)
+      | undefined;
+    expect(beforeUnload).toBeTypeOf('function');
+
+    const cleanEvent = { preventDefault: vi.fn(), returnValue: undefined as string | undefined };
+    app.filePreviewEdit = { dirty: false };
+    beforeUnload!(cleanEvent);
+    expect(cleanEvent.preventDefault).not.toHaveBeenCalled();
+
+    const dirtyEvent = { preventDefault: vi.fn(), returnValue: undefined as string | undefined };
+    app.filePreviewEdit = { dirty: true };
+    beforeUnload!(dirtyEvent);
+    expect(dirtyEvent.preventDefault).toHaveBeenCalledTimes(1);
+    expect(dirtyEvent.returnValue).toBe('');
+  });
 });
 
 describe('file preview tab boot', () => {
