@@ -234,9 +234,9 @@ import { readDeepSeekLastResponse } from '../../deepseek-transcript.js';
 import { appendClaudeCustomTitle } from '../../claude-session-title.js';
 import {
   buildRetitlePrompt,
-  cleanTitle,
   composeTabName,
   isGenericTitle,
+  normalizeTypedTitle,
   readClaudeTranscriptTitle,
   RETITLE_CLAUDE_MODEL,
   RETITLE_SHAPE,
@@ -1759,18 +1759,19 @@ export function registerSessionRoutes(
     }
 
     retitlesInFlight.add(id);
+    const nameBefore = session.name;
     try {
       const typedRaw = parsed.data.title;
       const transcript = await resolveLocalClaudeTranscript(session);
       let title: string;
 
       if (typedRaw !== undefined) {
-        const cleaned = cleanTitle(typedRaw);
-        if (isGenericTitle(cleaned)) {
+        const normalized = normalizeTypedTitle(typedRaw);
+        if (isGenericTitle(normalized)) {
           reply.code(400);
           return createErrorResponse(ApiErrorCode.INVALID_INPUT, 'Title must be non-empty and descriptive');
         }
-        title = cleaned;
+        title = normalized;
       } else {
         if (getCli(session.mode)?.capabilities.transcript !== 'claude-jsonl' || session.remote || session.docker) {
           reply.code(400);
@@ -1789,7 +1790,8 @@ export function registerSessionRoutes(
           reply.code(409);
           return createErrorResponse(ApiErrorCode.CONFLICT, 'Session has no user prompt yet');
         }
-        const nativeTitle = await readClaudeTranscriptTitle(transcript.path);
+        const rawNativeTitle = await readClaudeTranscriptTitle(transcript.path);
+        const nativeTitle = rawNativeTitle ? splitTabName(rawNativeTitle).title || undefined : undefined;
         const currentTitle = splitTabName(session.name).title || undefined;
         const prompt = buildRetitlePrompt({
           messages: excerpt,
@@ -1804,16 +1806,26 @@ export function registerSessionRoutes(
             model: RETITLE_CLAUDE_MODEL,
             timeoutMs: RETITLE_TIMEOUT_MS,
           });
-          title = result.value;
+          const stripped = splitTabName(result.value).title;
+          if (isGenericTitle(stripped)) {
+            reply.code(502);
+            return createErrorResponse(ApiErrorCode.OPERATION_FAILED, 'The title model returned a generic title');
+          }
+          title = stripped;
         } catch (err) {
           reply.code(502);
-          return createErrorResponse(ApiErrorCode.OPERATION_FAILED, `Retitle failed: ${getErrorMessage(err)}`);
+          return createErrorResponse(ApiErrorCode.OPERATION_FAILED, getErrorMessage(err));
         }
       }
 
       if (ctx.sessions.get(id) !== session) {
         reply.code(409);
         return createErrorResponse(ApiErrorCode.CONFLICT, 'Session closed while retitling');
+      }
+
+      if (session.name !== nameBefore) {
+        reply.code(409);
+        return createErrorResponse(ApiErrorCode.CONFLICT, 'Session was renamed while retitling');
       }
 
       const nextName = composeTabName(session.name, title);
@@ -3173,7 +3185,8 @@ export function registerSessionRoutes(
         : dirs
           ? await findClaudeTranscript(dirs.projectsDir, session.claudeSessionId || session.id, session.id)
           : null;
-      if (transcript) await appendClaudeCustomTitle(transcript.path, transcript.sessionId, session.name);
+      const bareTitle = splitTabName(session.name).title;
+      if (transcript && bareTitle) await appendClaudeCustomTitle(transcript.path, transcript.sessionId, bareTitle);
     } catch (err) {
       console.warn(`[Session] Could not carry rename into the Claude transcript for ${session.id}:`, err);
     }

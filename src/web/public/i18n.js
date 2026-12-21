@@ -110,6 +110,8 @@
     'Retitle session': '重新命名会话标题',
     'Retitling session…': '正在重新生成会话标题…',
     'Retitle session from conversation': '根据对话重新生成会话标题',
+    "Adds a Retitle session action to the tab menu that updates the tab name and Claude's own session title from the conversation using an isolated Haiku one-shot (local Claude sessions only; typed titles are API-only). Off by default; while off the route refuses every request.":
+      '在标签页菜单中添加“重新命名会话标题”操作，使用隔离的 Haiku 单次调用根据对话更新标签页名称和 Claude 自身的会话标题（仅限本地 Claude 会话；手动指定标题仅支持 API）。默认关闭；关闭时该接口会拒绝所有请求。',
     'New session': '新建会话',
     // The Cmd+K palette's new-session agent switch (panels-ui.js, its title tooltip).
     'Agent for the new session (Left/Right to change)': '新会话使用的智能体（按左/右方向键切换）',

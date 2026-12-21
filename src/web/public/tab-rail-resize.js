@@ -328,7 +328,7 @@ Object.assign(CodemanApp.prototype, {
     const settings = this.loadAppSettingsFromStorage();
     const actions = [
       { label: 'Session options', run: () => this.openSessionOptions(sessionId) },
-      ...(settings?.retitleSessionEnabled === true
+      ...(settings?.retitleSessionEnabled === true && this._canRetitleSession?.(sessionId)
         ? [{ label: 'Retitle session', run: () => this.retitleSession(sessionId) }]
         : []),
       // The row's "+" (showTabNewButton on) as a menu item: a keyboard route beside

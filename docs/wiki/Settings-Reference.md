@@ -164,6 +164,15 @@ routes answer `403 FORBIDDEN` naming the setting (`agentCoordinationEnabled`). T
 experimental and may change in any release. See
 [Driving Codeman From An Agent](Driving-Codeman-From-An-Agent#the-codeman-agent-commands).
 
+**Retitle session from conversation** (under **Cross-session features**, synced, off by
+default) adds a **Retitle session** action to the tab menu for local, non-adopted Claude
+sessions that updates both the Codeman tab name and Claude's own session title using an
+isolated Haiku one-shot (`--safe-mode --tools "" --strict-mcp-config --no-session-persistence`,
+requiring Claude Code 2.1.169+ for `--safe-mode`, keeping `settings.json` `env` for custom
+gateways while skipping `CLAUDE.md`, hooks, skills, plugins, and MCP servers and leaving
+no transcript behind). Typed titles are API-only via `POST /api/sessions/:id/retitle`.
+Off, the route answers `403 FORBIDDEN` naming `retitleSessionEnabled`.
+
 ### Appearance
 
 | Setting                | Notes                                                                                     |

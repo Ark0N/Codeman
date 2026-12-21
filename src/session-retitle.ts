@@ -4,7 +4,8 @@
  * One action renames both surfaces a session has: the Codeman tab and Claude
  * Code's own title (`custom-title` transcript row). Model-written titles run
  * Haiku through the isolated one-shot runner in `readmymind-predictor.ts`
- * (`claudeIsolated: true`, no tools/MCP/settings, private `0700` cwd).
+ * (`claudeIsolated: true`, `--safe-mode --tools "" --strict-mcp-config
+ * --no-session-persistence`, private `0700` cwd).
  *
  * Rules:
  * - a title the user typed wins and runs no model;
@@ -151,22 +152,52 @@ export function buildRetitlePrompt(inputs: RetitlePromptInputs, fence: string = 
   ].join('\n');
 }
 
-/** Sanitize a title to one plain line within `MAX_RETITLE_CODE_POINTS`. */
+const OUTER_QUOTE_PAIRS: ReadonlyArray<readonly [string, string]> = [
+  ['"', '"'],
+  ["'", "'"],
+  ['`', '`'],
+  ['“', '”'],
+  ['‘', '’'],
+  ['«', '»'],
+];
+
+function clampTitle(title: string): string {
+  const points = Array.from(title);
+  if (points.length <= MAX_RETITLE_CODE_POINTS) return title;
+  return (
+    points
+      .slice(0, MAX_RETITLE_CODE_POINTS - 1)
+      .join('')
+      .trimEnd() + '…'
+  );
+}
+
+/** Normalize a user-typed title: one plain line within `MAX_RETITLE_CODE_POINTS`. */
+export function normalizeTypedTitle(raw: string): string {
+  return clampTitle(oneLine(raw));
+}
+
+function unwrapOuterQuotes(text: string): string {
+  let out = text;
+  while (out.length >= 2) {
+    const pair = OUTER_QUOTE_PAIRS.find(([openQuote, closeQuote]) => {
+      if (!out.startsWith(openQuote) || !out.endsWith(closeQuote)) return false;
+      const inner = out.slice(openQuote.length, out.length - closeQuote.length);
+      return !inner.includes(closeQuote);
+    });
+    if (!pair) break;
+    out = out.slice(pair[0].length, out.length - pair[1].length).trim();
+  }
+  return out;
+}
+
+/** Sanitize a model-generated title to one plain line within `MAX_RETITLE_CODE_POINTS`. */
 export function cleanTitle(raw: string): string {
-  let title = oneLine(raw)
-    .replace(/^(?:title|session title|name)\s*[:\-–]\s*/i, '')
-    .replace(/^["'`“”‘’«»]+|["'`“”‘’«»]+$/g, '')
+  const stripped = oneLine(raw).replace(/^(?:(?:session\s+)?title|name)(?:\s*:\s*|\s+[-–—]\s+)/i, '');
+  const title = unwrapOuterQuotes(stripped)
     .replace(/[.!?;:,\s]+$/u, '')
     .trim();
-  const points = Array.from(title);
-  if (points.length > MAX_RETITLE_CODE_POINTS) {
-    title =
-      points
-        .slice(0, MAX_RETITLE_CODE_POINTS - 1)
-        .join('')
-        .trimEnd() + '…';
-  }
-  return title;
+  return clampTitle(title);
 }
 
 /** True for an answer that names nothing and must not be applied. */
@@ -188,11 +219,12 @@ export function parseRetitleOutput(raw: string): string {
   } catch {
     throw new Error('The title model returned malformed JSON');
   }
-  const title =
+  const rawTitle =
     parsed && typeof parsed === 'object' && typeof (parsed as { title?: unknown }).title === 'string'
       ? cleanTitle((parsed as { title: string }).title)
       : null;
-  if (title === null) throw new Error('The title model did not return a title');
+  if (rawTitle === null) throw new Error('The title model did not return a title');
+  const title = splitTabName(rawTitle).title;
   if (isGenericTitle(title)) throw new Error('The title model returned a generic title');
   return title;
 }

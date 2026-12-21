@@ -121,11 +121,34 @@ export interface OneShotShape<T> {
   /**
    * When true, isolate `claude -p` from project instructions, hooks, tools, and MCP
    * servers by running inside a private `0700` temp directory with
-   * `--tools "" --strict-mcp-config --setting-sources ""`.
+   * `--safe-mode --tools "" --strict-mcp-config --no-session-persistence`.
+   * `--safe-mode` (Claude Code 2.1.169+) keeps `env` from user `settings.json`
+   * so custom gateways/endpoints still work, and `--no-session-persistence`
+   * prevents leaving a transcript folder behind under `~/.claude/projects/`.
    */
   claudeIsolated?: boolean;
   /** Human label used in error messages (defaults to "prediction" / "Predictor"). */
   noun?: string;
+}
+
+export interface OneShotCommandParams {
+  promptFile: string;
+  outFile: string;
+  stderrFile: string;
+  model: string;
+  isolatedCwd: string | null;
+  claudeIsolated?: boolean;
+  pathEnv?: string;
+}
+
+/** Build the bash command run inside the throwaway one-shot tmux session. */
+export function buildOneShotCommand(params: OneShotCommandParams): string {
+  const { promptFile, outFile, stderrFile, model, isolatedCwd, claudeIsolated, pathEnv } = params;
+  const modelArg = `--model "${model.replace(/"/g, '\\"')}"`;
+  const isolationFlags = claudeIsolated ? ' --safe-mode --tools "" --strict-mcp-config --no-session-persistence' : '';
+  const claudeCmd = `cat "${promptFile}" | claude -p ${modelArg}${isolationFlags} --output-format text`;
+  const cdPrefix = isolatedCwd ? `cd "${isolatedCwd}" && ` : '';
+  return `export PATH="${pathEnv ?? getAugmentedPath()}"; ${cdPrefix}${claudeCmd} > "${outFile}" 2> "${stderrFile}"; echo "${DONE_MARKER}" >> "${outFile}"; rm -f "${promptFile}"`;
 }
 
 export interface OneShotOptions {
@@ -173,11 +196,14 @@ export async function runOneShot<T>(shape: OneShotShape<T>, options: OneShotOpti
   // Prompt via file + stdin: ~30 KB exceeds argv comfort (E2BIG).
   writeFileSync(promptFile, prompt, { mode: 0o600 });
 
-  const modelArg = `--model "${model.replace(/"/g, '\\"')}"`;
-  const isolationFlags = shape.claudeIsolated ? ' --tools "" --strict-mcp-config --setting-sources ""' : '';
-  const claudeCmd = `cat "${promptFile}" | claude -p ${modelArg}${isolationFlags} --output-format text`;
-  const cdPrefix = isolatedCwd ? `cd "${isolatedCwd}" && ` : '';
-  const fullCmd = `export PATH="${getAugmentedPath()}"; ${cdPrefix}${claudeCmd} > "${outFile}" 2> "${stderrFile}"; echo "${DONE_MARKER}" >> "${outFile}"; rm -f "${promptFile}"`;
+  const fullCmd = buildOneShotCommand({
+    promptFile,
+    outFile,
+    stderrFile,
+    model,
+    isolatedCwd,
+    claudeIsolated: shape.claudeIsolated,
+  });
 
   const startTime = Date.now();
   let spawnError: Error | null = null;

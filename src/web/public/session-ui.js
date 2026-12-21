@@ -2739,6 +2739,15 @@ Object.assign(CodemanApp.prototype, {
     this.showToast(ok ? 'Path copied' : 'Copy failed', ok ? 'success' : 'error');
   },
 
+  /** True when the tab menu may offer model-written retitle (local, non-adopted Claude-format sessions). */
+  _canRetitleSession(sessionId) {
+    const session = this.sessions?.get?.(sessionId);
+    if (!session || session.remote || session.docker || session.isAdopted) return false;
+    const catalog =
+      typeof window !== 'undefined' && Array.isArray(window.__codemanCliCatalog) ? window.__codemanCliCatalog : [];
+    return catalog.find((entry) => entry.id === session.mode)?.transcript === 'claude-jsonl';
+  },
+
   /**
    * Retitle: POST /api/sessions/:id/retitle writes a title from the conversation
    * and applies it to the tab and Claude's own title. One request per session at
@@ -2767,8 +2776,7 @@ Object.assign(CodemanApp.prototype, {
       }
       const data = payload.data || {};
       if (data.name) {
-        const session = this.sessions.get(sessionId);
-        if (session) session.name = data.name;
+        this._applyLocalSessionName(sessionId, data.name);
         this.renderSessionTabs?.();
       }
       if (data.surfaces?.native === 'failed') {

@@ -8,12 +8,14 @@ import {
   composeTabName,
   isGenericTitle,
   MAX_RETITLE_CODE_POINTS,
+  normalizeTypedTitle,
   parseRetitleOutput,
   readClaudeTranscriptTitle,
   RETITLE_SHAPE,
   retitleExcerpt,
   splitTabName,
 } from '../src/session-retitle.js';
+import { buildOneShotCommand } from '../src/readmymind-predictor.js';
 
 describe('session-retitle helpers', () => {
   const dirs: string[] = [];
@@ -26,12 +28,59 @@ describe('session-retitle helpers', () => {
     expect(RETITLE_SHAPE.claudeIsolated).toBe(true);
   });
 
-  it('cleans titles, strips prefixes/quotes, and caps code points', () => {
+  it('builds one-shot commands for isolated and default shapes', () => {
+    const isolated = buildOneShotCommand({
+      promptFile: '/tmp/p.txt',
+      outFile: '/tmp/o.txt',
+      stderrFile: '/tmp/e.txt',
+      model: 'haiku',
+      isolatedCwd: '/tmp/cwd',
+      claudeIsolated: true,
+      pathEnv: '/usr/bin',
+    });
+    expect(isolated).toContain('cd "/tmp/cwd" && ');
+    expect(isolated).toContain('--safe-mode');
+    expect(isolated).toContain('--tools ""');
+    expect(isolated).toContain('--strict-mcp-config');
+    expect(isolated).toContain('--no-session-persistence');
+    expect(isolated).not.toContain('--setting-sources');
+
+    const standard = buildOneShotCommand({
+      promptFile: '/tmp/p.txt',
+      outFile: '/tmp/o.txt',
+      stderrFile: '/tmp/e.txt',
+      model: 'opus',
+      isolatedCwd: null,
+      claudeIsolated: false,
+      pathEnv: '/usr/bin',
+    });
+    expect(standard).not.toContain('cd ');
+    expect(standard).not.toContain('--safe-mode');
+    expect(standard).not.toContain('--tools');
+    expect(standard).not.toContain('--strict-mcp-config');
+    expect(standard).not.toContain('--no-session-persistence');
+  });
+
+  it('cleans model titles without mangling hyphenated words or internal quotes', () => {
     expect(cleanTitle('  Title: "Fix login redirect loop."  ')).toBe('Fix login redirect loop');
+    expect(cleanTitle('Name: Fix login loop')).toBe('Fix login loop');
+    expect(cleanTitle('Name-based routing')).toBe('Name-based routing');
+    expect(cleanTitle('Fix "foo" and "bar"')).toBe('Fix "foo" and "bar"');
+    expect(cleanTitle('"foo" and "bar"')).toBe('"foo" and "bar"');
     expect(cleanTitle('line one\n\tline two!')).toBe('line one line two');
     const long = 'a'.repeat(MAX_RETITLE_CODE_POINTS + 10);
     expect(Array.from(cleanTitle(long)).length).toBe(MAX_RETITLE_CODE_POINTS);
     expect(cleanTitle(long).endsWith('…')).toBe(true);
+  });
+
+  it('normalizes typed titles with only one-line and length treatment', () => {
+    expect(normalizeTypedTitle('  Title: "Fix login redirect."  ')).toBe('Title: "Fix login redirect."');
+    expect(normalizeTypedTitle('Name-based routing')).toBe('Name-based routing');
+    expect(normalizeTypedTitle('Fix "foo" and "bar"')).toBe('Fix "foo" and "bar"');
+    expect(normalizeTypedTitle('line one\n\tline two!')).toBe('line one line two!');
+    const long = 'b'.repeat(MAX_RETITLE_CODE_POINTS + 10);
+    expect(Array.from(normalizeTypedTitle(long)).length).toBe(MAX_RETITLE_CODE_POINTS);
+    expect(normalizeTypedTitle(long).endsWith('…')).toBe(true);
   });
 
   it('rejects empty and generic titles', () => {
@@ -41,8 +90,10 @@ describe('session-retitle helpers', () => {
     expect(isGenericTitle('Fix login redirect loop')).toBe(false);
   });
 
-  it('parses JSON output and rejects malformed or generic answers', () => {
+  it('parses JSON output, strips generated prefixes, and rejects malformed or generic answers', () => {
     expect(parseRetitleOutput('Here you go:\n{"title": "Refactor auth middleware"}')).toBe('Refactor auth middleware');
+    expect(parseRetitleOutput('{"title": "w1-app: Fix login loop"}')).toBe('Fix login loop');
+    expect(() => parseRetitleOutput('{"title": "w1-app"}')).toThrow(/generic/);
     expect(() => parseRetitleOutput('no json here')).toThrow();
     expect(() => parseRetitleOutput('{"title": "New session"}')).toThrow(/generic/);
     expect(() => parseRetitleOutput('{"other": "x"}')).toThrow();

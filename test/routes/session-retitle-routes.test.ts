@@ -59,11 +59,12 @@ describe('POST /api/sessions/:id/retitle', () => {
     return path;
   }
 
-  function makeSession(props: { id: string; name: string; mode: string; workingDir?: string }) {
+  function makeSession(props: { id: string; name: string; mode: string; workingDir?: string; isAdopted?: boolean }) {
     const session = createMockSession(props.id);
     session.name = props.name;
     session.mode = props.mode as typeof session.mode;
     if (props.workingDir) session.workingDir = props.workingDir;
+    if (props.isAdopted) session.isAdopted = true;
     return session;
   }
 
@@ -80,7 +81,7 @@ describe('POST /api/sessions/:id/retitle', () => {
     await app.close();
   });
 
-  it('applies a typed title without calling the model and appends custom-title', async () => {
+  it('applies a typed title with only one-line/length normalization and appends custom-title', async () => {
     setRetitleEnabled(true);
     const spy = vi.spyOn(retitleRunner, 'run');
     const transcriptPath = makeTranscript([
@@ -99,17 +100,232 @@ describe('POST /api/sessions/:id/retitle', () => {
     const res = await app.inject({
       method: 'POST',
       url: '/api/sessions/s1/retitle',
-      payload: { title: 'Title: "Fix login redirect."' },
+      payload: { title: 'Name-based "foo" and "bar"' },
     });
     expect(res.statusCode).toBe(200);
     expect(spy).not.toHaveBeenCalled();
     expect(res.json().data).toEqual({
-      title: 'Fix login redirect',
-      name: 'w1-app: Fix login redirect',
+      title: 'Name-based "foo" and "bar"',
+      name: 'w1-app: Name-based "foo" and "bar"',
       outcome: 'updated',
       surfaces: { codeman: 'updated', native: 'updated' },
     });
     expect(readFileSync(transcriptPath, 'utf8')).toContain('"type":"custom-title"');
+    await app.close();
+  });
+
+  it('applies a typed title on a non-Claude session as codeman-only', async () => {
+    setRetitleEnabled(true);
+    const { app, ctx } = await createHarness();
+    const session = makeSession({ id: 'sh1', name: 'shell', mode: 'shell' });
+    ctx.sessions.set('sh1', session as never);
+
+    const res = await app.inject({
+      method: 'POST',
+      url: '/api/sessions/sh1/retitle',
+      payload: { title: 'Deploy scripts' },
+    });
+    expect(res.statusCode).toBe(200);
+    expect(res.json().data).toEqual({
+      title: 'Deploy scripts',
+      name: 'Deploy scripts',
+      outcome: 'updated',
+      surfaces: { codeman: 'updated', native: 'unsupported' },
+    });
+    await app.close();
+  });
+
+  it('rejects adopted sessions with 400 for both typed and model-written retitles', async () => {
+    setRetitleEnabled(true);
+    const { app, ctx } = await createHarness();
+    const session = makeSession({ id: 'ad1', name: 'w1-app', mode: 'claude', isAdopted: true });
+    ctx.sessions.set('ad1', session as never);
+
+    for (const payload of [{}, { title: 'Custom title' }]) {
+      const res = await app.inject({ method: 'POST', url: '/api/sessions/ad1/retitle', payload });
+      expect(res.statusCode).toBe(400);
+      expect(res.json().errorCode).toBe(ApiErrorCode.INVALID_INPUT);
+    }
+    await app.close();
+  });
+
+  it('does not double the tab prefix when renaming first and retitling second', async () => {
+    setRetitleEnabled(true);
+    const transcriptPath = makeTranscript([
+      {
+        type: 'user',
+        uuid: 'u1',
+        parentUuid: null,
+        message: { role: 'user', content: 'Fix the login loop' },
+      },
+      // Simulate an older transcript that stored a prefixed custom-title.
+      { type: 'custom-title', customTitle: 'w1-app: Fix login loop', sessionId: 'conv-123' },
+    ]);
+    let seenPrompt = '';
+    vi.spyOn(retitleRunner, 'run').mockImplementation(async (_shape, opts) => {
+      seenPrompt = opts.prompt;
+      const line = opts.prompt.split('\n').find((l) => l.includes('"agentTitle"'));
+      const agentTitle = line ? (JSON.parse(line) as { agentTitle: string }).agentTitle : '';
+      return { value: agentTitle, durationMs: 10 };
+    });
+    const { app, ctx } = await createHarness();
+    const session = makeSession({ id: 's-dup', name: 'w1-app: old', mode: 'claude' });
+    ctx.sessions.set('s-dup', session as never);
+    ctx.getTranscriptPath = () => transcriptPath;
+
+    const renameRes = await app.inject({
+      method: 'PUT',
+      url: '/api/sessions/s-dup/name',
+      payload: { name: 'w1-app: Fix login loop' },
+    });
+    expect(renameRes.statusCode).toBe(200);
+    // PUT /name writes bare title to transcript.
+    const rows = readFileSync(transcriptPath, 'utf8')
+      .trim()
+      .split('\n')
+      .map((l) => JSON.parse(l) as { type?: string; customTitle?: string });
+    expect(rows.at(-1)?.customTitle).toBe('Fix login loop');
+
+    // Now test retitle directly against a legacy prefixed native title too.
+    const legacyPath = makeTranscript([
+      {
+        type: 'user',
+        uuid: 'u1',
+        parentUuid: null,
+        message: { role: 'user', content: 'Fix the login loop' },
+      },
+      { type: 'custom-title', customTitle: 'w1-app: Fix login loop', sessionId: 'conv-123' },
+    ]);
+    ctx.getTranscriptPath = () => legacyPath;
+
+    const res = await app.inject({ method: 'POST', url: '/api/sessions/s-dup/retitle', payload: {} });
+    expect(res.statusCode).toBe(200);
+    expect(seenPrompt).toContain(JSON.stringify({ agentTitle: 'Fix login loop' }));
+    expect(seenPrompt).not.toContain(JSON.stringify({ agentTitle: 'w1-app: Fix login loop' }));
+    expect(res.json().data.name).toBe('w1-app: Fix login loop');
+    expect(res.json().data.title).toBe('Fix login loop');
+    await app.close();
+  });
+
+  it('strips a generated prefix returned by a stubbed runner', async () => {
+    setRetitleEnabled(true);
+    const transcriptPath = makeTranscript([
+      {
+        type: 'user',
+        uuid: 'u1',
+        parentUuid: null,
+        message: { role: 'user', content: 'Fix the login loop' },
+      },
+    ]);
+    vi.spyOn(retitleRunner, 'run').mockResolvedValue({ value: 'w1-app: Fix login loop', durationMs: 10 });
+    const { app, ctx } = await createHarness();
+    const session = makeSession({ id: 's-strip', name: 'w1-app: old', mode: 'claude' });
+    ctx.sessions.set('s-strip', session as never);
+    ctx.getTranscriptPath = () => transcriptPath;
+
+    const res = await app.inject({ method: 'POST', url: '/api/sessions/s-strip/retitle', payload: {} });
+    expect(res.statusCode).toBe(200);
+    expect(res.json().data.name).toBe('w1-app: Fix login loop');
+    expect(res.json().data.title).toBe('Fix login loop');
+    await app.close();
+  });
+
+  it('returns 409 when renamed while the model is running without overwriting the rename', async () => {
+    setRetitleEnabled(true);
+    const transcriptPath = makeTranscript([
+      {
+        type: 'user',
+        uuid: 'u1',
+        parentUuid: null,
+        message: { role: 'user', content: 'Investigate race condition' },
+      },
+    ]);
+    let resolveModel!: (value: { value: string; durationMs: number }) => void;
+    vi.spyOn(retitleRunner, 'run').mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveModel = resolve;
+        })
+    );
+    const { app, ctx } = await createHarness();
+    const session = makeSession({ id: 's-race', name: 'w1-app: old', mode: 'claude' });
+    ctx.sessions.set('s-race', session as never);
+    ctx.getTranscriptPath = () => transcriptPath;
+
+    const retitlePromise = app.inject({ method: 'POST', url: '/api/sessions/s-race/retitle', payload: {} });
+    await vi.waitFor(() => expect(resolveModel).toBeTypeOf('function'));
+
+    const renameRes = await app.inject({
+      method: 'PUT',
+      url: '/api/sessions/s-race/name',
+      payload: { name: 'w1-app: Manual rename' },
+    });
+    expect(renameRes.statusCode).toBe(200);
+
+    resolveModel({ value: 'Model title', durationMs: 50 });
+    const retitleRes = await retitlePromise;
+    expect(retitleRes.statusCode).toBe(409);
+    expect(retitleRes.json().errorCode).toBe(ApiErrorCode.CONFLICT);
+    expect(session.name).toBe('w1-app: Manual rename');
+    expect(readFileSync(transcriptPath, 'utf8')).not.toContain('Model title');
+    await app.close();
+  });
+
+  it('returns 409 when a retitle is already running, transcript is missing, has no user prompt, or session closes', async () => {
+    setRetitleEnabled(true);
+    const { app, ctx } = await createHarness();
+
+    // Missing transcript
+    const noTr = makeSession({ id: 's-notr', name: 'w1-app', mode: 'claude' });
+    ctx.sessions.set('s-notr', noTr as never);
+    ctx.getTranscriptPath = () => null;
+    const missingRes = await app.inject({ method: 'POST', url: '/api/sessions/s-notr/retitle', payload: {} });
+    expect(missingRes.statusCode).toBe(409);
+
+    // Transcript with no user prompt
+    const emptyTr = makeTranscript([
+      {
+        type: 'assistant',
+        uuid: 'a1',
+        parentUuid: null,
+        message: { role: 'assistant', content: [{ type: 'text', text: 'ready' }] },
+      },
+    ]);
+    const noPrompt = makeSession({ id: 's-nop', name: 'w1-app', mode: 'claude' });
+    ctx.sessions.set('s-nop', noPrompt as never);
+    ctx.getTranscriptPath = () => emptyTr;
+    const noPromptRes = await app.inject({ method: 'POST', url: '/api/sessions/s-nop/retitle', payload: {} });
+    expect(noPromptRes.statusCode).toBe(409);
+
+    // Already in flight & session closed mid-request
+    const validTr = makeTranscript([
+      {
+        type: 'user',
+        uuid: 'u1',
+        parentUuid: null,
+        message: { role: 'user', content: 'Hello' },
+      },
+    ]);
+    let finish!: (value: { value: string; durationMs: number }) => void;
+    vi.spyOn(retitleRunner, 'run').mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          finish = resolve;
+        })
+    );
+    const inflight = makeSession({ id: 's-fly', name: 'w1-app', mode: 'claude' });
+    ctx.sessions.set('s-fly', inflight as never);
+    ctx.getTranscriptPath = () => validTr;
+
+    const first = app.inject({ method: 'POST', url: '/api/sessions/s-fly/retitle', payload: {} });
+    await vi.waitFor(() => expect(finish).toBeTypeOf('function'));
+    const second = await app.inject({ method: 'POST', url: '/api/sessions/s-fly/retitle', payload: {} });
+    expect(second.statusCode).toBe(409);
+
+    ctx.sessions.delete('s-fly');
+    finish({ value: 'New title', durationMs: 20 });
+    const firstRes = await first;
+    expect(firstRes.statusCode).toBe(409);
     await app.close();
   });
 
@@ -165,7 +381,7 @@ describe('POST /api/sessions/:id/retitle', () => {
     await app.close();
   });
 
-  it('returns 502 when the title model fails', async () => {
+  it('returns 502 without double-prefixing Retitle failed when the title model fails', async () => {
     setRetitleEnabled(true);
     vi.spyOn(retitleRunner, 'run').mockRejectedValue(new Error('timeout'));
     const transcriptPath = makeTranscript([
@@ -184,6 +400,7 @@ describe('POST /api/sessions/:id/retitle', () => {
     const res = await app.inject({ method: 'POST', url: '/api/sessions/s4/retitle', payload: {} });
     expect(res.statusCode).toBe(502);
     expect(res.json().errorCode).toBe(ApiErrorCode.OPERATION_FAILED);
+    expect(res.json().error).toBe('timeout');
     await app.close();
   });
 });
