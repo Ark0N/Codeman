@@ -1633,6 +1633,13 @@ export const SettingsUpdateSchema = z
      */
     readMyMindEnabled: z.boolean().optional(),
     /**
+     * Experimental Retitle session (`POST /api/sessions/:id/retitle`): writes a
+     * concise title from the conversation via an isolated Haiku one-shot for local
+     * Claude sessions and applies it to both the tab and Claude's transcript title.
+     * SYNCED, default OFF: while off, the route answers 403 and the tab menu item is hidden.
+     */
+    retitleSessionEnabled: z.boolean().optional(),
+    /**
      * Custom Model Endpoint Profiles (docs/custom-model-endpoints-plan.md): the toolbar picker that lets a
      * session point at a user-configured custom OpenAI-compatible endpoint (local or
      * cloud) instead of its native cloud backend. SYNCED, default OFF — endpoint entry,
@@ -2019,6 +2026,16 @@ export const InboxAckSchema = z
 export const SessionNameSchema = z.object({
   name: z.string().min(0).max(128),
 });
+
+/**
+ * POST /api/sessions/:id/retitle. With `title`, that title is applied as typed
+ * and no model runs; without it, one is written from the conversation.
+ */
+export const SessionRetitleSchema = z
+  .object({
+    title: z.string().max(200).optional(),
+  })
+  .strict();
 
 /** PUT /api/sessions/:id/color */
 export const SessionColorSchema = z.object({

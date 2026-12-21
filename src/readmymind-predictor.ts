@@ -20,7 +20,7 @@
  */
 
 import { execSync, spawn as childSpawn } from 'node:child_process';
-import { existsSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { z } from 'zod';
@@ -113,32 +113,82 @@ export function parsePredictionOutput(raw: string): ReadMyMindSuggestion[] {
 
 // ========== Spawn/poll runner ==========
 
-export interface PredictOptions {
+export interface OneShotShape<T> {
+  /** Prefix for throwaway tmux session and temp files (keeps concurrent callers separate). */
+  prefix: string;
+  /** Parse raw stdout into the typed payload. Throw an Error on invalid output. */
+  parse: (raw: string) => T;
+  /**
+   * When true, isolate `claude -p` from project instructions, hooks, tools, and MCP
+   * servers by running inside a private `0700` temp directory with
+   * `--safe-mode --tools "" --strict-mcp-config --no-session-persistence`.
+   * `--safe-mode` (Claude Code 2.1.169+) keeps `env` from user `settings.json`
+   * so custom gateways/endpoints still work, and `--no-session-persistence`
+   * prevents leaving a transcript folder behind under `~/.claude/projects/`.
+   */
+  claudeIsolated?: boolean;
+  /** Human label used in error messages (defaults to "prediction" / "Predictor"). */
+  noun?: string;
+}
+
+export interface OneShotCommandParams {
+  promptFile: string;
+  outFile: string;
+  stderrFile: string;
+  model: string;
+  isolatedCwd: string | null;
+  claudeIsolated?: boolean;
+  pathEnv?: string;
+}
+
+/** Build the bash command run inside the throwaway one-shot tmux session. */
+export function buildOneShotCommand(params: OneShotCommandParams): string {
+  const { promptFile, outFile, stderrFile, model, isolatedCwd, claudeIsolated, pathEnv } = params;
+  const modelArg = `--model "${model.replace(/"/g, '\\"')}"`;
+  const isolationFlags = claudeIsolated ? ' --safe-mode --tools "" --strict-mcp-config --no-session-persistence' : '';
+  const claudeCmd = `cat "${promptFile}" | claude -p ${modelArg}${isolationFlags} --output-format text`;
+  const cdPrefix = isolatedCwd ? `cd "${isolatedCwd}" && ` : '';
+  return `export PATH="${pathEnv ?? getAugmentedPath()}"; ${cdPrefix}${claudeCmd} > "${outFile}" 2> "${stderrFile}"; echo "${DONE_MARKER}" >> "${outFile}"; rm -f "${promptFile}"`;
+}
+
+export interface OneShotOptions {
   /** Codeman session id; only its first 8 chars name the throwaway tmux session. */
   sessionId: string;
-  /** The assembled context prompt (readmymind-context.ts). */
+  /** The assembled prompt (written to a `0600` temp file and piped on stdin). */
   prompt: string;
   /** Model name; shell-validated before use. */
   model: string;
   timeoutMs?: number;
 }
 
-async function runPrediction(options: PredictOptions): Promise<PredictionResult> {
+export interface OneShotResult<T> {
+  value: T;
+  durationMs: number;
+}
+
+export async function runOneShot<T>(shape: OneShotShape<T>, options: OneShotOptions): Promise<OneShotResult<T>> {
   const { sessionId, prompt, model } = options;
   const timeoutMs = options.timeoutMs ?? READMYMIND_TIMEOUT_MS;
+  const noun = shape.noun ?? 'prediction';
+  const actor = noun.charAt(0).toUpperCase() + noun.slice(1);
 
   if (!isValidModelName(model)) {
     throw new Error(`Invalid model name: ${String(model).substring(0, 50)}`);
   }
 
-  const shortId = sessionId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 8) || 'rmm';
+  const shortId = sessionId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 8) || shape.prefix;
   const timestamp = Date.now();
-  const outFile = join(tmpdir(), `codeman-rmm-${shortId}-${timestamp}.txt`);
-  const stderrFile = join(tmpdir(), `codeman-rmm-stderr-${shortId}-${timestamp}.txt`);
-  const promptFile = join(tmpdir(), `codeman-rmm-prompt-${shortId}-${timestamp}.txt`);
-  const muxName = `codeman-rmm-${shortId}`;
+  const outFile = join(tmpdir(), `codeman-${shape.prefix}-${shortId}-${timestamp}.txt`);
+  const stderrFile = join(tmpdir(), `codeman-${shape.prefix}-stderr-${shortId}-${timestamp}.txt`);
+  const promptFile = join(tmpdir(), `codeman-${shape.prefix}-prompt-${shortId}-${timestamp}.txt`);
+  const muxName = `codeman-${shape.prefix}-${shortId}`;
   if (!isValidMuxName(muxName)) {
     throw new Error(`Invalid mux name generated: ${muxName.substring(0, 50)}`);
+  }
+
+  let isolatedCwd: string | null = null;
+  if (shape.claudeIsolated) {
+    isolatedCwd = mkdtempSync(join(tmpdir(), `codeman-${shape.prefix}-cwd-`));
   }
 
   writeFileSync(outFile, '');
@@ -146,9 +196,14 @@ async function runPrediction(options: PredictOptions): Promise<PredictionResult>
   // Prompt via file + stdin: ~30 KB exceeds argv comfort (E2BIG).
   writeFileSync(promptFile, prompt, { mode: 0o600 });
 
-  const modelArg = `--model "${model.replace(/"/g, '\\"')}"`;
-  const claudeCmd = `cat "${promptFile}" | claude -p ${modelArg} --output-format text`;
-  const fullCmd = `export PATH="${getAugmentedPath()}"; ${claudeCmd} > "${outFile}" 2> "${stderrFile}"; echo "${DONE_MARKER}" >> "${outFile}"; rm -f "${promptFile}"`;
+  const fullCmd = buildOneShotCommand({
+    promptFile,
+    outFile,
+    stderrFile,
+    model,
+    isolatedCwd,
+    claudeIsolated: shape.claudeIsolated,
+  });
 
   const startTime = Date.now();
   let spawnError: Error | null = null;
@@ -172,6 +227,13 @@ async function runPrediction(options: PredictOptions): Promise<PredictionResult>
         // Best-effort cleanup.
       }
     }
+    if (isolatedCwd) {
+      try {
+        rmSync(isolatedCwd, { recursive: true, force: true });
+      } catch {
+        // Best-effort cleanup.
+      }
+    }
   };
 
   try {
@@ -191,10 +253,10 @@ async function runPrediction(options: PredictOptions): Promise<PredictionResult>
     muxProcess.unref();
   } catch (err) {
     cleanup();
-    throw new Error(`Failed to spawn prediction tmux session: ${getErrorMessage(err)}`);
+    throw new Error(`Failed to spawn ${noun} tmux session: ${getErrorMessage(err)}`);
   }
 
-  return new Promise<PredictionResult>((resolve, reject) => {
+  return new Promise<OneShotResult<T>>((resolve, reject) => {
     let settled = false;
 
     pollTimer = setInterval(() => {
@@ -202,7 +264,7 @@ async function runPrediction(options: PredictOptions): Promise<PredictionResult>
       if (spawnError) {
         settled = true;
         cleanup();
-        reject(new Error(`Failed to spawn prediction tmux session: ${getErrorMessage(spawnError)}`));
+        reject(new Error(`Failed to spawn ${noun} tmux session: ${getErrorMessage(spawnError)}`));
         return;
       }
       try {
@@ -215,13 +277,13 @@ async function runPrediction(options: PredictOptions): Promise<PredictionResult>
         if (!output) {
           const stderr = readStderr(stderrFile);
           cleanup();
-          reject(new Error(`Predictor produced no output${stderr ? `: ${stderr}` : ''}`));
+          reject(new Error(`${actor} produced no output${stderr ? `: ${stderr}` : ''}`));
           return;
         }
         try {
-          const suggestions = parsePredictionOutput(output);
+          const value = shape.parse(output);
           cleanup();
-          resolve({ suggestions, durationMs });
+          resolve({ value, durationMs });
         } catch (err) {
           cleanup();
           reject(err instanceof Error ? err : new Error(getErrorMessage(err)));
@@ -235,9 +297,30 @@ async function runPrediction(options: PredictOptions): Promise<PredictionResult>
       if (settled) return;
       settled = true;
       cleanup();
-      reject(new Error(`Prediction timed out after ${timeoutMs}ms`));
+      reject(new Error(`${actor} timed out after ${timeoutMs}ms`));
     }, timeoutMs);
   });
+}
+
+const READMYMIND_SHAPE: OneShotShape<ReadMyMindSuggestion[]> = {
+  prefix: 'rmm',
+  parse: parsePredictionOutput,
+  noun: 'prediction',
+};
+
+export interface PredictOptions {
+  /** Codeman session id; only its first 8 chars name the throwaway tmux session. */
+  sessionId: string;
+  /** The assembled context prompt (readmymind-context.ts). */
+  prompt: string;
+  /** Model name; shell-validated before use. */
+  model: string;
+  timeoutMs?: number;
+}
+
+async function runPrediction(options: PredictOptions): Promise<PredictionResult> {
+  const { value: suggestions, durationMs } = await runOneShot(READMYMIND_SHAPE, options);
+  return { suggestions, durationMs };
 }
 
 function readStderr(stderrFile: string): string {
