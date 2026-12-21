@@ -323,13 +323,163 @@ export function isExternalCliTranscriptMode(mode: string | null | undefined): bo
   return EXTERNAL_CLI_MODES.has(String(mode || ''));
 }
 
+const CUSTOM_PANE_PARSERS: Record<string, (cleaned: string) => ResponseViewerTranscriptBlock[]> = {
+  antigravity: parseAntigravityTranscript,
+};
+
 /**
  * Whether this mode's pane is a repainting full-screen TUI whose output stream is absolute cursor
  * moves rather than lines. The segmenter needs the SCREEN for those (tmux capture-pane), because
  * stripping the escapes from the stream concatenates every row into one run of text.
  */
 export function transcriptNeedsScreenCapture(mode: string | null | undefined): boolean {
-  return Object.prototype.hasOwnProperty.call(PANE_DIALECTS, String(mode || ''));
+  const key = String(mode || '');
+  return (
+    Object.prototype.hasOwnProperty.call(CUSTOM_PANE_PARSERS, key) ||
+    Object.prototype.hasOwnProperty.call(PANE_DIALECTS, key)
+  );
+}
+
+function hasBalancedParens(text: string): boolean {
+  let depth = 0;
+  let sawOpen = false;
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text.charAt(i);
+    if (ch === '(') {
+      depth += 1;
+      sawOpen = true;
+    } else if (ch === ')' && depth > 0) {
+      depth -= 1;
+    }
+  }
+  return sawOpen && depth === 0;
+}
+
+function isAntigravityToolRow(line: string): boolean {
+  return (
+    /^●\s+/.test(line) ||
+    /^○\s+(?:Running|Ran|Explored|Read|Edited|Wrote|Created|Updated|Deleted|Searched|Listed|Calling|Called|Waiting)\b/.test(
+      line
+    ) ||
+    /^…\s+\d+ more actions\b/.test(line)
+  );
+}
+
+function isClosedAntigravityToolRow(line: string): boolean {
+  const trimmed = line.trimEnd();
+  if (/\(ctrl\+o to expand\)\s*$/.test(trimmed)) return true;
+  if (/^…\s+\d+ more actions\b/.test(trimmed)) return true;
+  // A single-line summary like `● Explored 2 files (a.ts, b.ts)` ends with a closed
+  // parenthetical, whereas a bare header like `● Ran command` may wrap tool details below it.
+  return /\)\s*$/.test(trimmed) && hasBalancedParens(trimmed);
+}
+
+function isAntigravityTreeContinuation(line: string): boolean {
+  return /^\s*(?:⎿|[│├└✓●○])\s/.test(line) || /^\s*[│├└]/.test(line);
+}
+
+/** Segment AGY's rendered pane, including its retained tmux scrollback. */
+function parseAntigravityTranscript(cleaned: string): ResponseViewerTranscriptBlock[] {
+  const rows = cleaned.split('\n');
+  const blocks: ResponseViewerTranscriptBlock[] = [];
+  let kind: ResponseViewerTranscriptKind | null = null;
+  let current: string[] = [];
+  let blockClosed = false;
+  let pendingRule = false;
+  const flush = () => {
+    pushBlock(blocks, kind, current);
+    kind = null;
+    current = [];
+    blockClosed = false;
+    pendingRule = false;
+  };
+  let composer = -1;
+  for (let i = rows.length - 2; i > 0; i--) {
+    if (/^>/.test(rows[i] ?? '') && isDividerOnlyLine(rows[i - 1] ?? '') && isDividerOnlyLine(rows[i + 1] ?? '')) {
+      composer = i;
+      break;
+    }
+  }
+  // Everything from the composer's top rule downward is composer input, the active
+  // background-task tray (`  ● [HH:MM:SS] ... running`), and the footer — never transcript text.
+  const end = composer >= 0 ? composer - 1 : rows.length;
+  const firstPrompt = rows.slice(0, end).findIndex((line) => /^>\s+\S/.test(line));
+  const startup = rows.slice(0, end).some((line) => /Antigravity CLI \d/.test(line));
+  let started = firstPrompt < 0 && !startup;
+  for (let i = 0; i < end; i++) {
+    const line = rows[i] ?? '';
+    if (/^>\s+\S/.test(line)) {
+      flush();
+      started = true;
+      kind = 'prompt';
+      current = [line.replace(/^>\s+/, '')];
+      continue;
+    }
+    if (!started) continue;
+    if (/^\s*─+\s*Conversation compacted\s*─+\s*$/.test(line)) {
+      flush();
+      continue;
+    }
+    if (isDividerOnlyLine(line)) {
+      if (kind === 'response') {
+        pendingRule = true;
+        continue;
+      }
+      flush();
+      continue;
+    }
+    if (/^\s*(?:\? for shortcuts|esc to cancel)\b/i.test(line)) {
+      flush();
+      continue;
+    }
+    if (/^[○▸]\s+Thought\b/.test(line) || /^[⠁-⣿]\s+/.test(line)) {
+      flush();
+      kind = 'status';
+      current = [line];
+      const trimmed = line.trimEnd();
+      blockClosed = /^▸\s+Thought\b/.test(trimmed) || (/^○\s+Thought\b/.test(trimmed) && /\)\s*$/.test(trimmed));
+      continue;
+    }
+    if (isAntigravityToolRow(line)) {
+      if (kind !== 'tool') flush();
+      kind = 'tool';
+      current.push(line);
+      blockClosed = isClosedAntigravityToolRow(line);
+      continue;
+    }
+    if (!line.trim()) {
+      if (kind) current.push('');
+      if (kind === 'tool' || kind === 'status') blockClosed = true;
+      continue;
+    }
+    if (kind === 'prompt' && current.at(-1) === '') flush();
+    if (kind === 'tool' || kind === 'status') {
+      if (isAntigravityTreeContinuation(line)) {
+        current.push(line);
+        continue;
+      }
+      if (!blockClosed) {
+        current.push(line);
+        if (kind === 'tool' && isClosedAntigravityToolRow(line)) {
+          blockClosed = true;
+        }
+        continue;
+      }
+      if (current.at(-1) !== '' && !/^\s{2,}/.test(line)) {
+        current.push(line);
+        continue;
+      }
+      flush();
+    }
+    if (!kind) kind = 'response';
+    if (pendingRule) {
+      current.push('', '---', '');
+      pendingRule = false;
+    }
+    current.push(line);
+  }
+  flush();
+  return blocks;
 }
 
 /**
@@ -437,6 +587,11 @@ export function parseExternalCliTranscript(
 
   const cleaned = cleanTerminalTranscript(buffer);
   if (!cleaned) return [];
+
+  const customParser = Object.prototype.hasOwnProperty.call(CUSTOM_PANE_PARSERS, resolvedMode)
+    ? CUSTOM_PANE_PARSERS[resolvedMode]
+    : undefined;
+  if (customParser) return customParser(cleaned);
 
   const dialect = PANE_DIALECTS[resolvedMode];
   if (dialect) return parseDialectTranscript(cleaned, dialect);

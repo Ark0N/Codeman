@@ -229,6 +229,7 @@ import {
   selectLastAnsweredTurn,
 } from '../response-viewer-transcript.js';
 import { readDeepSeekLastResponse } from '../../deepseek-transcript.js';
+import { readAntigravityLastResponse } from '../../antigravity-transcript.js';
 import { appendClaudeCustomTitle } from '../../claude-session-title.js';
 import { UPLOADS_DIR } from '../paste-image-gc.js';
 import { ClaudeTranscriptReader } from '../claude-response-transcript.js';
@@ -3158,20 +3159,37 @@ export function registerSessionRoutes(
       }
     }
 
+    const isAntigravityTranscript = getCli(session.mode)?.capabilities.transcript === 'antigravity-jsonl';
+    if (isAntigravityTranscript && !session.docker && !session.remote) {
+      const muxPanePid = ctx.mux.getSession?.(session.id)?.pid;
+      const agyTranscript = await readAntigravityLastResponse(session, context, {
+        tmuxSocket: ctx.mux.muxSocket,
+        muxPanePid,
+      });
+      if (agyTranscript) {
+        return agyTranscript;
+      }
+    }
+
     // OpenCode / Gemini / Antigravity / Pi render their own TUIs and write no
     // Claude transcript, so the scan below finds nothing and the response viewer
     // renders permanently empty for them. Segment the terminal buffer instead —
     // the pane IS the transcript for these CLIs. Codex is already handled above,
     // where a real rollout file is the better source.
     if (isExternalCliTranscriptMode(session.mode)) {
-      // A repainting full-screen TUI (copilot) streams absolute cursor moves, not lines, so the
-      // buffer cannot be segmented; read the pane's visible screen instead, and fall back to the
-      // buffer when there is no tmux pane to ask (direct PTY, tests).
+      // A repainting full-screen TUI (copilot, antigravity fallback) streams absolute cursor moves,
+      // not lines, so the buffer cannot be segmented; read the pane's visible screen instead, and
+      // fall back to the buffer when there is no tmux pane to ask (direct PTY, tests).
       const screen =
         transcriptNeedsScreenCapture(session.mode) && session.muxName
-          ? (ctx.mux.capturePaneText?.(session.muxName) ?? null)
+          ? ((isAntigravityTranscript
+              ? ctx.mux.capturePaneText?.(session.muxName, undefined, { historyLimitLines: 10000 })
+              : ctx.mux.capturePaneText?.(session.muxName)) ?? null)
           : null;
-      const blocks = parseExternalCliTranscript(screen ?? session.terminalBuffer, session.mode);
+      const blocks = parseExternalCliTranscript(
+        screen ?? (isAntigravityTranscript ? '' : session.terminalBuffer),
+        session.mode
+      );
       return {
         text: getLastTranscriptResponse(blocks),
         timestamp: '',
