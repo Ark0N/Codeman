@@ -1123,6 +1123,7 @@ const ANTIGRAVITY: CliEntry = {
   capabilities: {
     ...agentDefaults(),
     ...AGENTS_DIR_SKILL,
+    transcript: 'antigravity-jsonl',
     altScreen: 'strip-mux-only',
     echo: { policy: 'buffer', anchor: { kind: 'cursor' } },
     // Measured on a live `agy` 1.3.3 pane (capture-pane every second through a prose turn
