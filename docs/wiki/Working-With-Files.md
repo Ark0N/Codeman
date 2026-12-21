@@ -74,6 +74,13 @@ have opened a second file, so a link into another document is no longer one way.
 fills the screen and is remembered per device, and the corner grip resizes the window. On a
 phone the window is always full screen, so Expand and the grip are hidden there.
 
+**Open in new tab** (the arrow box in the header) opens the file in a browser tab of its own.
+A Markdown file opens there rendered, exactly as in the window, with the same MD, Lines and Wrap
+pills; relative images load, and a path link opens the linked file in that same tab. The tab
+reads the file the way the window did, so it needs the session it came from: once that session
+is closed, the tab shows "Session ... not found" instead of the file. Images, PDFs, video,
+Office documents and HTML pages open their own raw or converted view, as before.
+
 Closing the preview pauses and unloads any playing media. A video that keeps playing after
 you close the panel means you are on an old version.
 

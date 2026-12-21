@@ -1204,6 +1204,20 @@ export class WebServer extends EventEmitter {
         .type('text/html; charset=utf-8')
         .send(await this.renderIndexHtml(id));
     });
+    // A file preview opened in its own browser tab ("Open in new tab" on a Markdown
+    // file). Serves the same SPA shell, flagged so the client mounts only the file
+    // preview overlay, full-viewport, for the file named in the query string
+    // (app.js `_initFilePreviewPage`). Rendered without settings like the solo
+    // window. The page carries no file data itself: the client reads the file
+    // through the existing session-scoped routes, which apply the same ownership
+    // and workspace checks as the overlay, and an unknown session or path renders
+    // an error state in the page, so this answers 200 like /session/:id.
+    this.app.get('/file-preview', async (_req, reply) => {
+      return reply
+        .header('Cache-Control', 'no-cache')
+        .type('text/html; charset=utf-8')
+        .send(await this.renderIndexHtml(undefined, { filePreview: true }));
+    });
     // Service worker must never be cached — browsers check for SW updates on navigation
     this.app.get('/sw.js', async (_req, reply) => {
       return reply
@@ -1215,7 +1229,7 @@ export class WebServer extends EventEmitter {
 
     // Serve static files — content-hashed assets (e.g. app.a3f8c2e1.js) are immutable, cache aggressively.
     // HTML must revalidate every time so browsers pick up new hashed filenames after deploys, and every
-    // HTML page has its own route that says so (/, /index.html, /session/:id). ⚠️ A new static .html
+    // HTML page has its own route that says so (/, /index.html, /session/:id, /file-preview). ⚠️ A new static .html
     // needs such a route too: this plugin would hand it a year of `immutable`.
     // cacheControl disabled so setHeaders owns Cache-Control for plain static assets.
     // preCompressed: serve pre-built .br/.gz files (from build step) to avoid per-request CPU compression
@@ -2006,16 +2020,19 @@ export class WebServer extends EventEmitter {
     this.broadcast(SseEvent.SessionDeleted, { id: sessionId });
   }
 
-  private async renderIndexHtml(soloSessionId?: string): Promise<string> {
+  private async renderIndexHtml(soloSessionId?: string, options: { filePreview?: boolean } = {}): Promise<string> {
     // Detached-session windows intentionally skip App Settings during server
     // rendering (their client bootstrap loads the synced name moments later).
-    const persistedSettings: Record<string, unknown> = soloSessionId ? {} : await this.readSettings(true);
+    // A file preview tab (/file-preview) is rendered the same lightweight way:
+    // it has no header, run menu or settings modal to fill in.
+    const lightweight = !!soloSessionId || options.filePreview === true;
+    const persistedSettings: Record<string, unknown> = lightweight ? {} : await this.readSettings(true);
     const configuredDisplayName =
       typeof persistedSettings.displayName === 'string' ? persistedSettings.displayName.trim() : '';
     const displayName = configuredDisplayName || 'Codeman';
     // Solo renders read no settings; recomputing here would reset the shared
     // push-notification prefix (hostTitle) to the default name.
-    if (!soloSessionId) {
+    if (!lightweight) {
       this.windowTitle = `${displayName === 'Codeman' ? 'codeman' : displayName}:${this.titleHostname}`;
     }
     let html = this.indexHtmlTemplate.replace(
@@ -2045,7 +2062,7 @@ export class WebServer extends EventEmitter {
     // moments ago triggers a reload here, and the cached value would render the
     // pre-toggle state (e.g. the gesture bundle wouldn't inject until a 2nd
     // reload). Skipped for solo popups (their header differs).
-    const settings: Record<string, unknown> = soloSessionId ? {} : persistedSettings;
+    const settings: Record<string, unknown> = lightweight ? {} : persistedSettings;
     // Multi-monitor header button: carries the `btn-multimonitor--hidden` class
     // in the template by default (App Settings → Display → "Header Displays");
     // reveal by stripping that class when the user enabled it. Matching a unique
@@ -2079,6 +2096,15 @@ export class WebServer extends EventEmitter {
       const safeId = JSON.stringify(soloSessionId).replace(/</g, '\\u003c');
       html = html.replace('</head>', () => `<script>window.__CODEMAN_SOLO__=${safeId};</script>\n</head>`);
     }
+    // File preview tab: the flag the client boots from, and the root class set
+    // before first paint, so the dashboard chrome behind the overlay never shows.
+    if (options.filePreview === true) {
+      html = html.replace(
+        '</head>',
+        () =>
+          `<script>window.__CODEMAN_FILE_PREVIEW__=true;document.documentElement.classList.add('file-preview-page');</script>\n</head>`
+      );
+    }
     // Gesture-control overlay (Phase 5): dashboard only (not solo popups, which
     // have no tab strip). `CODEMAN_GESTURE=1` makes the feature *available* on
     // this instance (it also widens CSP + serves the assets); the per-user
@@ -2099,8 +2125,9 @@ export class WebServer extends EventEmitter {
     // buttons to flicker in after paint. Installing a CLI later needs a server
     // restart either way. Memoized probes also make this cheap per render.
     //
-    // Solo popups skip it: no settings modal, no welcome screen, no run menu.
-    if (!soloSessionId) {
+    // Solo popups and file preview tabs skip it: no settings modal, no welcome
+    // screen, no run menu.
+    if (!lightweight) {
       const [{ isDeepSeekAvailable }, { isCloudflaredAvailable }, { isGitAvailable }, stockAvailability] =
         await Promise.all([
           import('../utils/deepseek-cli-resolver.js'),
@@ -2180,7 +2207,7 @@ export class WebServer extends EventEmitter {
     // Ids and small integers only, no user-settable strings, so JSON.stringify
     // alone is enough (same reasoning as __codemanCliAvailable's booleans).
     //
-    // ⚠️ Outside the `if (!soloSessionId)` block above, unlike every other payload
+    // ⚠️ Outside the `if (!lightweight)` block above, unlike every other payload
     // here: a detached session window (`/session/:id`) runs a terminal, so Ctrl+C
     // copies there, and an absent map reads as "no session gets a strip". The
     // toggle used to work in the main window and do nothing in the popup on the
@@ -2242,7 +2269,7 @@ export class WebServer extends EventEmitter {
     );
     const wheelForwardJson = escapeScriptJson(JSON.stringify(wheelForwardClis));
     html = html.replace('</head>', () => `<script>window.__codemanWheelForward=${wheelForwardJson};</script>\n</head>`);
-    if (!soloSessionId && process.env.CODEMAN_GESTURE === '1') {
+    if (!lightweight && process.env.CODEMAN_GESTURE === '1') {
       html = html.replace('</head>', () => `<script>window.__codemanGestureAvailable=true;</script>\n</head>`);
       if (settings.gestureControlEnabled === true) {
         const v = this.gestureBundleVersion();

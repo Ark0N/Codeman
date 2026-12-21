@@ -39,6 +39,20 @@ describe('reverse-proxy base path: server wiring', () => {
     }
   });
 
+  it('serves a file preview tab prefix-agnostically, flagged and revalidated like the other pages', async () => {
+    const query = '?session=s1&path=docs%2FREADME.md';
+    for (const url of [`/codeman/file-preview${query}`, `/file-preview${query}`]) {
+      const r = await app.inject({ method: 'GET', url });
+      expect(r.statusCode, url).toBe(200);
+      expect(r.headers['content-type'], url).toContain('text/html');
+      expect(r.headers['cache-control'], url).toBe('no-cache');
+      expect(r.body, url).toContain('<base href="/codeman/">');
+      expect(r.body, url).toContain('window.__CODEMAN_FILE_PREVIEW__=true');
+      // The page carries no file data: the query string is not echoed into it.
+      expect(r.body, url).not.toContain('README.md');
+    }
+  });
+
   it('serves sw.js under the prefix', async () => {
     const r = await app.inject({ method: 'GET', url: '/codeman/sw.js' });
     expect(r.statusCode).toBe(200);

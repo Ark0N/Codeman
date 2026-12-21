@@ -12179,6 +12179,52 @@ html:is([data-skin="paper-gray"], [data-skin="solarized-light"], [data-skin="cat
   height: 94vh !important;
 }
 
+/* File preview tab (`/file-preview`, app.js _initFilePreviewPage). The server sets
+   `html.file-preview-page` before first paint, so nothing of the dashboard shows:
+   only the preview (and the folder grid a folder link opens) remain, the preview
+   filling the tab. Its window controls (close, expand, dock, open in new tab, the
+   resize grip) would only leave an empty page or open the tab again. The
+   dashboard's own layers outside .app go too: the parked Approvals drawer casts
+   its shadow into the page from off screen. Toasts stay. */
+html.file-preview-page .app > :not(#filePreviewOverlay, #folderGridOverlay),
+html.file-preview-page body > :is(.loading-skeleton, .skip-link, #lifecycleWindow, #connectionLines, #offlineOverlay, #approvalsDrawer) {
+  display: none !important;
+}
+
+html.file-preview-page .file-preview-overlay {
+  background: var(--bg-dark);
+  padding: 0;
+}
+
+/* The preview cannot close in its own tab, so a folder grid opened from it
+   (Show folder, a folder link) goes over it instead of under it. */
+html.file-preview-page .folder-grid-overlay {
+  z-index: 5110;
+}
+
+html.file-preview-page .file-preview-overlay.visible {
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+
+html.file-preview-page .file-preview-window,
+html.file-preview-page .file-preview-window.expanded {
+  width: 100vw !important;
+  height: 100vh !important;
+  height: 100dvh !important;
+  max-width: none;
+  max-height: none;
+  min-width: 0;
+  min-height: 0;
+  border: none;
+  border-radius: 0;
+  box-shadow: none;
+}
+
+html.file-preview-page :is(#filePreviewCloseBtn, #filePreviewExpandBtn, #filePreviewDockBtn, #filePreviewDetachBtn, #filePreviewResize) {
+  display: none !important;
+}
+
 /* Corner grip (panels-ui.js _bindFilePreviewResize). The window is centred, so a
    drag moves both edges: the handler doubles the pointer delta to keep the corner
    under the pointer. Only phones hide it (with Expand, mobile.css under 600px), since

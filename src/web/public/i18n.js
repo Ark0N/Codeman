@@ -1049,6 +1049,11 @@
     'Could not open the transcript window: pop-up windows are blocked here': '无法打开对话记录窗口：此处已阻止弹出窗口',
     'Pop-up blocked: allow pop-ups for this site to detach previews':
       '弹出窗口已被阻止：请允许此网站的弹出窗口以分离预览',
+    // A file preview tab whose link names no file, or whose session cannot be
+    // read (app.js _initFilePreviewPage).
+    'File preview': '文件预览',
+    'This preview link is incomplete.': '此预览链接不完整。',
+    'Cannot open this preview.': '无法打开此预览。',
     // Dictation whose session closed before the text was sent (voice-input.js).
     'That session has closed; dictation not sent': '该会话已关闭，语音输入未发送',
     // Terminal touch-selection bar (long-press to select). The bar is a sibling of

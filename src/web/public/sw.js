@@ -4,7 +4,8 @@
  * App-shell caching: on install, precaches the core UI assets so the app
  * launches instantly and works offline (or on flaky connections). Uses a
  * network-first strategy for navigation and API calls, cache-first for
- * static assets.
+ * static assets. Not cached at all: `/api/`, `/html-view/` and the file
+ * preview tab (`/file-preview`, one page per file).
  *
  * Push notifications: receives push events from the Codeman server (via
  * web-push library) and displays OS-level notifications. Handles notification
@@ -105,6 +106,10 @@ self.addEventListener('fetch', (event) => {
   // revokes; caching a popped-out page here would let the offline fallback
   // serve it after the capability is gone.
   if (request.url.includes('/html-view/')) return;
+  // A file preview tab (`/file-preview?session=...&path=...`) is one page per
+  // file: caching each one only fills the cache, and an offline copy would be
+  // an app shell with nothing it can load.
+  if (new URL(request.url).pathname === B('/file-preview')) return;
 
   event.respondWith(
     fetch(request)
@@ -201,17 +206,21 @@ self.addEventListener('notificationclick', (event) => {
 
 function openOrFocus(sessionId, action, approvalId, targetUrl) {
   return self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((clients) => {
-    // Try to find an existing Codeman tab
+    // Try to find an existing Codeman tab (skip file preview tabs, which have no notification listener)
     for (const client of clients) {
-      if (client.url.includes(self.location.origin)) {
-        client.postMessage({
-          type: 'notification-click',
-          sessionId,
-          approvalId,
-          action,
-        });
-        return client.focus();
+      if (!client.url.includes(self.location.origin)) continue;
+      try {
+        if (new URL(client.url).pathname === B('/file-preview')) continue;
+      } catch {
+        continue;
       }
+      client.postMessage({
+        type: 'notification-click',
+        sessionId,
+        approvalId,
+        action,
+      });
+      return client.focus();
     }
     // No existing tab -- open a new one
     return self.clients.openWindow(targetUrl);

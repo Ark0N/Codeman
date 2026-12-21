@@ -20,6 +20,8 @@
  *   CodemanApp Class           — Constructor and all state initialization (~80 properties)
  *   Pending Hooks              — Hook state machine for tab alerts
  *   Init                       — App bootstrap, mobile setup, WebGL init
+ *   File preview tab           - `_initFilePreviewPage()`: the boot of `/file-preview`, which runs
+ *                                INSTEAD of init() and opens one file in the preview overlay
  *   Event Listeners            — Keyboard shortcuts, resize, beforeunload
  *   SSE Connection             — connectSSE with exponential backoff (1-30s)
  *   Core SSE Event Handlers    — Session lifecycle, scheduled runs (~20 handlers)
@@ -788,6 +790,9 @@ class CodemanApp {
     // service-worker shell loads), with the server-injected global as a fallback.
     this.soloSessionId = this._detectSoloSessionId();
     this.isSoloWindow = !!this.soloSessionId;
+    // A file preview opened in its own browser tab (`/file-preview`, flagged by
+    // the server): only the preview overlay runs, see _initFilePreviewPage().
+    this.isFilePreviewPage = window.__CODEMAN_FILE_PREVIEW__ === true;
     // A session another page asked for with a `#session=<id>` link. It waits
     // here until the session list has that id (see _selectUrlSession).
     this._urlSessionId = this.isSoloWindow ? null : this._takeUrlSession();
@@ -1033,21 +1038,11 @@ class CodemanApp {
     this._persistReliableTimer = null;
     this._reliableAckTimeoutMs = 4000; // unacked WS frame older than this ⇒ socket likely dead
     this._reliableMaxBytes = 256 * 1024; // cap on the persisted backlog
-    this._loadReliableState();
-    this._reliableSweepTimer = setInterval(() => this._redeliverSweep(), 2000);
-    // Flush the durable queue synchronously when the page is hidden/closed —
-    // debounced persistence may have a pending write we mustn't lose on reload.
-    window.addEventListener('pagehide', () => this._persistReliableNow());
-    // Tab group edits not yet confirmed by the server survive a reload.
-    window.addEventListener('pagehide', () => this._persistPendingTabLayoutEdits());
-    document.addEventListener('visibilitychange', () => {
-      if (document.visibilityState === 'hidden') this._persistReliableNow();
-      // A background tab's timers are throttled, so the 5s watchdog may not
-      // have run for minutes, and a wake/unlock is exactly when a stream
-      // comes back zombie. Checking here is what makes recovery feel instant
-      // instead of up to a full timeout late.
-      else this._checkSseStale();
-    });
+    // A file preview tab sends no input and holds no tab layout, so it neither
+    // loads nor writes back the browser-wide queue: written from a page that
+    // never loaded it, the pagehide flush would replace the dashboard's
+    // pending input and seq counters with an empty set.
+    if (!this.isFilePreviewPage) this._initReliableDelivery();
 
     // Local echo overlay — DOM overlay positioned at the visible ❯ prompt
     // (not at buffer.cursorY, which reflects Ink's internal cursor position)
@@ -1069,7 +1064,28 @@ class CodemanApp {
     // DOM element cache for performance (avoid repeated getElementById calls)
     this._elemCache = {};
 
-    this.init();
+    if (this.isFilePreviewPage) this._initFilePreviewPage();
+    else this.init();
+  }
+
+  /** The exactly-once input layer's browser-side half: load the persisted
+   *  queue, sweep it, and flush it when the page hides. */
+  _initReliableDelivery() {
+    this._loadReliableState();
+    this._reliableSweepTimer = setInterval(() => this._redeliverSweep(), 2000);
+    // Flush the durable queue synchronously when the page is hidden/closed —
+    // debounced persistence may have a pending write we mustn't lose on reload.
+    window.addEventListener('pagehide', () => this._persistReliableNow());
+    // Tab group edits not yet confirmed by the server survive a reload.
+    window.addEventListener('pagehide', () => this._persistPendingTabLayoutEdits());
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'hidden') this._persistReliableNow();
+      // A background tab's timers are throttled, so the 5s watchdog may not
+      // have run for minutes, and a wake/unlock is exactly when a stream
+      // comes back zombie. Checking here is what makes recovery feel instant
+      // instead of up to a full timeout late.
+      else this._checkSseStale();
+    });
   }
 
   // Cached element getter - avoids repeated DOM queries
@@ -1609,6 +1625,61 @@ class CodemanApp {
   // re-docks when the window closes. A BroadcastChannel keeps state in sync
   // across windows (and survives a dashboard reload via roll-call).
   // ══════════════════════════════════════════════════════════════════════
+
+  /**
+   * Boot a file preview tab (`/file-preview?session=<id>&path=<p>`, plus
+   * `attachment=<id>` or `folder=<id>&name=<n>` for a preview the overlay read by
+   * id; panels-ui.js `_filePreviewPageUrl()` builds it). Only the file preview
+   * overlay runs, full-viewport: no terminal, SSE, WebSocket or input queue, and
+   * no global key handler, so Escape cannot close it onto an empty page. The
+   * session is read first through its ownership-checked route, which gives the
+   * preview the workspace it resolves paths against, and a session this browser
+   * cannot see is an error in the page, never a blank one. The file itself is
+   * then read by `openFilePreview()` through the same confined routes as the
+   * overlay.
+   */
+  async _initFilePreviewPage() {
+    MobileDetection.init();
+    this.applySkin();
+    this.applyLocalization();
+    document.documentElement.classList.remove('mobile-init');
+    document.body.classList.add('app-loaded');
+    window.addEventListener('beforeunload', (ev) => {
+      if (!this.filePreviewEdit?.dirty) return;
+      ev.preventDefault();
+      ev.returnValue = '';
+    });
+    const params = new URLSearchParams(location.search);
+    const sessionId = params.get('session') || '';
+    const filePath = params.get('path') || '';
+    const attachmentId = params.get('attachment') || null;
+    const folderId = params.get('folder');
+    const name = params.get('name');
+    const fail = (message) => {
+      this.$('filePreviewOverlay')?.classList.add('visible');
+      const titleEl = this.$('filePreviewTitle');
+      if (titleEl) titleEl.textContent = 'File preview';
+      const bodyEl = this.$('filePreviewBody');
+      if (bodyEl) {
+        const div = document.createElement('div');
+        div.className = 'binary-message';
+        div.textContent = message;
+        bodyEl.replaceChildren(div);
+      }
+    };
+    if (!sessionId || !filePath) return fail('This preview link is incomplete.');
+    try {
+      const res = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}`);
+      const body = await res.json().catch(() => null);
+      if (!res.ok || !body || body.success === false) return fail(body?.error || 'Cannot open this preview.');
+      // The route answers the raw session state; accept the envelope too.
+      this.sessions.set(sessionId, body.success === true && body.data ? body.data : body);
+    } catch {
+      return fail('Cannot open this preview.');
+    }
+    const options = folderId && name ? { folderFile: { folderId, name } } : {};
+    await this.openFilePreview(filePath, sessionId, attachmentId, options);
+  }
 
   /** Resolve the solo session id from the URL path (preferred) or the
    *  server-injected global (fallback). Returns null for the normal dashboard. */

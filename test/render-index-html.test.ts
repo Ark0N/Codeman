@@ -151,6 +151,23 @@ describe('WebServer.renderIndexHtml', () => {
     expect(html).toContain('btn-multimonitor--hidden');
   });
 
+  it('flags a /file-preview tab before first paint and renders it without settings or CLI payloads', async () => {
+    const { server, readSettings } = makeServer({ showMultiMonitorButton: true, displayName: 'Lab' });
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const html: string = await (server as any).renderIndexHtml(undefined, { filePreview: true });
+    expect(html).toContain(
+      "window.__CODEMAN_FILE_PREVIEW__=true;document.documentElement.classList.add('file-preview-page');"
+    );
+    // Lightweight like a solo window: no settings read, no run-menu payloads.
+    expect(readSettings).not.toHaveBeenCalled();
+    expect(html).toContain('btn-multimonitor--hidden');
+    expect(html).not.toContain('__codemanCliAvailable');
+    expect(html).not.toContain('__CODEMAN_SOLO__');
+    // The dashboard and a solo window carry no preview flag.
+    expect(await render(server)).not.toContain('__CODEMAN_FILE_PREVIEW__');
+    expect(await render(server, 'sess-123')).not.toContain('__CODEMAN_FILE_PREVIEW__');
+  });
+
   it('injects the transcript-gutter map for a /session/:id window too', async () => {
     // Every other payload is gated on !soloSessionId, but a solo window copies from a
     // terminal like the main page does, so it needs the widths the copy strip keys on.
