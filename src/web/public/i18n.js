@@ -107,6 +107,9 @@
     'Move down': '下移',
     'Move to Ungrouped': '移到未分组',
     'Move to new group': '移到新分组',
+    'Retitle session': '重新命名会话标题',
+    'Retitling session…': '正在重新生成会话标题…',
+    'Retitle session from conversation': '根据对话重新生成会话标题',
     'New session': '新建会话',
     // The Cmd+K palette's new-session agent switch (panels-ui.js, its title tooltip).
     'Agent for the new session (Left/Right to change)': '新会话使用的智能体（按左/右方向键切换）',
@@ -1772,6 +1775,11 @@
         (_m, max) => `消息过长，无法发送（最多 ${max} 个字符）`,
       ],
       [/^Message not sent: (.+)$/, (_m, why) => `消息未发送：${why}`],
+      // Retitle session (session-ui.js).
+      [/^Retitled: (.+)$/, (_m, title) => `已重新命名：${title}`],
+      [/^Retitled in Codeman only: (.+)$/, (_m, title) => `仅在 Codeman 中重新命名：${title}`],
+      [/^Title unchanged: (.+)$/, (_m, title) => `标题未变：${title}`],
+      [/^Retitle failed: (.+)$/, (_m, why) => `重新命名失败：${why}`],
       [/^Show (\d+) more \((\d+) remaining\)$/, (_m, count, remaining) => `再显示 ${count} 项（剩余 ${remaining} 项）`],
       [/^Lifetime: (\d+) sessions created$/, (_m, count) => `累计已创建 ${count} 个会话`],
       [/^Tunnel active: (.+)$/, (_m, url) => `隧道已启用：${url}`],

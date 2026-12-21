@@ -61,6 +61,7 @@ import { htmlViewCapabilities } from '../../html-view-capabilities.js';
 import {
   CreateSessionSchema,
   SessionNameSchema,
+  SessionRetitleSchema,
   SessionColorSchema,
   RunPromptSchema,
   SessionInputWithLimitSchema,
@@ -125,6 +126,7 @@ import {
   parseBody,
   persistAndBroadcastSession,
   readJsonConfig,
+  SETTINGS_PATH,
   resolveAgentCaseOrigin,
   resolveCasesDir,
   resolveParentSessionId,
@@ -230,6 +232,21 @@ import {
 } from '../response-viewer-transcript.js';
 import { readDeepSeekLastResponse } from '../../deepseek-transcript.js';
 import { appendClaudeCustomTitle } from '../../claude-session-title.js';
+import {
+  buildRetitlePrompt,
+  cleanTitle,
+  composeTabName,
+  isGenericTitle,
+  readClaudeTranscriptTitle,
+  RETITLE_CLAUDE_MODEL,
+  RETITLE_SHAPE,
+  RETITLE_TIMEOUT_MS,
+  retitleExcerpt,
+  retitleRunner,
+  splitTabName,
+  type RetitleOutcome,
+  type RetitleSurfaceOutcome,
+} from '../../session-retitle.js';
 import { UPLOADS_DIR } from '../paste-image-gc.js';
 import { ClaudeTranscriptReader } from '../claude-response-transcript.js';
 
@@ -1692,6 +1709,147 @@ export function registerSessionRoutes(
     persistAndBroadcastSession(ctx, session);
     await syncClaudeTitle(session);
     return { name: session.name };
+  });
+
+  // ========== Retitle Session (experimental, opt-in) ==========
+
+  const RETITLE_DISABLED_MESSAGE =
+    'Retitle session is disabled. Turn on "Retitle session from conversation" in Settings (retitleSessionEnabled) and save first.';
+  const retitlesInFlight = new Set<string>();
+
+  async function resolveLocalClaudeTranscript(session: Session): Promise<{ sessionId: string; path: string } | null> {
+    if (
+      getCli(session.mode)?.capabilities.transcript !== 'claude-jsonl' ||
+      session.remote ||
+      session.docker ||
+      session.isAdopted
+    ) {
+      return null;
+    }
+    const hookPath = ctx.getTranscriptPath(session.id);
+    if (hookPath) return { sessionId: basename(hookPath, '.jsonl'), path: hookPath };
+    const dirs = await claudeConversationDirs(session);
+    if (!dirs) return null;
+    return await findClaudeTranscript(dirs.projectsDir, session.claudeSessionId || session.id, session.id);
+  }
+
+  app.post('/api/sessions/:id/retitle', async (req, reply) => {
+    const settings = await readJsonConfig<Record<string, unknown>>(SETTINGS_PATH, 'settings.json', {});
+    if (settings.retitleSessionEnabled !== true) {
+      reply.code(403);
+      return createErrorResponse(ApiErrorCode.FORBIDDEN, RETITLE_DISABLED_MESSAGE);
+    }
+
+    const { id } = req.params as { id: string };
+    const session = findSessionOrFail(ctx, id, req);
+    if (session.isAdopted) {
+      reply.code(400);
+      return createErrorResponse(ApiErrorCode.INVALID_INPUT, 'Adopted sessions cannot be retitled');
+    }
+
+    const parsed = SessionRetitleSchema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      reply.code(400);
+      return createErrorResponse(ApiErrorCode.INVALID_INPUT, 'Invalid request body');
+    }
+
+    if (retitlesInFlight.has(id)) {
+      reply.code(409);
+      return createErrorResponse(ApiErrorCode.CONFLICT, 'A retitle is already running for this session');
+    }
+
+    retitlesInFlight.add(id);
+    try {
+      const typedRaw = parsed.data.title;
+      const transcript = await resolveLocalClaudeTranscript(session);
+      let title: string;
+
+      if (typedRaw !== undefined) {
+        const cleaned = cleanTitle(typedRaw);
+        if (isGenericTitle(cleaned)) {
+          reply.code(400);
+          return createErrorResponse(ApiErrorCode.INVALID_INPUT, 'Title must be non-empty and descriptive');
+        }
+        title = cleaned;
+      } else {
+        if (getCli(session.mode)?.capabilities.transcript !== 'claude-jsonl' || session.remote || session.docker) {
+          reply.code(400);
+          return createErrorResponse(
+            ApiErrorCode.INVALID_INPUT,
+            'Model-written retitle currently supports local Claude sessions; pass "title" to rename directly'
+          );
+        }
+        if (!transcript) {
+          reply.code(409);
+          return createErrorResponse(ApiErrorCode.CONFLICT, 'No conversation transcript found for this session yet');
+        }
+        const parsedTranscript = await claudeTranscripts.read(transcript.path).catch(() => null);
+        const excerpt = retitleExcerpt(parsedTranscript?.messages ?? []);
+        if (!excerpt.some((m) => m.role === 'user')) {
+          reply.code(409);
+          return createErrorResponse(ApiErrorCode.CONFLICT, 'Session has no user prompt yet');
+        }
+        const nativeTitle = await readClaudeTranscriptTitle(transcript.path);
+        const currentTitle = splitTabName(session.name).title || undefined;
+        const prompt = buildRetitlePrompt({
+          messages: excerpt,
+          currentTitle,
+          nativeTitle,
+          caseName: basename(session.workingDir || '') || undefined,
+        });
+        try {
+          const result = await retitleRunner.run(RETITLE_SHAPE, {
+            sessionId: session.id,
+            prompt,
+            model: RETITLE_CLAUDE_MODEL,
+            timeoutMs: RETITLE_TIMEOUT_MS,
+          });
+          title = result.value;
+        } catch (err) {
+          reply.code(502);
+          return createErrorResponse(ApiErrorCode.OPERATION_FAILED, `Retitle failed: ${getErrorMessage(err)}`);
+        }
+      }
+
+      if (ctx.sessions.get(id) !== session) {
+        reply.code(409);
+        return createErrorResponse(ApiErrorCode.CONFLICT, 'Session closed while retitling');
+      }
+
+      const nextName = composeTabName(session.name, title);
+      let codeman: RetitleSurfaceOutcome = 'unchanged';
+      if (nextName !== session.name) {
+        session.name = nextName;
+        ctx.mux.updateSessionName(id, session.name);
+        persistAndBroadcastSession(ctx, session);
+        codeman = 'updated';
+      }
+
+      let native: RetitleSurfaceOutcome = 'unsupported';
+      if (transcript) {
+        const existingNative = await readClaudeTranscriptTitle(transcript.path);
+        if (existingNative === title) {
+          native = 'unchanged';
+        } else {
+          try {
+            const wrote = await appendClaudeCustomTitle(transcript.path, transcript.sessionId, title);
+            native = wrote ? 'updated' : 'failed';
+          } catch {
+            native = 'failed';
+          }
+        }
+      }
+
+      const outcome: RetitleOutcome = {
+        title,
+        name: session.name,
+        outcome: codeman === 'updated' || native === 'updated' ? 'updated' : 'unchanged',
+        surfaces: { codeman, native },
+      };
+      return outcome;
+    } finally {
+      retitlesInFlight.delete(id);
+    }
   });
 
   // ========== Set Session Color ==========

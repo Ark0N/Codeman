@@ -1002,6 +1002,23 @@ Repo with no custom folder) or a `path` that is not a directory, `403` for a blo
 or a `path` outside the browse roots, `404` for a `path` that does not exist, `409` when
 the folder already exists, and `422` when the mount under `path` does not answer.
 
+## Retitling a session (`POST /api/sessions/:id/retitle`)
+
+Experimental and opt-in: answers `403 FORBIDDEN` until the synced `retitleSessionEnabled` setting is turned on (default OFF).
+
+Writes a title from the conversation (or applies a typed one) to both the Codeman tab name and Claude Code's `custom-title` transcript row.
+
+Body (optional, strict): `{ "title"?: string }`. With `title`, that title is cleaned (trimmed, quotes and `Title:` prefix stripped, single line, max 80 code points) and applied with no model call. Without it, a local Claude session runs Haiku in an isolated one-shot (`claudeIsolated: true`, private `0700` cwd, no tools/MCP/settings) over a fenced JSONL excerpt of the conversation.
+
+| Status | Error code | When |
+| ------ | ---------- | ---- |
+| `200` | — | Returns `{ title, name, outcome: "updated" \| "unchanged", surfaces: { codeman, native } }` |
+| `400` | `INVALID_INPUT` | invalid body, empty/generic typed title, adopted session, or model-written retitle requested on a non-Claude/remote/Docker session |
+| `403` | `FORBIDDEN` | `retitleSessionEnabled` is off |
+| `404` | `NOT_FOUND` | session not found |
+| `409` | `CONFLICT` | a retitle is already running, no transcript/user prompt exists yet, or the session closed mid-request |
+| `502` | `OPERATION_FAILED` | the title model failed, timed out (60 s), or returned no usable title |
+
 ## Rendered HTML files
 
 An `.html`/`.htm` file renders as a page in a sandbox, in two steps

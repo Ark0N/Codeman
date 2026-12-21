@@ -2739,6 +2739,50 @@ Object.assign(CodemanApp.prototype, {
     this.showToast(ok ? 'Path copied' : 'Copy failed', ok ? 'success' : 'error');
   },
 
+  /**
+   * Retitle: POST /api/sessions/:id/retitle writes a title from the conversation
+   * and applies it to the tab and Claude's own title. One request per session at
+   * a time; the toast names any surface left out of sync.
+   */
+  async retitleSession(sessionId) {
+    if (!sessionId || !this.sessions.has(sessionId)) return;
+    this._retitlesInFlight = this._retitlesInFlight || new Set();
+    if (this._retitlesInFlight.has(sessionId)) return;
+    this._retitlesInFlight.add(sessionId);
+    this.showToast('Retitling session…', 'info');
+    try {
+      const res = await this._api(`/api/sessions/${encodeURIComponent(sessionId)}/retitle`, {
+        method: 'POST',
+        body: {},
+      });
+      let payload = null;
+      try {
+        payload = res ? await res.json() : null;
+      } catch {
+        payload = null;
+      }
+      if (!res || !res.ok || !payload?.success) {
+        this.showToast(`Retitle failed: ${payload?.error || 'no response'}`, 'error');
+        return;
+      }
+      const data = payload.data || {};
+      if (data.name) {
+        const session = this.sessions.get(sessionId);
+        if (session) session.name = data.name;
+        this.renderSessionTabs?.();
+      }
+      if (data.surfaces?.native === 'failed') {
+        this.showToast(`Retitled in Codeman only: ${data.title}`, 'warning');
+      } else if (data.outcome === 'unchanged') {
+        this.showToast(`Title unchanged: ${data.title}`, 'info');
+      } else {
+        this.showToast(`Retitled: ${data.title}`, 'success');
+      }
+    } finally {
+      this._retitlesInFlight.delete(sessionId);
+    }
+  },
+
   openSessionOptions(sessionId) {
     const session = this.sessions.get(sessionId);
     if (!session) return;
