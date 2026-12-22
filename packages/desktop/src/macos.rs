@@ -27,6 +27,10 @@
 //! tabs never answer for each other, even when one tab's page fetches from
 //! the other's server.
 //!
+//! A third gap is ⌘V in a child web view, which the pages of the main window
+//! are: wry keeps every ⌘ key from the page there, and Codeman uploads a pasted
+//! file only when it sees the key (`send_paste_key_to_page`).
+//!
 //! Two smaller helpers live here too: `clear_cookies`, which removes one
 //! server's cookies before a login so an earlier user's session cookie cannot
 //! win over the new login, and `content_size`, the window's content area.
@@ -215,8 +219,19 @@ fn dialog_title(frame: Option<(&str, bool)>) -> String {
     }
 }
 
-/// Makes this web view show JavaScript dialogs and answer HTTP Basic
-/// challenges. Call it after every `build()`; repeating it is harmless.
+/// Whether a key with these `NSEvent.characters` and `modifierFlags` is ⌘V, as
+/// the Edit menu's Paste matches it: no other modifier, but Caps Lock may be on.
+fn is_paste_key(characters: &str, flags: usize) -> bool {
+    const SHIFT: usize = 1 << 17;
+    const CONTROL: usize = 1 << 18;
+    const OPTION: usize = 1 << 19;
+    const COMMAND: usize = 1 << 20;
+    characters.eq_ignore_ascii_case("v") && flags & (SHIFT | CONTROL | OPTION | COMMAND) == COMMAND
+}
+
+/// Makes this web view show JavaScript dialogs, answer HTTP Basic challenges and
+/// pass ⌘V to its page before the menu. Call it after every `build()`; repeating
+/// it is harmless.
 #[cfg(target_os = "macos")]
 pub fn install(webview: &wry::WebView) {
     imp::install(webview);
@@ -302,26 +317,29 @@ mod imp {
     use std::panic::{catch_unwind, AssertUnwindSafe};
     use std::ptr;
     use std::rc::Rc;
+    use std::thread::LocalKey;
+    use std::time::{Duration, Instant};
 
     use block2::{Block, RcBlock};
     use objc2::ffi::class_addMethod;
     use objc2::rc::{autoreleasepool, Retained};
     use objc2::runtime::{AnyClass, AnyObject, Bool, Imp, Sel};
     use objc2::{msg_send, sel, ClassType, Message};
-    use objc2_app_kit::{NSAlert, NSAlertFirstButtonReturn, NSTextField, NSView, NSWindow};
+    use objc2_app_kit::{NSAlert, NSAlertFirstButtonReturn, NSEvent, NSTextField, NSView, NSWindow};
     use objc2_foundation::{
         MainThreadMarker, NSArray, NSHTTPCookie, NSInteger, NSOperationQueue, NSPoint, NSProcessInfo, NSRect, NSSize,
         NSString, NSURLAuthenticationChallenge, NSURLAuthenticationMethodHTTPBasic, NSURLCredential,
         NSURLCredentialPersistence, NSURLProtectionSpace, NSURLRequest, NSURLResponse,
         NSURLSessionAuthChallengeDisposition, NSURL, NSUUID,
     };
-    use objc2_web_kit::{WKFrameInfo, WKSecurityOrigin, WKWebsiteDataStore};
+    use objc2_web_kit::{WKFrameInfo, WKSecurityOrigin, WKWebView, WKWebsiteDataStore};
     use tao::platform::macos::WindowExtMacOS;
     use url::Url;
     use wry::WebViewExtMacOS;
 
     use super::{
-        cookie_for_host, decide, dialog_title, origin_label, pick, BasicCredentials, Challenge, ChallengeAnswer,
+        cookie_for_host, decide, dialog_title, is_paste_key, origin_label, pick, BasicCredentials, Challenge,
+        ChallengeAnswer,
     };
 
     /// Page text in a dialog is cut at this many UTF-16 units, so a huge
@@ -386,6 +404,7 @@ mod imp {
             return;
         }
         let wk = WebViewExtMacOS::webview(webview);
+        send_paste_key_to_page(&wk);
 
         // SAFETY: reading and setting the delegates of a live web view on the
         // main thread. `delegate` keeps the object alive across the swap (the
@@ -438,6 +457,145 @@ mod imp {
                 }
             }
             None => eprintln!("codeman-desktop: web view has no navigation delegate; Basic logins are not answered"),
+        }
+    }
+
+    type KeyEquivalentFn = extern "C-unwind" fn(*mut AnyObject, Sel, *mut NSEvent) -> Bool;
+    type DoCommandFn = extern "C-unwind" fn(*mut AnyObject, Sel, Sel);
+
+    /// When a ⌘V that never came back (the page handled it) is forgotten. WebKit
+    /// answers within milliseconds; this only has to outlast a busy page.
+    const PASTE_KEY_WINDOW: Duration = Duration::from_secs(5);
+
+    thread_local! {
+        /// wry's `performKeyEquivalent:` and tao's `doCommandBySelector:`, once
+        /// `send_paste_key_to_page` put its own in front of them.
+        static WRY_KEY_EQUIVALENT: Cell<Option<Imp>> = const { Cell::new(None) };
+        static TAO_DO_COMMAND: Cell<Option<Imp>> = const { Cell::new(None) };
+        /// How many ⌘V the pages have and did not give back yet (a held key
+        /// sends the next before the last is answered), and since when.
+        static PASTE_KEYS: Cell<Option<(u32, Instant)>> = const { Cell::new(None) };
+    }
+
+    /// Lets the page of a child web view see ⌘V before the Edit menu's Paste, as
+    /// a top-level one does. Two overrides are in the way:
+    ///
+    /// - wry answers `performKeyEquivalent:` with NO in a child, so the key goes
+    ///   straight to the menu (<https://github.com/tauri-apps/tauri/issues/9426>).
+    /// - tao's content view, the child's next responder, has an empty
+    ///   `doCommandBySelector:`. For a key the page leaves alone WebKit sends
+    ///   `noop:` up the responder chain and takes an answer for "handled", so it
+    ///   never gives the key back to the app, and the menu would not paste.
+    ///
+    /// So `noop:` goes on up the chain while a page has a ⌘V, WebKit sends the
+    /// key to the app again, and Edit > Paste takes it. Every other key still gets
+    /// wry's answer, and tao's whenever no page has a ⌘V.
+    fn send_paste_key_to_page(wk: &WKWebView) {
+        // SAFETY (both transmutes): fn pointers of the same ABI; each signature
+        // matches its selector.
+        let key_equivalent = unsafe { std::mem::transmute::<KeyEquivalentFn, Imp>(perform_key_equivalent) };
+        let do_command = unsafe { std::mem::transmute::<DoCommandFn, Imp>(do_command) };
+        // SAFETY: reading the superview of a live view on the main thread.
+        let Some(parent) = (unsafe { wk.superview() }) else {
+            return;
+        };
+        let parent = AsRef::<AnyObject>::as_ref(&*parent).class();
+        replace_override(
+            parent,
+            NSView::class(),
+            sel!(doCommandBySelector:),
+            do_command,
+            &TAO_DO_COMMAND,
+        );
+        let class = AsRef::<AnyObject>::as_ref(wk).class();
+        replace_override(
+            class,
+            WKWebView::class(),
+            sel!(performKeyEquivalent:),
+            key_equivalent,
+            &WRY_KEY_EQUIVALENT,
+        );
+    }
+
+    /// Replaces the method `class` overrides from `base`, once, and keeps the old
+    /// one in `old`. Without an override there is nothing in the way, and the
+    /// inherited method, which other classes share, is left alone.
+    fn replace_override(
+        class: &AnyClass,
+        base: &AnyClass,
+        sel: Sel,
+        new: Imp,
+        old: &'static LocalKey<Cell<Option<Imp>>>,
+    ) {
+        let (Some(method), Some(inherited)) = (class.instance_method(sel), base.instance_method(sel)) else {
+            return;
+        };
+        if ptr::eq(method, inherited) || old.try_with(Cell::get) != Ok(None) {
+            return;
+        }
+        let _ = old.try_with(|old| old.set(Some(method.implementation())));
+        // SAFETY: `new` has the signature of `sel`, and this runs on the main
+        // thread, the only one that calls these methods.
+        unsafe { method.set_implementation(new) };
+    }
+
+    fn paste_keys_out() -> u32 {
+        match PASTE_KEYS.try_with(Cell::get) {
+            Ok(Some((out, since))) if since.elapsed() < PASTE_KEY_WINDOW => out,
+            _ => 0,
+        }
+    }
+
+    fn set_paste_keys_out(out: u32) {
+        let _ = PASTE_KEYS.try_with(|keys| keys.set(Some((out, Instant::now()))));
+    }
+
+    /// Whether `view` has its window's keyboard focus.
+    fn is_focused(view: &AnyObject) -> bool {
+        // SAFETY: property reads on a live NSView, with nil handled.
+        let window: Option<Retained<NSWindow>> = unsafe { msg_send![view, window] };
+        let focus: Option<Retained<AnyObject>> = window.and_then(|w| unsafe { msg_send![&*w, firstResponder] });
+        focus.is_some_and(|focus| ptr::eq(&*focus, view))
+    }
+
+    extern "C-unwind" fn perform_key_equivalent(this: *mut AnyObject, cmd: Sel, event: *mut NSEvent) -> Bool {
+        // SAFETY: AppKit passes a live view and event; a null one gets NO.
+        let (Some(view), Some(key)) = (unsafe { this.as_ref() }, unsafe { event.as_ref() }) else {
+            return Bool::NO;
+        };
+        let paste = autoreleasepool(|_| {
+            key.characters()
+                .and_then(|c| rust_string(&c))
+                .is_some_and(|c| is_paste_key(&c, key.modifierFlags().0))
+        });
+        if paste {
+            // WebKit answers YES when it passed the key to the page, and NO when
+            // the view has no focus or the page just left this key alone.
+            // SAFETY: `view` is of wry's WKWebView subclass; this is its `super`.
+            let sent: Bool = unsafe { msg_send![super(view, WKWebView::class()), performKeyEquivalent: key] };
+            if sent.as_bool() {
+                set_paste_keys_out(paste_keys_out().saturating_add(1));
+            } else if is_focused(view) {
+                set_paste_keys_out(paste_keys_out().saturating_sub(1));
+            }
+            return sent;
+        }
+        match WRY_KEY_EQUIVALENT.try_with(Cell::get).ok().flatten() {
+            // SAFETY: the implementation this one replaced.
+            Some(wry) => unsafe { std::mem::transmute::<Imp, KeyEquivalentFn>(wry)(this, cmd, event) },
+            None => Bool::NO,
+        }
+    }
+
+    extern "C-unwind" fn do_command(this: *mut AnyObject, cmd: Sel, command: Sel) {
+        // SAFETY: AppKit passes a live view.
+        if let Some(view) = unsafe { this.as_ref() }.filter(|_| command == sel!(noop:) && paste_keys_out() > 0) {
+            // On up the chain, to WebKit's own end of it: nobody handled this.
+            // SAFETY: `view` is of tao's NSView subclass; this is its `super`.
+            let _: () = unsafe { msg_send![super(view, NSView::class()), doCommandBySelector: command] };
+        } else if let Some(tao) = TAO_DO_COMMAND.try_with(Cell::get).ok().flatten() {
+            // SAFETY: the implementation this one replaced.
+            unsafe { std::mem::transmute::<Imp, DoCommandFn>(tao)(this, cmd, command) }
         }
     }
 
@@ -1073,6 +1231,26 @@ mod tests {
                 answer
             })
             .collect()
+    }
+
+    #[test]
+    fn only_command_v_is_the_paste_key() {
+        const CAPS: usize = 1 << 16;
+        const SHIFT: usize = 1 << 17;
+        const CONTROL: usize = 1 << 18;
+        const OPTION: usize = 1 << 19;
+        const COMMAND: usize = 1 << 20;
+        // The low bits say which of the two ⌘ keys it was.
+        for flags in [COMMAND, COMMAND | 0x8, COMMAND | 0x10, COMMAND | CAPS] {
+            assert!(is_paste_key("v", flags), "{flags:#x}");
+        }
+        assert!(is_paste_key("V", COMMAND | CAPS));
+        for flags in [0, CAPS, CONTROL, COMMAND | SHIFT, COMMAND | OPTION, COMMAND | CONTROL] {
+            assert!(!is_paste_key("v", flags), "{flags:#x}");
+        }
+        for key in ["c", "x", "a", "z", "r", "t", "w", "", "vv"] {
+            assert!(!is_paste_key(key, COMMAND), "{key}");
+        }
     }
 
     #[test]
