@@ -1765,6 +1765,8 @@ Read and write the CLI registry (`docs/cli-registry.md`). Every **write** route 
 | `PUT`    | `/api/clis/custom/:id`        | `{ label, shortBadge, binaries, argv, enabled? }`       | Replace an existing custom entry. An absent `enabled` keeps the entry's current state. `400` for a stock id, `404` for an unknown one. |
 | `DELETE` | `/api/clis/:id`               | none                                                    | Delete a custom entry. `400` for a stock id, `404` for an unknown one.                                  |
 
+A binary is a command name, not a path: create and update answer `400` for anything else and write nothing.
+
 ### Per-CLI availability probes
 
 Each agent CLI has a read-only probe, `GET /api/<mode>/status`, which answers

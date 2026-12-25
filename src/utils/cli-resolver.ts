@@ -38,6 +38,7 @@ import type { CliEntry } from '../config/cli-registry/types.js';
 import {
   createCliExecutableResolver,
   formatCliNotFoundMessage,
+  SAFE_BINARY_NAME,
   type CliExecutableResolver,
   type CliResolverHost,
 } from './cli-executable-resolver.js';
@@ -139,7 +140,10 @@ function createRegistryResolver(
   now?: () => number
 ): RegistryResolver {
   const searchDirs = entry.discovery.searchDirs.map(expandHome);
-  const perBinary: CliExecutableResolver<string>[] = entry.discovery.binaries.map((binary) =>
+  // A hand-written clis.json entry may hold a path here. Skip it instead of letting the resolver
+  // below throw: every page load and the Settings list come through this.
+  const names = entry.discovery.binaries.filter((binary) => SAFE_BINARY_NAME.test(binary));
+  const perBinary: CliExecutableResolver<string>[] = names.map((binary) =>
     createCliExecutableResolver<string>(
       {
         binary,
@@ -184,7 +188,8 @@ function resolverFor(id: string): RegistryResolver | null {
   if (cached) return cached;
   const entry = getCli(id);
   // `shell` declares no binary: tmux-manager resolves the real login shell in code.
-  if (!entry || entry.discovery.binaries.length === 0) return null;
+  // Nor is a miss cached when no name is usable, so a corrected entry is found after a reload.
+  if (!entry?.discovery.binaries.some((binary) => SAFE_BINARY_NAME.test(binary))) return null;
   const resolver = createRegistryResolver(entry);
   resolvers.set(id, resolver);
   return resolver;
