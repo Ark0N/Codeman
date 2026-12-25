@@ -245,17 +245,23 @@ export function buildToolDefinitions(modes: readonly string[]): ToolDefinition[]
       title: 'Send a prompt to a session',
       description:
         'Type a one-line prompt into a session this server started and press Enter. With wait (default true) it ' +
-        'blocks until the worker finishes its turn or timeout_ms passes, and reports finished, still_working (call ' +
-        'wait_for_session to keep waiting) or exited. Only claude and deepseek sessions report a definite end of ' +
-        'turn; for the other CLIs "finished" is inferred from a quiet screen, so for a reliable result ask the ' +
-        'worker to print a unique marker when done and use wait_for_session with match. Newlines and control ' +
+        'blocks until the session signals or timeout_ms passes, and reports finished, still_working (call ' +
+        'wait_for_session to keep waiting), exited, or ended (the server is shutting down: check the session before ' +
+        'sending again). "finished" with signal stop is the end of a turn, which claude and deepseek sessions can ' +
+        'report; with signal idle it is only a guess that the session looks idle, which can also happen just after ' +
+        'launch. Send one prompt at a time, to a session that is ready. For a reliable result ask the worker to print ' +
+        'a unique marker when done and use wait_for_session with match. Newlines and control ' +
         'characters are refused: put long instructions in a file and send its path.',
       inputSchema: {
         type: 'object',
         properties: {
           session_id: sessionIdProperty,
           text: { type: 'string', minLength: 1, description: 'The prompt: one line of printable text.' },
-          wait: { type: 'boolean', default: true, description: 'Block until the turn ends (default true).' },
+          wait: {
+            type: 'boolean',
+            default: true,
+            description: 'Block until the turn ends or the session looks idle (default true).',
+          },
           timeout_ms: timeoutProperty,
         },
         required: ['session_id', 'text'],
@@ -720,7 +726,9 @@ export function createToolRunner(deps: ToolRunnerDeps) {
         });
       }
       const outcome = waitOutcome(data?.wait);
-      const definite = data?.wait?.until?.includes('stop') ?? false;
+      // The signal that RESOLVED the wait decides, not the set that was asked for: a hook-capable
+      // session waits on stop, idle and exit, and the guessed idle can come first.
+      const definite = data?.wait?.signal === 'stop';
       const result: Record<string, unknown> = {
         session_id: row.id,
         outcome: outcome === 'signal' ? 'finished' : outcome === 'timed_out' ? 'still_working' : outcome,
@@ -729,7 +737,7 @@ export function createToolRunner(deps: ToolRunnerDeps) {
       if (outcome === 'signal') {
         result.note = definite
           ? 'The worker finished its turn: read_output for its answer.'
-          : 'The screen went quiet, which for this CLI usually means done but is not definite: read_output to check, ' +
+          : 'The session looks idle, which usually means done but is not definite: read_output to check, ' +
             'or ask for a marker and use wait_for_session with match.';
       } else if (outcome === 'timed_out') {
         result.note = 'Still working: call wait_for_session to keep waiting.';
