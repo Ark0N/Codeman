@@ -33,11 +33,11 @@ import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { ApiErrorCode, createErrorResponse, type ApiResponse } from '../../types.js';
 import { getAuthUser, isAdmin, parseBody, readJsonConfig, SETTINGS_PATH } from '../route-helpers.js';
 import { isMultiUserMode } from '../../config/multiuser.js';
-import { listClis, resolveInstallCommandForPlatform } from '../../config/cli-registry/registry.js';
+import { deepMerge, listClis, resolveInstallCommandForPlatform } from '../../config/cli-registry/registry.js';
 import { mutateRegistryFile, RegistryWriteRefusedError } from '../../config/cli-registry/registry-writer.js';
 import { CliEntrySchema } from '../../config/cli-registry/schema.js';
 import { STOCK_CLIS } from '../../config/cli-registry/stock.js';
-import type { CliEntry } from '../../config/cli-registry/types.js';
+import type { ArgSpec, CliEntry } from '../../config/cli-registry/types.js';
 import { CliCustomEntrySchema, CliEnableSchema } from '../schemas.js';
 import { appendAdminAudit } from '../admin-audit.js';
 import { isCliEntryInstalled, probeStockCliAvailability } from '../../utils/cli-installed-probes.js';
@@ -153,7 +153,7 @@ function buildCustomCliEntry(
     },
     launch: {
       params: {},
-      variants: [{ id: 'default', args: input.argv.map((tok) => ({ lit: tok })) }],
+      variants: formLaunchVariants(input.argv),
     },
     env: {
       exports: [],
@@ -188,6 +188,28 @@ function buildCustomCliEntry(
     },
     overlays: {},
   };
+}
+
+/** The one launch variant the Settings form's argv describes: bare literal tokens, nothing else. */
+const formLaunchVariants = (argv: string[]) => [{ id: 'default', args: argv.map((lit) => ({ lit })) }];
+
+/** The words one stored arg adds to the argv, or null when it is more than plain words. */
+function plainArgWords(arg: ArgSpec): string[] | null {
+  if ('valueFrom' in arg || 'quote' in arg || arg.when !== undefined) return null;
+  if ('lit' in arg) return [arg.lit];
+  return 'value' in arg ? [arg.flag, arg.value] : [arg.flag];
+}
+
+/**
+ * Whether a stored launch is one the form's argv describes in full: no launch params and one
+ * unconditional variant of plain words the form could have sent. Anything more was written by hand
+ * in clis.json (a copy of stock pi feeds `--model` from its `model` param), and the form's argv
+ * would drop it while the capabilities that rely on it stayed.
+ */
+function launchIsFormShaped({ params, variants }: CliEntry['launch']): boolean {
+  if (Object.keys(params).length > 0 || variants.length !== 1 || variants[0].when !== undefined) return false;
+  const words = variants[0].args.map(plainArgWords);
+  return words.length === 0 || CliCustomEntrySchema.shape.argv.safeParse(words.flat()).success;
 }
 
 function nextOrder(): number {
@@ -400,15 +422,50 @@ export function registerCliRegistryRoutes(app: FastifyInstance): void {
         }
         const existing = listClis().find((e) => (e.id as string) === id);
         previousBinaries = existing?.discovery.binaries ?? [];
-        // The edit form never sends `enabled`, so an absent value keeps the entry's current
-        // state: editing a disabled CLI must not quietly re-enable it.
-        const enabled = body.enabled ?? existing?.enabled ?? true;
-        const candidate = buildCustomCliEntry({ ...body, enabled }, existing?.order ?? nextOrder());
-        const parsed = CliEntrySchema.safeParse(candidate);
+        // Replace only what the form shows and keep the rest of the STORED entry (the file, not the
+        // memoized registry, so a hand edit not yet reloaded survives): rebuilding from the create
+        // defaults reset a hand-set `altScreen` or `wheelForward` on every save. An absent `enabled`
+        // keeps the stored state, so editing a disabled CLI does not quietly re-enable it.
+        const candidate = deepMerge(file.clis[id], {
+          label: body.label,
+          shortBadge: body.shortBadge,
+          enabled: body.enabled,
+          discovery: { binaries: body.binaries },
+        });
+        // Validated with the stored launch still in place, or replacing it would hide a typo there.
+        const parsed = CliEntrySchema.safeParse({ ...(candidate as object), id, stock: false });
         if (!parsed.success) {
-          return { result: createErrorResponse(ApiErrorCode.INVALID_INPUT, parsed.error.message) };
+          const issues = parsed.error.issues
+            .map((i) => (i.path.length > 0 ? `${i.path.join('.')}: ${i.message}` : i.message))
+            .join('; ');
+          return {
+            result: createErrorResponse(
+              ApiErrorCode.INVALID_INPUT,
+              `"${id}" was not saved because its entry in clis.json is not valid: ${issues}. Correct it there, since this form does not show every field`
+            ),
+          };
         }
-        const { id: _id, stock: _stock, ...toStore } = parsed.data;
+        const entry = parsed.data as CliEntry;
+        if (!launchIsFormShaped(entry.launch)) {
+          return {
+            result: createErrorResponse(
+              ApiErrorCode.INVALID_INPUT,
+              `The launch of "${id}" was written in clis.json with more than this form can show (launch params, a flag fed by a param, a quote style, a condition, several variants, more than 16 words, or a word over 256 characters); edit it there, since this form would drop it`
+            ),
+          };
+        }
+        // The merge keeps a hand-set `kind`, so the toggle route's guard applies here too.
+        if (body.enabled === false && isUndisableable(entry)) {
+          return { result: createErrorResponse(ApiErrorCode.INVALID_INPUT, `"${id}" cannot be disabled`) };
+        }
+        const {
+          id: _id,
+          stock: _stock,
+          ...toStore
+        } = CliEntrySchema.parse({
+          ...entry,
+          launch: { ...entry.launch, variants: formLaunchVariants(body.argv) },
+        });
         file.clis = { ...file.clis, [id]: toStore };
         return { file, result: { success: true as const, data: { id } } };
       });

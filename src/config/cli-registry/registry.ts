@@ -63,7 +63,7 @@ export function registryFilePath(): string {
 const UNMERGEABLE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
 /** Plain-object deep merge: nested objects merge key-wise, arrays and primitives replace. */
-function deepMerge<T>(base: T, override: unknown): T {
+export function deepMerge<T>(base: T, override: unknown): T {
   if (override === null || typeof override !== 'object' || Array.isArray(override)) {
     return (override === undefined ? base : (override as T)) ?? base;
   }

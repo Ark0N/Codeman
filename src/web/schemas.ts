@@ -2616,7 +2616,8 @@ export const CliEnableSchema = z.object({ enabled: z.boolean() });
  * POST /api/clis + PUT /api/clis/custom/:id (Phase 5) — a deliberately MINIMAL custom-CLI
  * shape (docs/cli-enable-disable-plan.md, Phase 6 checklist: "scope the FIRST version to the
  * fields most stock entries actually use"), not the full `CliEntry`. `cli-registry-routes.ts`
- * assembles the rest with safe, conservative capability defaults and re-validates the whole
+ * assembles the rest with safe, conservative capability defaults on create (an update keeps the
+ * stored entry's other fields and replaces only these) and re-validates the whole
  * thing through `CliEntrySchema` before ever writing it — this schema exists to bound the
  * REQUEST shape, not to BE the safety layer (Decision 3: typed-argv only, no raw shell text).
  */

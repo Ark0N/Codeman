@@ -4344,8 +4344,9 @@ Object.assign(CodemanApp.prototype, {
    * ⚠️ GET /api/clis deliberately excludes discovery/launch (Phase 2's own
    * scope), so an edit cannot be pre-filled with the entry's existing binary
    * or argv — those two fields start blank and must be re-entered, since the
-   * update endpoint (PUT /api/clis/custom/:id) replaces the whole launch
-   * spec rather than patching it. id/label/badge DO come from the list row.
+   * update endpoint (PUT /api/clis/custom/:id) replaces the binaries and the
+   * launch variants with what is sent (it keeps every field the form does
+   * not show). id/label/badge DO come from the list row.
    */
   openCliCustomForm(editId) {
     const form = document.getElementById('cliCustomForm');
