@@ -248,7 +248,7 @@ export function buildToolDefinitions(modes: readonly string[]): ToolDefinition[]
         'blocks until the session signals or timeout_ms passes, and reports finished, still_working (call ' +
         'wait_for_session to keep waiting), exited, or ended (the server is shutting down: check the session before ' +
         'sending again). "finished" with signal stop is the end of a turn, which claude and deepseek sessions can ' +
-        'report; with signal idle it is only a guess that the session looks idle, which can also happen just after ' +
+        'report; with signal idle it only means the session looks idle, which can also happen just after ' +
         'launch. Send one prompt at a time, to a session that is ready. For a reliable result ask the worker to print ' +
         'a unique marker when done and use wait_for_session with match. Newlines and control ' +
         'characters are refused: put long instructions in a file and send its path.',
