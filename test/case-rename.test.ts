@@ -11,6 +11,7 @@ import {
   CaseRenameError,
   caseSessionSettled,
   claudeProjectDirName,
+  isCaseLockInside,
   isCasePathLocked,
   isCaseSessionStarting,
   moveCaseFolder,
@@ -50,6 +51,22 @@ describe('withCaseLock', () => {
     expect(during).toEqual([true, true, true, false]);
     expect(isCasePathLocked(from)).toBe(false);
     expect(isCasePathLocked(to)).toBe(false);
+  });
+
+  it('answers isCaseLockInside for a held folder at or under a path, never above it', async () => {
+    const root = tmp();
+    let during: boolean[] = [];
+    await withCaseLock(join(root, 'a', 'case'), join(root, 'a', 'case2'), async () => {
+      during = [
+        isCaseLockInside(root),
+        isCaseLockInside(join(root, 'a')),
+        isCaseLockInside(join(root, 'a', 'case')),
+        isCaseLockInside(join(root, 'a', 'case', 'src')),
+        isCaseLockInside(join(root, 'b')),
+      ];
+    });
+    expect(during).toEqual([true, true, true, false, false]);
+    expect(isCaseLockInside(root)).toBe(false);
   });
 
   it('refuses an overlapping rename with BUSY and releases on failure', async () => {

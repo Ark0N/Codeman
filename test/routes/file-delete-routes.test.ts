@@ -144,6 +144,25 @@ describe('DELETE /api/sessions/:id/files (real fs)', () => {
     expect(readFileSync(join(workDir, '.git', 'config'), 'utf8')).toBe('[core]');
   });
 
+  it("refuses a file in Codeman's data dir with 409, and keeps working in a workspace inside it", async () => {
+    const prev = process.env.CODEMAN_DATA_DIR;
+    try {
+      mkdirSync(join(workDir, '.codeman'));
+      writeFileSync(join(workDir, '.codeman', 'clis.json'), '{}');
+      process.env.CODEMAN_DATA_DIR = join(workDir, '.codeman');
+      const res = await del('.codeman/clis.json');
+      expect(res.statusCode).toBe(409);
+      expect(existsSync(join(workDir, '.codeman', 'clis.json'))).toBe(true);
+
+      process.env.CODEMAN_DATA_DIR = base;
+      writeFileSync(join(workDir, 'a.txt'), 'a');
+      expect((await del('a.txt')).statusCode).toBe(200);
+    } finally {
+      if (prev === undefined) delete process.env.CODEMAN_DATA_DIR;
+      else process.env.CODEMAN_DATA_DIR = prev;
+    }
+  });
+
   it('refuses a sensitive file with 403', async () => {
     writeFileSync(join(workDir, '.env'), 'TOKEN=abc');
 

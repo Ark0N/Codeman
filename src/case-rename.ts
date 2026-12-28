@@ -57,6 +57,19 @@ export function isCasePathLocked(path: string): boolean {
 }
 
 /**
+ * True when a folder being renamed right now is `path` or lies inside it: moving `path` would
+ * move that folder out from under the rename. The Files panel's folder rename asks this as well
+ * as `isCasePathLocked()`.
+ */
+export function isCaseLockInside(path: string): boolean {
+  const root = resolve(path);
+  for (const held of locked) {
+    if (within(held, root)) return true;
+  }
+  return false;
+}
+
+/**
  * Sessions constructed but not yet in the server's session map, where the rename route looks for the
  * sessions it must list or stop. A create awaits a few things between `new Session` and that map (the
  * owner's layout lock, a settings read), and a rename that ran in that gap neither saw nor stopped the

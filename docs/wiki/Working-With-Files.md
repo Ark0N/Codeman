@@ -51,6 +51,18 @@ points to), anything under `.git`, and the sensitive files the viewer will not s
 offered for remote (SSH) sessions or for tmux sessions opened from outside Codeman. Deleting
 from search results takes the row out of the results.
 
+Rows also carry a pencil that renames the file or folder, and folder rows a + that makes a new
+folder inside them; the folder button in the panel header makes one at the top of the listing.
+Both ask for one name, keep the entry in its folder, and never replace something that already
+has the name (you get an error instead). They refuse the same things delete refuses (symbolic
+links, `.git`, sensitive files and folders such as `.env` or `.ssh`) and are not offered for
+remote (SSH) sessions or for tmux sessions opened from outside Codeman. A folder that a live
+session works in cannot be renamed until that session is stopped (the error names it), and
+nothing in Codeman's own data folder (`~/.codeman`) or Claude's configuration folder
+(`~/.claude`) can be renamed, deleted or created from the panel. A git worktree folder (one
+whose `.git` is a file), or a folder holding one, is not renamed either: use
+`git worktree move`, which keeps git's record of it up to date.
+
 It renders what it can:
 
 | Kind                     | Behaviour                                                                 |
