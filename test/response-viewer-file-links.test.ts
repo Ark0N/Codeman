@@ -52,7 +52,7 @@ function loadCodemanAppClass() {
     window: {
       addEventListener: vi.fn(),
       removeEventListener: vi.fn(),
-      __codemanCliCatalog: [{ id: 'custom-codex', transcript: 'codex-rollout' }],
+      __codemanCodexRolloutModes: ['custom-codex'],
     },
     MobileDetection: {},
   });

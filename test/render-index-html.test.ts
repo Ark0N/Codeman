@@ -27,8 +27,9 @@ import { isGitAvailable } from '../src/git-clone.js';
 import { enabledClis, reloadCliRegistry } from '../src/config/cli-registry/registry.js';
 import { STOCK_CLIS } from '../src/config/cli-registry/stock.js';
 import { dataPath } from '../src/config/instance.js';
-import { mkdirSync, writeFileSync } from 'node:fs';
-import { dirname } from 'node:path';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import vm from 'node:vm';
 
 // renderIndexHtml probes the real PATH for every CLI, which would make the
 // assertions below depend on whatever happens to be installed on the machine
@@ -179,6 +180,44 @@ describe('WebServer.renderIndexHtml', () => {
     expect(map.claude).toBe(2);
     expect(map.codex).toBe(2);
     expect(map.shell).toBeUndefined();
+  });
+
+  it('admits a Codex session to Read My Mind in a /session/:id window too', async () => {
+    // The solo page gets no CLI catalog, so the check reads its own list off the transcript
+    // capability. Runs the shipped check and modal against what the page is really served.
+    const read = (file: string) => readFileSync(resolve(import.meta.dirname, '../src/web/public', file), 'utf8');
+    const helper = read('app.js').match(/  (_supportsCodexResponseFiles\(sessionId\) \{[\s\S]*?\n  \})/)![1];
+    for (const solo of [undefined, 'sess-123']) {
+      const { server } = makeServer();
+      const html = await render(server, solo);
+      const context = vm.createContext({
+        window: {},
+        document: { getElementById: () => null },
+        CodemanApp: class CodemanApp {},
+      });
+      for (const [, script] of html.matchAll(/<script>(window\.__codeman[^<]*)<\/script>/g)) {
+        vm.runInContext(script, context);
+      }
+      vm.runInContext(
+        `${read('readmymind-ui.js')}\nglobalThis.app = Object.assign(new CodemanApp(), {${helper}});`,
+        context
+      );
+      const app = context.app;
+      app.showToast = vi.fn();
+      app._readMyMindPredict = vi.fn();
+      app.sessions = new Map([
+        ['cx', { mode: 'codex' }],
+        ['oc', { mode: 'opencode' }],
+      ]);
+      app.activeSessionId = 'cx';
+      app.openReadMyMind();
+      expect(app.showToast).not.toHaveBeenCalled();
+      expect(app._readMyMindPredict).toHaveBeenCalledTimes(1);
+      app.activeSessionId = 'oc';
+      app.openReadMyMind();
+      expect(app.showToast).toHaveBeenCalledTimes(1);
+      expect(app._readMyMindPredict).toHaveBeenCalledTimes(1);
+    }
   });
 
   it('injects the transcript page-key modes, in a /session/:id window too', async () => {

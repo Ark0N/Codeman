@@ -628,6 +628,7 @@ export class WebServer extends EventEmitter {
     readEnabled: async () => (await this.readSettings()).readMyMindEnabled === true,
     rolloutPathFor: (session, sinceMs) =>
       this.codexRolloutPathFor ? this.codexRolloutPathFor(session as Session, sinceMs) : Promise.resolve(null),
+    isLive: (session) => this.sessions.get(session.id) === session && !this.cleaningUp.has(session.id),
   });
   private discordBridge = new DiscordBridge({
     configDir: getDataDir(),
@@ -2266,6 +2267,16 @@ export class WebServer extends EventEmitter {
     html = html.replace(
       '</head>',
       () => `<script>window.__codemanChatViewModes=${JSON.stringify(chatViewClis)};</script>\n</head>`
+    );
+    // Which run modes keep a Codex rollout (`_supportsCodexResponseFiles` in app.js: Read My Mind
+    // and the Codex file previews). Injected for a solo window too, since both work there and the
+    // CLI catalog is not served to it. Same shape and reasoning as the chat view list above.
+    const codexRolloutClis = listClis()
+      .filter((entry) => entry.capabilities.transcript === 'codex-rollout')
+      .map((entry) => entry.id);
+    html = html.replace(
+      '</head>',
+      () => `<script>window.__codemanCodexRolloutModes=${JSON.stringify(codexRolloutClis)};</script>\n</head>`
     );
     // Which run modes keep their PTY rows under a phone keyboard (inline renderers,
     // the `keyboardHold` capability; `_keyboardHoldEligible` in terminal-ui.js). Same

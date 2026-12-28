@@ -184,6 +184,8 @@ export interface CodexTurnEndCaptureDeps {
   readEnabled(): Promise<boolean>;
   /** The rollout the session owns, created or resumed since `sinceMs`; absent until the routes register. */
   rolloutPathFor?(session: CodexTurnEndSession, sinceMs: number): Promise<string | null>;
+  /** False once the session is gone or closing. Asked after the lookup; absent means always live. */
+  isLive?(session: CodexTurnEndSession): boolean;
   /** Defaults to `captureCodexRolloutPrompts`. */
   capture?(session: CodexTurnEndSession, rolloutPath: string): Promise<number>;
 }
@@ -225,6 +227,8 @@ export class CodexTurnEndCapture {
       // is still this session's, and the lookup skips date folders older than what it is given.
       const rolloutPath = await lookup(session, session.createdAt);
       if (!rolloutPath) return 'no-rollout';
+      // Deleted during the lookup: capturing now would set the cursor and mark its cleanup just dropped.
+      if (this.deps.isLive && !this.deps.isLive(session)) return 'no-session';
       await (this.deps.capture ?? captureCodexRolloutPrompts)(session, rolloutPath);
       return 'captured';
     } catch {

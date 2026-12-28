@@ -1,10 +1,12 @@
 /**
- * @fileoverview Shape helpers for Codex rollout JSONL lines, shared by the two
+ * @fileoverview Shape helpers for Codex rollout JSONL lines, shared by the
  * readers of `~/.codex/sessions`: the Past Sessions scanner
- * (`codex-transcript.ts`, previews only) and the offline history reader
- * (`local-history.ts`, whole conversations).
+ * (`codex-transcript.ts`, previews only), the offline history reader
+ * (`local-history.ts`, whole conversations), the Read My Mind collectors
+ * (`readmymind-collectors.ts`) and the owned-rollout lookup in
+ * `session-routes.ts` (date folders only).
  *
- * Both readers must agree on three facts, so they live here once:
+ * The readers must agree on three facts, so they live here once:
  *
  *  - where the store is (`$CODEX_HOME/sessions`, else `~/.codex/sessions`);
  *  - which line shapes carry a user or assistant message;

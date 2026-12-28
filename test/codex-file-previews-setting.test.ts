@@ -80,7 +80,7 @@ describe('with the Codex files setting off (nothing stored), none of the four be
         addEventListener: vi.fn(),
         removeEventListener: vi.fn(),
         matchMedia: () => ({ matches: true }), // a wide desktop: docking would otherwise apply
-        __codemanCliCatalog: [{ id: 'codex', transcript: 'codex-rollout' }],
+        __codemanCodexRolloutModes: ['codex'],
       },
       MobileDetection: { isHandheldDevice: () => false, isTouchDevice: () => false, getDeviceType: () => 'desktop' },
     });
