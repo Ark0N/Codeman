@@ -153,6 +153,7 @@ export function createMockRouteContext(options?: {
     stopTranscriptWatcher: vi.fn(),
     getTranscriptPath: vi.fn(() => null),
     getReadMyMindModel: vi.fn(async () => 'claude-opus-5-5'),
+    getReadMyMindEnabled: vi.fn(async () => true),
 
     // -- InfraPort --
     mux: {

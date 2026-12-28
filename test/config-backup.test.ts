@@ -180,7 +180,13 @@ describe('createConfigBackup', () => {
     ],
     [
       'intents.json',
-      (n: number) => JSON.stringify({ profiles: [{ key: 'k', goals: 'g', updatedAt: n, recentPrompts: [`p${n}`] }] }),
+      (n: number) =>
+        JSON.stringify({
+          profiles: [{ key: 'k', goals: 'g', updatedAt: n, recentPrompts: [`p${n}`] }],
+          // Read My Mind's capture state: a toggle of the setting, and every Codex prompt captured.
+          captureOnSince: n,
+          rolloutMarks: { s1: n },
+        }),
       'goals',
     ],
   ])('does not count activity in %s as a change, but does count an edit next to it', (name, make, editKey) => {

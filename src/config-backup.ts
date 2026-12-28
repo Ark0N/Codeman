@@ -223,11 +223,12 @@ const sha256 = (data: Buffer | string): string => createHash('sha256').update(da
 const VOLATILE_KEYS: Readonly<Record<string, readonly string[]>> = {
   'custom-model-hosts.json': ['lastDiscoveredAt'],
   // Rewritten by activity, not by anything the user set: a Basic-auth login (at most once a minute
-  // per user), a session started in another case, every captured prompt, and a Docker case's
+  // per user), a session started in another case, every captured prompt (and Read My Mind's capture
+  // state: the per-session rollout marks and the moment capture last turned on), and a Docker case's
   // conversation id after a /clear, and a web tab being opened.
   'users.json': ['lastLoginAt'],
   'settings.json': ['lastUsedCase', 'lastPickedCase'],
-  'intents.json': ['recentPrompts', 'updatedAt'],
+  'intents.json': ['recentPrompts', 'updatedAt', 'rolloutMarks', 'captureOnSince'],
   'docker-cases.json': ['lastClaudeSessionId'],
   'webviews.json': ['lastOpenedAt'],
 };

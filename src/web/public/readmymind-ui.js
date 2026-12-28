@@ -44,8 +44,9 @@ Object.assign(CodemanApp.prototype, {
       this.showToast('Select a session first', 'warning');
       return;
     }
-    if (session.mode && session.mode !== 'claude') {
-      this.showToast('Read My Mind works on Claude sessions only', 'warning');
+    // Claude, or a CLI that keeps a Codex rollout (registry data, never an id list; app.js owns the check).
+    if (session.mode && session.mode !== 'claude' && !this._supportsCodexResponseFiles(sessionId)) {
+      this.showToast('Read My Mind works on Claude and Codex sessions only', 'warning');
       return;
     }
     // Rethink memory resets on each open (a fresh open is a fresh question),

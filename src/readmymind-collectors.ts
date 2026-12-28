@@ -9,6 +9,14 @@
  *   on-demand, bounded, cold-start-proof. The line parse is pure
  *   (`parseTranscriptSignals`) for fixture tests.
  *
+ * - `readCodexRolloutSignals()`: the same for a Codex session, from its
+ *   rollout (`~/.codex/sessions/**`), plus the user's typed prompts with their
+ *   rollout timestamps, which is where a Codex session's intent capture comes
+ *   from (Codex has no transcript watcher and no prompt hook). The message
+ *   shapes and the injected-context rule are `codex-rollout-format.ts`, shared
+ *   with the other rollout readers; the line parse is pure
+ *   (`parseCodexRolloutSignals`). The caller resolves the rollout path.
+ *
  * - `collectWorkspaceSignals()`: git branch/status/log via `execFile` in the
  *   session's workingDir with a 2s timeout, plus `.changeset/*.md` presence.
  *   Callers skip it for remote-SSH cases (workingDir is not local; Docker
@@ -21,6 +29,7 @@ import { open, readdir, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import type { PredictionToolCall, WorkspaceSignals } from './readmymind-context.js';
+import { codexMessageFromLine, isCodexInjectedContext, type CodexLineMessage } from './codex-rollout-format.js';
 import { gitMissingError, gitSpawnAllowed } from './utils/git-availability.js';
 
 const execFileAsync = promisify(execFile);
@@ -115,29 +124,140 @@ export function parseTranscriptSignals(lines: string[], maxTools: number = MAX_T
 }
 
 /**
- * Read the transcript tail and extract prediction signals. Returns null when
- * the file is missing or unreadable (the sections are simply omitted).
+ * The last `TRANSCRIPT_TAIL_BYTES` of a JSONL file as lines, or null when the
+ * file is missing or unreadable. A mid-file start point means the first line
+ * is a partial record, so it is dropped.
  */
-export async function readTranscriptSignals(transcriptPath: string): Promise<TranscriptSignals | null> {
+async function readTailLines(filePath: string): Promise<string[] | null> {
   let handle;
   try {
-    const info = await stat(transcriptPath);
+    const info = await stat(filePath);
     const offset = Math.max(0, info.size - TRANSCRIPT_TAIL_BYTES);
     const length = info.size - offset;
-    if (length <= 0) return { lastAssistantText: null, recentTools: [] };
+    if (length <= 0) return [];
 
-    handle = await open(transcriptPath, 'r');
+    handle = await open(filePath, 'r');
     const buffer = Buffer.alloc(length);
     await handle.read(buffer, 0, length, offset);
     const lines = buffer.toString('utf-8').split('\n');
-    // A mid-file start point means the first line is a partial record.
     if (offset > 0) lines.shift();
-    return parseTranscriptSignals(lines);
+    return lines;
   } catch {
     return null;
   } finally {
     await handle?.close().catch(() => {});
   }
+}
+
+/**
+ * Read the transcript tail and extract prediction signals. Returns null when
+ * the file is missing or unreadable (the sections are simply omitted).
+ */
+export async function readTranscriptSignals(transcriptPath: string): Promise<TranscriptSignals | null> {
+  const lines = await readTailLines(transcriptPath);
+  return lines === null ? null : parseTranscriptSignals(lines);
+}
+
+// ========== Codex rollout signals ==========
+
+/** One typed user prompt from a Codex rollout, timestamped by the rollout itself. */
+export interface RolloutPrompt {
+  /** Epoch ms of the rollout line. */
+  ts: number;
+  text: string;
+}
+
+export interface CodexRolloutSignals extends TranscriptSignals {
+  /** Typed prompts in file order, injected context and shape twins removed. */
+  prompts: RolloutPrompt[];
+}
+
+/** Codex tool calls: `function_call` carries JSON `arguments`, `custom_tool_call` a raw `input` string. */
+function summarizeCodexToolCall(payload: Record<string, unknown>): string | undefined {
+  const raw = typeof payload.arguments === 'string' ? payload.arguments : payload.input;
+  if (typeof raw !== 'string') return undefined;
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      return summarizeToolInput(parsed as Record<string, unknown>);
+    }
+  } catch {
+    // Not JSON: a custom tool's raw input, summarized as text below.
+  }
+  const text = raw.replace(/\s+/g, ' ').trim();
+  return text ? text.slice(0, MAX_TOOL_DETAIL_CHARS) : undefined;
+}
+
+/**
+ * Parse Codex rollout JSONL lines into prediction signals plus typed prompts.
+ * Pure; malformed lines are skipped (the tail read starts mid-file).
+ *
+ * Codex writes one input under more than one shape (a `response_item` row and
+ * an `event_msg` twin), so a message equal to the previous one in role and
+ * text but carried by a shape not yet seen for it is the same message, the
+ * rule `local-history.ts` uses. A `response_item` user row that reads as
+ * injected context (AGENTS.md, environment context) is never a prompt.
+ */
+export function parseCodexRolloutSignals(
+  lines: string[],
+  maxTools: number = MAX_TRANSCRIPT_TOOLS
+): CodexRolloutSignals {
+  let lastAssistantText: string | null = null;
+  const tools: PredictionToolCall[] = [];
+  const prompts: RolloutPrompt[] = [];
+  let previous: { role: CodexLineMessage['role']; text: string; shapes: Set<CodexLineMessage['shape']> } | null = null;
+
+  for (const line of lines) {
+    if (!line.trim()) continue;
+    let entry: { type?: unknown; timestamp?: unknown; payload?: unknown };
+    try {
+      entry = JSON.parse(line) as { type?: unknown; timestamp?: unknown; payload?: unknown };
+    } catch {
+      continue;
+    }
+
+    const payload =
+      entry.payload && typeof entry.payload === 'object' ? (entry.payload as Record<string, unknown>) : null;
+    if (
+      entry.type === 'response_item' &&
+      payload &&
+      (payload.type === 'function_call' || payload.type === 'custom_tool_call') &&
+      typeof payload.name === 'string' &&
+      payload.name
+    ) {
+      tools.push({ name: payload.name, detail: summarizeCodexToolCall(payload) });
+      continue;
+    }
+
+    const message = codexMessageFromLine(entry);
+    if (!message) continue;
+    if (message.injectionProne && isCodexInjectedContext(message.text)) continue;
+    const text = message.text.trim();
+    if (!text) continue;
+    if (previous && previous.role === message.role && previous.text === text && !previous.shapes.has(message.shape)) {
+      previous.shapes.add(message.shape);
+      continue;
+    }
+    previous = { role: message.role, text, shapes: new Set([message.shape]) };
+
+    if (message.role === 'assistant') {
+      lastAssistantText = text.slice(0, MAX_ASSISTANT_CHARS);
+    } else {
+      const ts = typeof entry.timestamp === 'string' ? Date.parse(entry.timestamp) : NaN;
+      if (Number.isFinite(ts)) prompts.push({ ts, text });
+    }
+  }
+
+  return { lastAssistantText, recentTools: tools.slice(-maxTools), prompts };
+}
+
+/**
+ * Read a Codex rollout's tail and extract its signals. Same bounded tail read
+ * as the Claude transcript; null when the file is missing or unreadable.
+ */
+export async function readCodexRolloutSignals(rolloutPath: string): Promise<CodexRolloutSignals | null> {
+  const lines = await readTailLines(rolloutPath);
+  return lines === null ? null : parseCodexRolloutSignals(lines);
 }
 
 // ========== Workspace signals ==========

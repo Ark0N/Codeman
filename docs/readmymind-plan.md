@@ -84,7 +84,7 @@ Normal authed API, `ApiResponse` envelope, Zod schemas in `schemas.ts`, ownershi
 - `GET /api/sessions/:id/intent` → the session's `IntentProfile`.
 - `PUT /api/sessions/:id/intent` body `{ goals }` (bounded) → update goals. Used by the modal's edit view and by the agent skill ("record that the user is working toward X").
 - `DELETE /api/sessions/:id/intent` → forget everything for this case (the modal's "Forget" affordance).
-- `POST /api/sessions/:id/readmymind` body `{ steer?, rejected? }` → `{ suggestions }`. 409 `INVALID_STATE` while a prediction is already running for the session; claude-mode sessions only (400 otherwise, mirroring wait-signal gating).
+- `POST /api/sessions/:id/readmymind` body `{ steer?, rejected? }` → `{ suggestions }`. 409 `INVALID_STATE` while a prediction is already running for the session; claude-mode sessions and sessions whose CLI keeps a Codex rollout (`capabilities.transcript === 'codex-rollout'`) only (400 otherwise). For a Codex session the transcript signals come from the rollout the session owns, and its new prompts are captured from it first; the predictor itself is unchanged.
 
 ## Frontend
 
@@ -125,7 +125,7 @@ Agent use cases this unlocks: a lead session records intentions as the user stat
 1. **Intent store + capture + intent endpoints + skill docs.** Immediately useful to agents even before any UI exists.
 2. **Context assembler + predictor + predict endpoint + desktop button/modal.** The feature as pitched. The assembler ships with all collectors it can serve from day one (transcript, intent, git, run-summary, siblings); the approvals collector activates when PR #245 lands.
 3. **Phone accessory key, rethink steering, alternates row.** Part 1 (shipped): the alternates row (tappable, swap into the field without losing edits; Rethink rejects the whole shown set), the phone 🧠 keyboard-accessory key (both bar templates, `rmm-enabled` marker class on the bar), and a phone-sized modal (small dialog, not full-screen). Part 2 (shipped): rethink steering, the free-text steer note under the suggestions, sent as `steer`, visible whenever Rethink is live (ready and empty-result phases), cleared on each open; the empty-result copy points at the note, and the footer buttons moved to the styled `btn-toolbar` convention (the bare `btn btn-*` classes they shipped with match no CSS in this codebase and rendered as unstyled UA buttons).
-4. Explicitly later: proactive predict-on-idle (ghost suggestion chip), auto-compaction of `recentPrompts` into `goals` via a cheap model, codex/gemini capture, cross-case "global" intent.
+4. Explicitly later: proactive predict-on-idle (ghost suggestion chip), auto-compaction of `recentPrompts` into `goals` via a cheap model, gemini capture (Codex capture shipped: from the session's own rollout, see `docs/readmymind.md`), cross-case "global" intent.
 
 ## Open questions
 

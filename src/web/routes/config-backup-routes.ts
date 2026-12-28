@@ -239,6 +239,13 @@ export function registerConfigBackupRoutes(app: FastifyInstance, deps: ConfigBac
   const afterRestore = (req: FastifyRequest, id: string, restored: string[], failed: string[] = []): string[] => {
     // IntentStore caches the file and rewrites it whole on the next prompt, which would undo the restore.
     if (restored.includes('intents.json')) intentStore.reload();
+    // Read My Mind's capture floor: a restored intents.json carries the stamp of its own day, and a restored
+    // settings.json can turn the setting on or off. Either way capture starts over from now, never back in time.
+    if (restored.includes('intents.json') || restored.includes('settings.json')) {
+      void readJsonConfig<Record<string, unknown>>(SETTINGS_PATH, 'settings.json', {})
+        .then((settings) => intentStore.noteCaptureSetting(settings.readMyMindEnabled === true, false))
+        .catch(() => undefined);
+    }
     // restoreConfigBackup writes clis.json directly (the one writer besides mutateRegistryFile).
     if (restored.includes('clis.json')) reloadCliRegistry();
     // The Discord bridge caches discord.json and rewrites nothing from it, so a restore must reach the running bridge.

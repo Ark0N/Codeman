@@ -36,4 +36,6 @@ export interface ConfigPort {
   getTranscriptPath(sessionId: string): string | null;
   /** Read My Mind predictor model: the `readMyMindModel` setting, defaulting to AI_CHECK_MODEL. */
   getReadMyMindModel(): Promise<string>;
+  /** Synced `readMyMindEnabled` app setting (default OFF); gates intent capture. */
+  getReadMyMindEnabled(): Promise<boolean>;
 }
