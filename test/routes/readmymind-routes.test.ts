@@ -267,12 +267,13 @@ describe('POST /api/sessions/:id/readmymind on a Codex session', () => {
     return file;
   }
 
-  function codexSession(): { mode: string; createdAt: number; remote?: unknown; docker?: unknown } {
+  function codexSession() {
     const session = harness.ctx.sessions.get(SESSION_ID) as unknown as {
       mode: string;
       createdAt: number;
       remote?: unknown;
       docker?: unknown;
+      isAdopted?: boolean;
     };
     session.mode = 'codex';
     session.createdAt = T0;
@@ -333,7 +334,7 @@ describe('POST /api/sessions/:id/readmymind on a Codex session', () => {
     expect(get.json().data.intent.recentPrompts).toEqual([]);
   });
 
-  it('reads no rollout for a remote or Docker Codex session, and predicts without it', async () => {
+  it('reads no rollout for a remote, Docker or adopted Codex session, and predicts without it', async () => {
     const predict = vi.spyOn(readMyMindPredictor, 'predict').mockResolvedValue(RESULT);
     const session = codexSession();
     const lookup = setRolloutPath(writeRollout());
@@ -346,8 +347,14 @@ describe('POST /api/sessions/:id/readmymind on a Codex session', () => {
     expect(
       (await harness.app.inject({ method: 'POST', url: `/api/sessions/${SESSION_ID}/readmymind` })).statusCode
     ).toBe(200);
+    session.docker = undefined;
+    session.isAdopted = true;
+    expect(
+      (await harness.app.inject({ method: 'POST', url: `/api/sessions/${SESSION_ID}/readmymind` })).statusCode
+    ).toBe(200);
     expect(lookup).not.toHaveBeenCalled();
-    expect(predict.mock.calls[1][0].prompt).not.toContain('CODEX_ANSWER_MARKER');
+    expect(predict.mock.calls).toHaveLength(3);
+    for (const [input] of predict.mock.calls) expect(input.prompt).not.toContain('CODEX_ANSWER_MARKER');
   });
 
   it('predicts with no rollout found (none owned yet)', async () => {

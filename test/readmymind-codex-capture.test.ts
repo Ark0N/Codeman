@@ -434,6 +434,22 @@ describe('CodexTurnEndCapture', () => {
     expect(codexTurnEndSkipReason(codexSession())).toBeNull();
   });
 
+  it('captures nothing for a session deleted during the lookup', async () => {
+    let live = true;
+    const capture = vi.fn(async () => 1);
+    const runner = new CodexTurnEndCapture({
+      readEnabled: async () => true,
+      rolloutPathFor: async () => {
+        live = false;
+        return '/rollout.jsonl';
+      },
+      isLive: () => live,
+      capture,
+    });
+    expect(await runner.run(codexSession())).toBe('no-session');
+    expect(capture).not.toHaveBeenCalled();
+  });
+
   it('runs one capture per session at a time', async () => {
     let release!: () => void;
     const gate = new Promise<void>((resolve) => (release = resolve));

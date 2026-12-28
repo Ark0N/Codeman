@@ -3366,7 +3366,8 @@ class CodemanApp {
 
   _supportsCodexResponseFiles(sessionId) {
     const mode = this.sessions?.get(sessionId)?.mode;
-    return window.__codemanCliCatalog?.find((entry) => entry.id === mode)?.transcript === 'codex-rollout';
+    const modes = window.__codemanCodexRolloutModes;
+    return Array.isArray(modes) && modes.includes(mode);
   }
 
   /**

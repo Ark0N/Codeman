@@ -8,13 +8,15 @@
  * Port: N/A
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { readFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { WebServer } from '../src/web/server.js';
 import { intentStore } from '../src/intent-store.js';
 import { dataPath } from '../src/config/instance.js';
 
 type Internals = {
   sessions: Map<string, Record<string, unknown>>;
+  cleaningUp: Set<string>;
   readSettings: () => Promise<Record<string, unknown>>;
   codexRolloutPathFor?: (session: unknown, sinceMs?: number) => Promise<string | null>;
   captureCodexIntentPrompts: (id: string) => Promise<void>;
@@ -48,6 +50,30 @@ describe('WebServer Codex intent capture wiring', () => {
     await internals.captureCodexIntentPrompts('cx');
     expect(lookup).toHaveBeenCalledTimes(1);
     expect(lookup).toHaveBeenCalledWith(expect.objectContaining({ id: 'cx' }), 1234);
+  });
+
+  it('sets no rollout mark for a session deleted or closing while its lookup runs', async () => {
+    settings = { readMyMindEnabled: true };
+    intentStore.noteCaptureSetting(true, false, 0);
+    const rollout = join(process.env.HOME!, 'rollout-wiring.jsonl');
+    const line = { timestamp: new Date(5000).toISOString(), type: 'event_msg' };
+    writeFileSync(rollout, `${JSON.stringify({ ...line, payload: { type: 'user_message', message: 'late' } })}\n`);
+    const marks = () => JSON.parse(readFileSync(dataPath('intents.json'), 'utf-8')).rolloutMarks ?? {};
+    const run = async (id: string, during: () => void) => {
+      internals.sessions.set(id, { id, mode: 'codex', workingDir: '/nonexistent/wiring-late', createdAt: 1234 });
+      internals.codexRolloutPathFor = async () => {
+        during();
+        return rollout;
+      };
+      await internals.captureCodexIntentPrompts(id);
+    };
+    await run('late-deleted', () => internals.sessions.delete('late-deleted'));
+    await run('late-closing', () => internals.cleaningUp.add('late-closing'));
+    // The same capture does set the mark for a session that is still there.
+    await run('late-alive', () => {});
+    expect(marks()['late-alive']).toBe(5000);
+    expect(marks()['late-deleted']).toBeUndefined();
+    expect(marks()['late-closing']).toBeUndefined();
   });
 
   it('drops the rollout mark of a session whose record is gone', () => {

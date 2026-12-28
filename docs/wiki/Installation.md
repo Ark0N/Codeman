@@ -97,6 +97,9 @@ the name, `--service` / `--run` / `--no-start` the last one. `--yes` takes every
 `--port <n>` moves Codeman off 3000; the service file and the serve mapping follow it. On an
 existing install, `--port` and `--password` re-run the setup so the service file picks them up,
 and a re-run with `--lan` or `--tailscale` keeps the password the service already has.
+A re-run also keeps the environment variables you added to the service yourself (and, on Linux,
+your own `[Service]` lines), and it first copies the old service file to
+`~/.codeman/service-backup/`. That copy holds the dashboard password, so keep it private.
 `--ai-cli <id>` answers the agent menu that appears when no agent CLI is found, with no
 terminal needed (`--ai-cli claude`, `--ai-cli codex`, ...), and `--ai-cli none` skips it.
 To add an agent later, `install.sh agent codex` installs that one and changes nothing else:
