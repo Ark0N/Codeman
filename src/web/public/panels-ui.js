@@ -4563,8 +4563,8 @@ Object.assign(CodemanApp.prototype, {
     // Markdown is the exception: its raw bytes are source text (or a download),
     // while the overlay shows a rendered document, so it detaches to a file
     // preview tab that renders it with this same code. Native hosts
-    // (`hasHostWindows()`) keep the raw route because older Codeman Desktop
-    // builds only allowlist known popout paths in `popout_kind()`.
+    // (`hasHostWindows()`) keep the raw route: Codeman Desktop opens only the
+    // paths its `popout_kind()` lists, and `/file-preview` is not one of them.
     this.filePreviewDetachUrl =
       MARKDOWN_EXTS.has(ext) && !this.hasHostWindows?.()
         ? this._filePreviewPageUrl(filePath, sessionId, attachmentId, folderFile)
@@ -4883,7 +4883,11 @@ Object.assign(CodemanApp.prototype, {
       name.className = 'folder-grid-name';
       name.textContent = file.name;
       tile.append(thumb, name);
-      tile.onclick = () => this._openFolderGridFile(index);
+      tile.onclick = () => {
+        // In a file preview tab the grid can lie over an open editor.
+        if (this.filePreviewEdit?.dirty && !confirm('Discard unsaved changes?')) return;
+        this._openFolderGridFile(index);
+      };
       body.appendChild(tile);
     });
 
@@ -5127,7 +5131,10 @@ Object.assign(CodemanApp.prototype, {
         const t = ev.target;
         const typing =
           t && (t.isContentEditable || (/^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName) && !t.classList?.contains('xterm-helper-textarea')));
-        if (typing || this.filePreviewEdit) return;
+        // An open editor keeps its keys, except that Escape still closes the grid
+        // lying over it in a file preview tab (the editor stays as it is).
+        const closesGridOverEditor = this.isFilePreviewPage && gridOpen && ev.key === 'Escape';
+        if ((typing || this.filePreviewEdit) && !closesGridOverEditor) return;
         let handled = true;
         if (previewOpen && grid.index !== null && (!gridOpen || !this.isFilePreviewPage) && ev.key === 'ArrowLeft')
           this.stepFolderPreview(-1);

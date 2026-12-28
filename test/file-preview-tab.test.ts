@@ -16,7 +16,8 @@
  *  3. A page flagged `__CODEMAN_FILE_PREVIEW__` never runs the dashboard `init()`
  *     and never loads or writes back the browser-wide input queue.
  *  4. The preview cannot close in its own tab, so "Show folder" opens the folder
- *     grid over it and a file picked in the grid steps the grid aside.
+ *     grid over it and a file picked in the grid steps the grid aside. A tile asks
+ *     before it replaces an unsaved edit, and Escape closes only the grid.
  *  5. A link to a host path opens there, and falls back to the repository's own
  *     folder of that name when the host has no such file, in one history entry.
  *
@@ -329,6 +330,76 @@ describe('file preview tab and the folder grid', () => {
     beforeUnload!(dirtyEvent);
     expect(dirtyEvent.preventDefault).toHaveBeenCalledTimes(1);
     expect(dirtyEvent.returnValue).toBe('');
+  });
+});
+
+describe('unsaved edits under the folder grid of a file preview tab', () => {
+  async function editUnderGrid() {
+    const loaded = await bootPage({ search: '?session=s1&path=docs%2FNOTES.md' });
+    const { app } = loaded;
+    for (const id of [
+      'folderGridOverlay',
+      'folderGridTitle',
+      'folderGridFolders',
+      'folderGridBody',
+      'folderGridFooter',
+    ]) {
+      const el = document.createElement('div');
+      el.id = id;
+      document.body.append(el);
+    }
+    const grid = document.getElementById('folderGridOverlay')!;
+    app.formatFileSize = (n: number) => `${n} B`;
+    app.folderGrid = {
+      path: '/ws/docs',
+      sessionId: 's1',
+      folderId: 'f-1',
+      folders: [],
+      files: [{ name: 'b.md', size: 3, extension: 'md' }],
+      index: null,
+    };
+    dom.window.HTMLElement.prototype.scrollIntoView = () => {};
+    app._renderFolderGrid();
+    grid.classList.add('visible');
+    app._bindFolderGridKeys();
+    app.openFilePreview = vi.fn();
+    app.filePreviewEdit = { dirty: true };
+    const confirmMock = vi.fn(() => false);
+    (loaded.context as { confirm: unknown }).confirm = confirmMock;
+    return { app, grid, confirmMock, tile: document.querySelector<HTMLElement>('.folder-grid-tile')! };
+  }
+
+  it('asks before a tile replaces an unsaved edit', async () => {
+    const { app, confirmMock, tile } = await editUnderGrid();
+    tile.click();
+    expect(confirmMock).toHaveBeenCalledWith('Discard unsaved changes?');
+    expect(app.openFilePreview).not.toHaveBeenCalled();
+
+    confirmMock.mockReturnValue(true);
+    tile.click();
+    expect(app.openFilePreview).toHaveBeenCalledTimes(1);
+
+    app.filePreviewEdit = { dirty: false };
+    tile.click();
+    expect(confirmMock).toHaveBeenCalledTimes(2);
+    expect(app.openFilePreview).toHaveBeenCalledTimes(2);
+  });
+
+  it('closes the grid on Escape and leaves the editor, whose own keys stay untouched', async () => {
+    const { app, grid, confirmMock } = await editUnderGrid();
+    const press = (key: string) => {
+      const ev = new dom.window.KeyboardEvent('keydown', { key, bubbles: true, cancelable: true });
+      document.body.dispatchEvent(ev);
+      return ev.defaultPrevented;
+    };
+    expect(press('ArrowRight')).toBe(false);
+    expect(app.openFilePreview).not.toHaveBeenCalled();
+    expect(press('Escape')).toBe(true);
+    expect(grid.classList.contains('visible')).toBe(false);
+    expect(app.filePreviewEdit).toEqual({ dirty: true });
+    expect(confirmMock).not.toHaveBeenCalled();
+    // With the grid gone, Escape belongs to the editor again.
+    expect(press('Escape')).toBe(false);
   });
 });
 
