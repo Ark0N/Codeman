@@ -24,6 +24,15 @@
  * the first real user message lands near 69 KiB behind it, both measured on
  * codex 0.152.1.
  *
+ * Most rollouts in a real store are never shown (`codex exec` runs and the
+ * threads codex spawns for itself), and the first scan after a restart has to
+ * classify every one of them. So the Past Sessions scan reads a
+ * {@link FIRST_HEAD_BYTES} window first and stops parsing at the
+ * `session_meta` line that marks a rollout internal; only a rollout that window
+ * does not settle is read on to the full head window. The scan keeps the next
+ * head read in flight while it handles the current one
+ * ({@link HEAD_READS_IN_FLIGHT}).
+ *
  * ## Where the prompt text comes from
  *
  * Codex has emitted user input under three shapes, and this reads all of them,
@@ -63,6 +72,17 @@ import { LRUMap } from './utils/lru-map.js';
 /** Covers `session_meta` (~19 KiB) plus the first user message (~69 KiB behind it). */
 const HEAD_BYTES = 131072;
 
+/**
+ * The scan's first read of a rollout it has not classified yet: enough for a
+ * whole `session_meta` line, which is all it takes to leave a rollout out.
+ * Measured on a real store of 3,623 rollouts (codex 0.130 to 0.177), that line
+ * runs 18.9 to 23.4 KiB, so this leaves room for base instructions to grow by
+ * a third. A rollout whose `session_meta` does not fit, or that the line does
+ * not mark internal, is read on to {@link HEAD_BYTES}: a wrong size costs time,
+ * never a row.
+ */
+const FIRST_HEAD_BYTES = 32768;
+
 /** Enough to hold the last few turns' worth of lines without re-reading the file. */
 const TAIL_BYTES = 65536;
 
@@ -82,6 +102,17 @@ const MAX_ROLLOUTS = 400;
  * first row that needed it.
  */
 const MAX_TAIL_READS = 100;
+
+/**
+ * Head reads the Past Sessions scan keeps in flight: the one it is waiting on
+ * and the next one. A head read is mostly open, read and close, each a trip
+ * through libuv's threadpool (4 workers by default, shared with every other
+ * `fs`, `dns.lookup` and `crypto` call), so overlapping two cut the first scan
+ * of a real store by about a third. Two and not more: a `CODEX_HOME` on a mount
+ * that stopped answering holds one worker per read in flight, and a wider
+ * window gained little more (measured with 3 and 4).
+ */
+const HEAD_READS_IN_FLIGHT = 2;
 
 /** Directory nesting under `sessions/` is year/month/day; stop well past that. */
 const MAX_WALK_DEPTH = 5;
@@ -209,6 +240,37 @@ async function readHead(path: string, bytes: number): Promise<string> {
 }
 
 /**
+ * The identity the Past Sessions scan needs, in as few bytes as settle it.
+ *
+ * Reads {@link FIRST_HEAD_BYTES} first. When `session_meta` there already
+ * marks the rollout internal, that is the answer: the scan leaves such a
+ * rollout out on that verdict alone, and no later line can undo it (every
+ * field is first-wins). Otherwise the read goes on to {@link HEAD_BYTES} from
+ * where it stopped, and the whole window is parsed as `readHead()` +
+ * `parseIdentity()` would.
+ */
+async function readScanIdentity(path: string): Promise<RolloutIdentity> {
+  const fh = await open(path, 'r').catch(() => null);
+  if (!fh) return parseIdentity('');
+  try {
+    const buf = Buffer.alloc(HEAD_BYTES);
+    const first = await fh.read(buf, 0, FIRST_HEAD_BYTES, 0);
+    let length = first.bytesRead;
+    if (length === FIRST_HEAD_BYTES) {
+      const identity = parseIdentity(buf.subarray(0, length).toString('utf-8'), { stopWhenInternal: true });
+      if (identity.threadId && isInternalRollout(identity)) return identity;
+      const rest = await fh.read(buf, length, HEAD_BYTES - length, length);
+      length += rest.bytesRead;
+    }
+    return parseIdentity(buf.subarray(0, length).toString('utf-8'), { stopWhenInternal: true });
+  } catch {
+    return parseIdentity('');
+  } finally {
+    await fh.close().catch(() => {});
+  }
+}
+
+/**
  * Read at most `bytes` from the end of a file, dropping the leading partial
  * line so every line handed back parses.
  */
@@ -248,11 +310,24 @@ function asPreview(text: string): string {
   return flat.length > 200 ? `${flat.slice(0, 200)}…` : flat;
 }
 
-/** Parse a head window into the facts about a rollout that never change. */
-function parseIdentity(head: string): RolloutIdentity {
+/**
+ * Parse a head window into the facts about a rollout that never change.
+ *
+ * With `stopWhenInternal`, parsing ends at the `session_meta` line that marks
+ * the rollout internal ({@link isInternalRollout}), and the identity comes back
+ * without `firstPrompt`. Only the Past Sessions scan asks for that: it drops
+ * such a rollout on the verdict alone. Every field is first-wins, so no later
+ * line could have made it a row. Parsing the rest of the window was most of a
+ * head's cost, since a real store is mostly rollouts that are left out.
+ */
+function parseIdentity(head: string, opts: { stopWhenInternal?: boolean } = {}): RolloutIdentity {
   const out: RolloutIdentity = {};
   let fallback: string | undefined;
-  for (const line of head.split('\n')) {
+  for (let start = 0; start < head.length; ) {
+    const nl = head.indexOf('\n', start);
+    const end = nl === -1 ? head.length : nl;
+    const line = head.slice(start, end);
+    start = end + 1;
     if (!line) continue;
     let entry: {
       type?: string;
@@ -285,6 +360,7 @@ function parseIdentity(head: string): RolloutIdentity {
       out.threadSource ??= subagent ? 'subagent' : p.thread_source;
       if (typeof source === 'string') out.sessionSource ??= source;
       out.originator ??= p.originator;
+      if (opts.stopWhenInternal && out.threadId && isInternalRollout(out)) return out;
     } else if (entry.type === 'turn_context' && p) {
       out.cwd ??= p.cwd;
     }
@@ -357,13 +433,27 @@ export async function scanCodexSessionsHistory(): Promise<CodexHistorySession[]>
   const files = await listRollouts(codexSessionsRoot());
   const out: CodexHistorySession[] = [];
 
-  for (const file of files) {
+  // Head reads started ahead of the loop, by index. A read the loop never gets
+  // to (the row cap was reached first) settles on its own: it never rejects.
+  const ahead = new Map<number, Promise<RolloutIdentity>>();
+  let nextAhead = 0;
+  const needsHead = (path: string) => !internalRollouts.get(path) && !identityCache.get(path);
+
+  for (let i = 0; i < files.length; i++) {
+    const file = files[i];
     if (out.length >= MAX_ROLLOUTS) break;
+
+    for (const end = Math.min(files.length, i + HEAD_READS_IN_FLIGHT); nextAhead < end; nextAhead++) {
+      const path = files[nextAhead].path;
+      if (needsHead(path)) ahead.set(nextAhead, readScanIdentity(path));
+    }
+    const started = ahead.get(i);
+    ahead.delete(i);
 
     if (internalRollouts.get(file.path)) continue;
     let identity = identityCache.get(file.path);
     if (!identity) {
-      identity = parseIdentity(await readHead(file.path, HEAD_BYTES));
+      identity = await (started ?? readScanIdentity(file.path));
       if (identity.threadId && isInternalRollout(identity)) {
         internalRollouts.set(file.path, true);
         continue;
