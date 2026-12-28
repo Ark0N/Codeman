@@ -59,6 +59,13 @@ describe('xterm private-API dependency guard', () => {
     ).toBe(VERIFIED_XTERM_VERSION);
   });
 
+  it('still ships the OSC 8 provider fields used for terminal gesture hit-testing', () => {
+    const bundle = readFileSync(resolve(root, 'node_modules/@xterm/xterm/lib/xterm.js'), 'utf8');
+    for (const name of ['_linkProviderService', 'linkProviders', 'OscLinkProvider']) {
+      expect(bundle).toContain(name);
+    }
+  });
+
   // terminal-keycode229-recovery.js swaps in an edit-based replacement for xterm's
   // CompositionHelper._handleAnyTextareaChanges (Android autocorrect = delete + insert, which xterm's
   // append-only diff duplicates). It reaches `_compositionHelper`, `_coreService`, `_isComposing`,
