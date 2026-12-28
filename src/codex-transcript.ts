@@ -51,8 +51,9 @@
  *
  * ## Reboot restore
  *
- * `resolveCodexPaneThreads()` reuses the same listing, head reader, parser and
- * identity cache to name the thread each dead codex pane was holding, exactly or
+ * `resolveCodexPaneThreads()` reuses the same listing, parser and identity cache
+ * (but reads the full head through `readHead()`, not the scan's
+ * `readScanIdentity()`) to name the thread each dead codex pane was holding, exactly or
  * not at all, for `planRebootRestore()`.
  *
  * @module codex-transcript
@@ -104,13 +105,15 @@ const MAX_ROLLOUTS = 400;
 const MAX_TAIL_READS = 100;
 
 /**
- * Head reads the Past Sessions scan keeps in flight: the one it is waiting on
+ * Head reads ONE Past Sessions scan keeps in flight: the one it is waiting on
  * and the next one. A head read is mostly open, read and close, each a trip
  * through libuv's threadpool (4 workers by default, shared with every other
  * `fs`, `dns.lookup` and `crypto` call), so overlapping two cut the first scan
  * of a real store by about a third. Two and not more: a `CODEX_HOME` on a mount
  * that stopped answering holds one worker per read in flight, and a wider
- * window gained little more (measured with 3 and 4).
+ * window gained little more (measured with 3 and 4). This is per scan, not per
+ * server: every `/api/sessions/unified` request starts its own scan, so
+ * overlapping scans add up.
  */
 const HEAD_READS_IN_FLIGHT = 2;
 
@@ -434,7 +437,8 @@ export async function scanCodexSessionsHistory(): Promise<CodexHistorySession[]>
   const out: CodexHistorySession[] = [];
 
   // Head reads started ahead of the loop, by index. A read the loop never gets
-  // to (the row cap was reached first) settles on its own: it never rejects.
+  // to (the row cap was reached first) or no longer needs (an overlapping scan
+  // classified that rollout meanwhile) settles on its own: it never rejects.
   const ahead = new Map<number, Promise<RolloutIdentity>>();
   let nextAhead = 0;
   const needsHead = (path: string) => !internalRollouts.get(path) && !identityCache.get(path);
