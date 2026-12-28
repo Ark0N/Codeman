@@ -10899,14 +10899,14 @@ class CodemanApp {
         const { parsedAt: cacheParsedAt } = await this.chunkedTerminalWrite(
           cachedBuffer,
           TERMINAL_CHUNK_SIZE,
-          bufferLoadOwner
+          bufferLoadOwner,
+          { keepOpen: true } // keep live output gated until the fetch settles
         );
         cacheResetAndParseMs = cacheParsedAt - cacheReplayStartedAt;
         if (this._isStaleSelect(selectGen)) {
           this._clearTerminalLoadState(sessionId, selectGen);
           return;
         }
-        this._beginBufferLoad(bufferLoadOwner); // keep live output gated until the fetch settles
         this.terminal.scrollToBottom();
         _crashDiag.log('CACHE_DONE');
       } else if (sessionIsBusy || session?.mode === 'shell') {

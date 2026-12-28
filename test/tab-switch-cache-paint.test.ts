@@ -244,8 +244,10 @@ describe('a tab switch over a real terminal', () => {
         opts?: object
       ) {
         replays.push(buffer);
-        await write(buffer);
+        // The shipped method finishes the load once the bytes are queued, before the parse.
+        const parsed = write(buffer);
         this._finishBufferLoad(owner, opts);
+        await parsed;
         return { parsedAt: performance.now(), bufferLength: buffer.length, completed: true };
       }),
     });
@@ -550,6 +552,32 @@ describe('a tab switch over a real terminal', () => {
     expect(h.errors).toEqual([]);
     expect(h.resets()).toBe(1);
     expect(h.screen()).toEqual(['A: prompt', '> z']);
+  });
+
+  it('output that arrives while the cache paint is still parsing does not outlive an unchanged capture', async () => {
+    const h = makeHarness();
+    h.panes.set('A', 'A: prompt\r\n> ');
+    h.panes.set('B', 'B: other tab\r\n');
+    await h.select('A');
+    await h.select('B');
+    const live = (data: string) => (h.app._onSessionTerminal as Function).call(h.app, { id: 'A', data });
+    const paint = h.app.chunkedTerminalWrite as ReturnType<typeof vi.fn>;
+    const shipped = paint.getMockImplementation()!;
+    paint.mockImplementationOnce(function (this: unknown, ...args: unknown[]) {
+      const done = shipped.apply(this, args);
+      live('HINT'); // the pane draws a hint before xterm has parsed the paint
+      return done;
+    });
+    const capture = h.app._fetchTerminalCapture as ReturnType<typeof vi.fn>;
+    const fetchCapture = capture.getMockImplementation()!;
+    capture.mockImplementationOnce(async (url: string) => {
+      live('\r\x1b[K> '); // and takes it away again before the capture
+      await new Promise((r) => setTimeout(r, 5));
+      return fetchCapture(url);
+    });
+    await h.select('A');
+    expect(h.errors).toEqual([]);
+    expect(h.screen()).toEqual(['A: prompt', '> ']);
   });
 
   it('a cache paint whose fetch fails still lets live output through afterwards', async () => {

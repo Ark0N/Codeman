@@ -5186,7 +5186,7 @@ Object.assign(CodemanApp.prototype, {
    * @param {string} buffer - The full terminal buffer to write
    * @param {number} chunkSize - Size of each chunk (default 32KB)
    * @param {string} [loadOwner] - Load token to finish under
-   * @param {{ flushQueued?: boolean, since?: number }} [finishOpts] - Passed to
+   * @param {{ flushQueued?: boolean, since?: number, keepOpen?: boolean }} [finishOpts] - Passed to
    *   `_finishBufferLoad`. This method ends the load for every non-empty buffer,
    *   so a caller that wants the queue replayed has to say so HERE; the call in
    *   `selectSession` only runs when the write was skipped entirely.
@@ -5321,14 +5321,16 @@ Object.assign(CodemanApp.prototype, {
    * After unblocking, new SSE/WS events deliver subsequent output normally.
    *
    * @param {string} [owner] Load token from `_beginBufferLoad`; a stale owner is a no-op.
-   * @param {{ flushQueued?: boolean, since?: number }} [opts] When `flushQueued`
+   * @param {{ flushQueued?: boolean, since?: number, keepOpen?: boolean }} [opts] When `flushQueued`
    *   is true, replay queued events whose arrival timestamp is at or after
-   *   `since` (default 0, meaning the whole queue).
+   *   `since` (default 0, meaning the whole queue). When `keepOpen` is true the
+   *   load stays open and its queue is kept: a cache paint is not the end of its load.
    */
   _finishBufferLoad(owner, opts) {
     if (owner !== undefined && this._bufferLoadOwner !== owner) {
       return false;
     }
+    if (opts?.keepOpen) return false;
     const queued = this._loadBufferQueue;
     this._isLoadingBuffer = false;
     this._loadBufferQueue = null;
