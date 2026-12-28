@@ -127,24 +127,29 @@ describe('collectWorkspaceSignals', () => {
     mkdirSync(lib);
     mkdirSync(main);
     git(lib, 'init', '-b', 'main');
-    git(lib, 'commit', '--allow-empty', '-m', 'lib');
+    writeFileSync(join(lib, 'a.txt'), 'one');
+    git(lib, 'add', 'a.txt');
+    git(lib, 'commit', '-m', 'lib');
     git(main, 'init', '-b', 'main');
     git(main, 'submodule', 'add', lib, 'sub');
     git(main, 'commit', '-m', 'with submodule');
-    const plant = (repo: string, marker: string) => {
-      const script = join(dir, `${marker}.sh`);
-      writeFileSync(script, `#!/bin/sh\ntouch '${join(dir, marker)}'\n`, { mode: 0o755 });
-      git(repo, 'config', 'core.fsmonitor', script);
-      return join(dir, marker);
+    // fsmonitor in the repository itself, a clean filter in the submodule's own git folder.
+    const script = (marker: string): string => {
+      const file = join(dir, `${marker}.sh`);
+      writeFileSync(file, `#!/bin/sh\ntouch '${join(dir, marker)}'\ncat\n`, { mode: 0o755 });
+      return file;
     };
-    const ranInMain = plant(main, 'main-ran');
-    const ranInSub = plant(join(main, 'sub'), 'sub-ran');
-    writeFileSync(join(main, 'sub', 'new.txt'), 'x');
+    const ran = () => [existsSync(join(dir, 'fsmonitor-ran')), existsSync(join(dir, 'filter-ran'))];
+    const sub = join(main, 'sub');
+    git(main, 'config', 'core.fsmonitor', script('fsmonitor-ran'));
+    git(sub, 'config', 'filter.planted.clean', script('filter-ran'));
+    writeFileSync(join(sub, '.gitattributes'), '* filter=planted\n');
+    writeFileSync(join(sub, 'a.txt'), 'two');
 
     expect((await collectWorkspaceSignals(main))?.branch).toBe('main');
-    expect([existsSync(ranInMain), existsSync(ranInSub)]).toEqual([false, false]);
-    // The plants work: plain git status starts them.
+    expect(ran()).toEqual([false, false]);
+    // The plants work: plain git status starts both.
     git(main, 'status', '--short');
-    expect([existsSync(ranInMain), existsSync(ranInSub)]).toEqual([true, true]);
+    expect(ran()).toEqual([true, true]);
   });
 });
