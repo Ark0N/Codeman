@@ -16,7 +16,10 @@
  *   3. detach opens the URL, severs opener, and closes the overlay,
  *   4. a blocked pop-up (window.open → null) keeps the overlay up and toasts,
  *   5. closing the preview disarms the button (no stale URL for the next file),
- *   6. copy with no text buffer toasts instead of the old dead-button silence.
+ *   6. copy with no text buffer toasts instead of the old dead-button silence,
+ *   7. a Markdown file detaches to a file preview tab (`/file-preview`) that
+ *      renders it, carrying the overlay's own source (path, attachment id or
+ *      folder grant), under the base path; every other text file keeps its raw route.
  *
  * Loaded via `vm` against a stub app, same harness style as
  * file-preview-media.test.ts (no jsdom).
@@ -30,7 +33,19 @@ import { describe, expect, it, vi } from 'vitest';
 const PUBLIC = resolve(import.meta.dirname, '../src/web/public');
 const panelsJs = readFileSync(resolve(PUBLIC, 'panels-ui.js'), 'utf8');
 
-function loadApp() {
+/** What the file routes answer for a text file: file-content JSON, or the raw bytes by id. */
+const textFetch = vi.fn(async (url: string) => ({
+  ok: true,
+  status: 200,
+  text: async () => '# Title\n',
+  json: async () => ({
+    success: true,
+    data: { content: '# Title\n', totalLines: 1, size: 8, truncated: false, extension: 'md' },
+  }),
+  url,
+}));
+
+function loadApp(base = '') {
   const CodemanApp = function CodemanApp(this: unknown) {} as unknown as new () => Record<string, unknown>;
   const windowStub: Record<string, unknown> = { addEventListener: vi.fn(), open: vi.fn() };
   const context = vm.createContext({
@@ -39,7 +54,7 @@ function loadApp() {
     localStorage: { getItem: () => null, setItem: () => {}, removeItem: () => {} },
     escapeHtml: (s: string) => String(s),
     // Reverse-proxy route builder from constants.js (not loaded here); identity at root.
-    CodemanBase: { base: '', url: (p: string) => p },
+    CodemanBase: { base, url: (p: string) => base + p },
     // Also from constants.js: no file in this suite renders as an HTML page.
     rendersAsPage: () => false,
     document: { getElementById: () => null, addEventListener: vi.fn() },
@@ -47,9 +62,7 @@ function loadApp() {
     setTimeout,
     clearTimeout,
     confirm: () => true,
-    fetch: () => {
-      throw new Error('fetch not stubbed');
-    },
+    fetch: textFetch,
   });
   vm.runInContext(panelsJs, context, { filename: 'panels-ui.js' });
 
@@ -81,6 +94,7 @@ function loadApp() {
   app._resetFilePreviewEdit = () => {};
   app._isExternalPreviewPath = () => false;
   app.showToast = vi.fn();
+  app._renderFilePreviewText = vi.fn();
   app.filePreviewContent = '';
   return { app, body, overlay, detachBtn, windowStub };
 }
@@ -104,6 +118,63 @@ describe('file viewer detach button', () => {
 
     await app.openFilePreview('/tmp/scan.pdf', 's1', 'att-2');
     expect(app.filePreviewDetachUrl).toBe('/api/sessions/s1/attachments/att-2/raw');
+  });
+
+  // Markdown renders as a document in the overlay; its raw bytes are source
+  // text (or a download), so it detaches to a file preview tab instead, naming
+  // the source the overlay already resolved, never a new one.
+  it('detaches a workspace markdown file to a file preview tab', async () => {
+    const { app, detachBtn } = loadApp();
+
+    await app.openFilePreview('docs/READ ME.md', 's1');
+    expect(app.filePreviewDetachUrl).toBe('/file-preview?session=s1&path=docs%2FREAD%20ME.md');
+    expect(detachBtn.hidden).toBe(false);
+
+    await app.openFilePreview('/ws/notes.markdown', 's1');
+    expect(app.filePreviewDetachUrl).toBe('/file-preview?session=s1&path=%2Fws%2Fnotes.markdown');
+  });
+
+  it('keeps the attachment id or the folder grant of a markdown preview read by id', async () => {
+    const { app } = loadApp();
+
+    await app.openFilePreview('/tmp/plan.md', 's1', 'att-1');
+    expect(app.filePreviewDetachUrl).toBe('/file-preview?session=s1&path=%2Ftmp%2Fplan.md&attachment=att-1');
+
+    await app.openFilePreview('/srv/docs/a&b.md', 's1', null, { folderFile: { folderId: 'f-9', name: 'a&b.md' } });
+    expect(app.filePreviewDetachUrl).toBe(
+      '/file-preview?session=s1&path=%2Fsrv%2Fdocs%2Fa%26b.md&folder=f-9&name=a%26b.md'
+    );
+  });
+
+  it('builds the file preview tab URL under the reverse-proxy base path', async () => {
+    const { app } = loadApp('/codeman');
+
+    await app.openFilePreview('README.md', 's1');
+    expect(app.filePreviewDetachUrl).toBe('/codeman/file-preview?session=s1&path=README.md');
+  });
+
+  it('keeps the raw route for markdown under a native host window opener', async () => {
+    const { app } = loadApp();
+    app.hasHostWindows = () => true;
+
+    await app.openFilePreview('README.md', 's1');
+    expect(app.filePreviewDetachUrl).toBe('/api/sessions/s1/file-raw?path=README.md');
+
+    await app.openFilePreview('/tmp/plan.md', 's1', 'att-1');
+    expect(app.filePreviewDetachUrl).toBe('/api/sessions/s1/attachments/att-1/raw');
+
+    await app.openFilePreview('/srv/docs/a.md', 's1', null, { folderFile: { folderId: 'f-9', name: 'a.md' } });
+    expect(app.filePreviewDetachUrl).toBe('/api/sessions/s1/folders/f-9/files/a.md/raw');
+  });
+
+  it('leaves every other text file on its raw route', async () => {
+    const { app } = loadApp();
+
+    await app.openFilePreview('src/app.ts', 's1');
+    expect(app.filePreviewDetachUrl).toBe('/api/sessions/s1/file-raw?path=src%2Fapp.ts');
+
+    await app.openFilePreview('/tmp/log.txt', 's1', 'att-3');
+    expect(app.filePreviewDetachUrl).toBe('/api/sessions/s1/attachments/att-3/raw');
   });
 
   it('opens the URL, severs opener, and closes the overlay on detach', () => {

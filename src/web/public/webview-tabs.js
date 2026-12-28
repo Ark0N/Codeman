@@ -105,9 +105,11 @@ Object.assign(CodemanApp.prototype, {
   /**
    * Take a link the device cannot reach and open it through a proxied web tab.
    * Returns true when it took the link; false leaves the caller's own opening
-   * path (window.open, an anchor's default) untouched.
+   * path (window.open, an anchor's default) untouched. A file preview tab has
+   * no tab strip to open a web tab in, so there a link keeps its own default.
    */
   openLinkThroughWebTabIfLoopback(rawUrl) {
+    if (this.isFilePreviewPage) return false;
     if (!linkNeedsWebTabProxy(rawUrl, window.location?.hostname)) return false;
     void this.openUrlInWebTab(rawUrl);
     return true;

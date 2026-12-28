@@ -71,6 +71,7 @@ export const BROWSER_TEST_GLOBS = [
   'test/home-breakpoint-swap.browser.test.ts',
   'test/log-viewer-reconnect.browser.test.ts',
   'test/terminal-osc8-links.browser.test.ts',
+  'test/file-preview-tab.browser.test.ts',
 ];
 
 /**
