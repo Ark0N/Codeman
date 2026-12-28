@@ -525,6 +525,19 @@ describe('Codex terminal response link matching', () => {
     ).toBe('/mnt/c/work/clips/my clip.wav');
   });
 
+  it('skips a pasted prompt without link syntax, and still reads the other link forms', () => {
+    const app = appForTranscript();
+    const render = vi.spyOn(app, '_renderMarkdown');
+    const find = (text: string) =>
+      app._findCodexResponseFile([{ role: 'user', text }], 'my clip.wav', 'codex-session', true);
+    // Names the file and holds escapes, so only the missing link syntax can skip it.
+    expect(find('{"path": "C:\\\\clips\\\\my clip.wav", "note": "a &amp; b"}')).toBeNull();
+    expect(render).not.toHaveBeenCalled();
+    const path = '/mnt/c/work/clips/my clip.wav';
+    expect(find(`[clip][1]\n\n[1]: <${path}>`)).toBe(path);
+    expect(find('<file:///mnt/c/work/clips/my%20clip.wav>')).toBe(path);
+  });
+
   it('treats matching user and assistant sidebar links as one path and conflicting ones as ambiguous', () => {
     const app = appForTranscript();
     const path = '/mnt/c/work/clips/clip-0002.wav';

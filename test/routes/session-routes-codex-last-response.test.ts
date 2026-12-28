@@ -286,6 +286,8 @@ describe('GET /api/sessions/:id/last-response (codex)', () => {
         legacyUserMsg('# AGENTS.md instructions for the workspace'),
         legacyUserMsg('<environment_context>\n<cwd>/somewhere</cwd>'),
         eventUserMsg('<user_instructions>be nice</user_instructions>'),
+        legacyUserMsg('<skill>\n<name>docs</name>\nRead [the guide](references/guide.md).\n</skill>'),
+        legacyUserMsg('<subagent_notification>\n{"status":"done"}\n</subagent_notification>'),
         legacyUserMsg('real question'),
         assistantMsg('real answer'),
       ],
