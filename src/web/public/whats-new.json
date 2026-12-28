@@ -1,13 +1,13 @@
 {
-  "version": "1.53.0",
+  "version": "1.54.0",
   "highlights": [
-    "The chat view gets a message box (#872, opt-in)",
-    "Antigravity limits in the plan usage chip (#870)",
-    "Reboot restore offers Codex sessions (#893)",
-    "Resume reattaches a detached Docker session (#884)",
-    "Home lists your open sessions on tablets and unfolded foldables (#888)",
-    "A root server with `IS_SANDBOX=1` keeps your Startup Mode (#897)",
-    "Resume errors are shown (#883)",
-    "Past Sessions leaves out Codex threads nobody resumes (#882)"
+    "Rename, new folder and upload in the Files panel (#895, #896)",
+    "Slash commands in the chat view (#900, opt-in)",
+    "An outline, a reading view and a preview tab for Markdown files (#916, #918)",
+    "Read My Mind works on Codex sessions (#894, opt-in)",
+    "Retitle a session from its conversation (#920, experimental, opt-in)",
+    "Unchanged tabs switch without a flash (#889)",
+    "AI checks move off a model that retires on 22 January (#915)",
+    "A case no longer pins the 1M Opus model by default (#910)"
   ]
 }
