@@ -122,7 +122,7 @@ async function readOpenedSmallFile(path: string): Promise<string | null> {
 }
 
 /** What `<dir>/.git` says: a linked worktree's root, a boundary the walk must stop at, or nothing. */
-async function classifyDotGit(dir: string): Promise<'worktree' | 'stop' | 'none'> {
+export async function classifyDotGit(dir: string): Promise<'worktree' | 'stop' | 'none'> {
   const dotGit = join(dir, '.git');
   const kind = await probePathKind(dotGit);
   if (kind === 'absent') return 'none';

@@ -108,6 +108,18 @@ describe('Files panel rename and new folder (real fs)', () => {
       expect(readFileSync(join(workDir, name), 'utf8')).toBe('a');
     });
 
+    it.each(['EPERM', 'ENOSYS'])('renames a file where link() answers %s (no hard links)', async (code) => {
+      writeFileSync(join(workDir, 'a.txt'), 'a');
+      const spy = vi.spyOn(fsp, 'link').mockRejectedValue(Object.assign(new Error(code), { code }));
+      try {
+        expect((await rename('a.txt', 'b.txt')).statusCode).toBe(200);
+        expect(spy).toHaveBeenCalled();
+      } finally {
+        spy.mockRestore();
+      }
+      expect(readdirSync(workDir)).toEqual(['b.txt']);
+    });
+
     describe('never replaces what is at the new name', () => {
       it('refuses an existing file with 409 and leaves both', async () => {
         writeFileSync(join(workDir, 'a.txt'), 'a');
@@ -402,6 +414,37 @@ describe('Files panel rename and new folder (real fs)', () => {
       expect(readdirSync(workDir).sort()).toEqual(['feat', 'tools']);
     });
 
+    it('renames a repository that holds a submodule, whose .git is a file too', async () => {
+      mkdirSync(join(workDir, 'app', '.git', 'modules', 'vendor', 'lib'), { recursive: true });
+      mkdirSync(join(workDir, 'app', 'vendor', 'lib'), { recursive: true });
+      writeFileSync(join(workDir, 'app', 'vendor', 'lib', '.git'), 'gitdir: ../../.git/modules/vendor/lib\n');
+
+      expect((await rename('app', 'app2')).statusCode).toBe(200);
+      expect(existsSync(join(workDir, 'app2', 'vendor', 'lib', '.git'))).toBe(true);
+    });
+
+    it('sees a session that starts in the folder while the scan runs', async () => {
+      mkdirSync(join(workDir, 'proj', 'src'), { recursive: true });
+      const realReaddir = fsp.readdir.bind(fsp) as (...a: unknown[]) => Promise<unknown>;
+      const spy = vi.spyOn(fsp, 'readdir').mockImplementation((async (...args: unknown[]) => {
+        if (resolve(String(args[0])) === join(workDir, 'proj', 'src')) {
+          const s = createMockSession('late');
+          Object.assign(s, { name: 'late-tab', workingDir: join(workDir, 'proj') });
+          harness.ctx.sessions.set('late', s);
+        }
+        return realReaddir(...args);
+      }) as never);
+      try {
+        const res = await rename('proj', 'proj2');
+        expect(harness.ctx.sessions.has('late')).toBe(true);
+        expect(res.statusCode).toBe(409);
+        expect(res.json().error).toContain('late-tab');
+        expect(existsSync(join(workDir, 'proj'))).toBe(true);
+      } finally {
+        spy.mockRestore();
+      }
+    });
+
     it('still renames a repository (a .git folder) and a worktree deeper than the scan reaches', async () => {
       mkdirSync(join(workDir, 'repo', '.git'), { recursive: true });
       mkdirSync(join(workDir, 'deep', 'a', 'b', 'c', 'd'), { recursive: true });
@@ -681,7 +724,7 @@ describe('Files panel rename and new folder (real fs)', () => {
   describe('user-chosen folders are read bounded (#516)', () => {
     // A mount that stopped answering: the call never settles until the test lets it go.
     const released: Array<() => void> = [];
-    const hangFor = (method: 'realpath' | 'stat', dir: string) => {
+    const hangFor = (method: 'realpath' | 'stat' | 'readdir', dir: string) => {
       const real = fsp[method].bind(fsp) as (...a: unknown[]) => Promise<unknown>;
       return vi.spyOn(fsp, method).mockImplementation(((...args: unknown[]) => {
         if (resolve(String(args[0])) === dir) return new Promise((done) => released.push(() => done(dir)));
@@ -752,6 +795,17 @@ describe('Files panel rename and new folder (real fs)', () => {
       hangFor('realpath', sibling);
 
       expect((await answersWithin(rename('a.txt', 'b.txt'), 5000)).statusCode).toBe(200);
+    });
+
+    it('renames a folder that holds a mount which stopped answering, without reading it', async () => {
+      const nas = join(workDir, 'mnt', 'nas');
+      mkdirSync(nas, { recursive: true });
+      hangFor('stat', nas);
+      const readdir = hangFor('readdir', nas);
+
+      expect((await answersWithin(rename('mnt', 'mounts'), 5000)).statusCode).toBe(200);
+      expect(readdir.mock.calls.some((c) => resolve(String(c[0])) === nas)).toBe(false);
+      expect(existsSync(join(workDir, 'mounts', 'nas'))).toBe(true);
     });
 
     it("skips a remote or Docker session's CLAUDE_CONFIG_DIR, which is not a folder on this host", async () => {

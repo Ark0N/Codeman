@@ -94,7 +94,7 @@ import {
 } from '../route-helpers.js';
 import type { FastifyRequest } from 'fastify';
 import type { SessionAttachmentHistoryItem, SessionRemote, SessionState } from '../../types/session.js';
-import type { LiveWorktree } from '../../live-worktree.js';
+import { classifyDotGit, type LiveWorktree } from '../../live-worktree.js';
 import {
   RemoteFileAccessError,
   remoteCreateReadStream,
@@ -855,6 +855,9 @@ async function lstatNamedEntry(
   return named;
 }
 
+/** What `link()` answers on a filesystem without hard links (some FUSE ones say ENOSYS), or past the link limit. */
+const NO_HARD_LINK_CODES: ReadonlySet<string> = new Set(['EPERM', 'ENOTSUP', 'EOPNOTSUPP', 'EMLINK', 'ENOSYS']);
+
 /**
  * Rename `from` to `to` in the same folder WITHOUT replacing anything at `to`. POSIX `rename()`
  * silently replaces a file, and an empty folder for a folder, and Node has no RENAME_NOREPLACE,
@@ -896,8 +899,8 @@ async function renameNoReplace(
     } catch (err) {
       const code = (err as NodeJS.ErrnoException).code;
       if (code === 'EEXIST') return 'exists';
-      if (code !== 'EPERM' && code !== 'ENOTSUP' && code !== 'EOPNOTSUPP' && code !== 'EMLINK') throw err;
-      // No hard links here (FAT, some network mounts): the checked rename below.
+      if (!NO_HARD_LINK_CODES.has(code ?? '')) throw err;
+      // No hard links here (FAT, FUSE, some network mounts): the checked rename below.
       if (await fs.lstat(to).catch(() => undefined)) return 'exists';
       await fs.rename(from, to);
       return 'renamed';
@@ -932,9 +935,13 @@ const LINKED_WORKTREE_SCAN_MAX_DIRS = 256;
  * main repository's `.git/worktrees/<id>`), or holds one within `LINKED_WORKTREE_SCAN_DEPTH`
  * levels: the move would leave `gitdir` in that record naming the old path, git then reports the
  * worktree prunable, and a later `git worktree prune` deletes the record the moved folder needs.
+ * `classifyDotGit()` tells it from a submodule, whose `.git` is a file too and whose repository
+ * can be renamed without harm.
  * Symbolic links are not followed, `.git` folders and `node_modules` are not entered, and past
  * `LINKED_WORKTREE_SCAN_MAX_DIRS` folders read the scan stops without refusing (documented).
- * The folder is inside the probed workspace, like every other entry these routes touch.
+ * The folder itself was already read by the caller; a mount BELOW it that stopped answering is
+ * another matter, so every folder under it is probed first (#516, as `readWalkFolder()` does) and
+ * anything but `directory` is skipped.
  */
 async function refuseLinkedWorktreeFolder(folder: string): Promise<void> {
   let read = 0;
@@ -944,9 +951,10 @@ async function refuseLinkedWorktreeFolder(folder: string): Promise<void> {
     for (const dir of level) {
       if (read >= LINKED_WORKTREE_SCAN_MAX_DIRS) return;
       read++;
+      if (dir !== folder && (await probePathKind(dir)) !== 'directory') continue;
       const entries = await fs.readdir(dir, { withFileTypes: true }).catch(() => []);
       for (const entry of entries) {
-        if (entry.name === '.git' && entry.isFile()) {
+        if (entry.name === '.git' && entry.isFile() && (await classifyDotGit(dir)) === 'worktree') {
           throwRouteError(
             409,
             ApiErrorCode.CONFLICT,
@@ -2739,6 +2747,9 @@ export function registerFileRoutes(app: FastifyInstance, ctx: SessionPort & Even
     if (target.resolvedPath === resolvedPath) {
       throwRouteError(400, ApiErrorCode.INVALID_INPUT, 'The new name is the same as the old one');
     }
+    // Before the folder-in-use check, not after it: the scan can take a while, and a session that
+    // starts in the folder meanwhile must still be seen.
+    if (folder) await refuseLinkedWorktreeFolder(resolvedPath);
     // Host state and folders in use: the source (for a folder, also what is under it) and the
     // new name, so nothing moves out of or into Codeman's data dir or Claude's config dir.
     await refuseOccupiedFileTarget(
@@ -2755,7 +2766,6 @@ export function registerFileRoutes(app: FastifyInstance, ctx: SessionPort & Even
       { verb: 'Renaming' },
       { movesFolder: folder }
     );
-    if (folder) await refuseLinkedWorktreeFolder(resolvedPath);
     let outcome: 'renamed' | 'exists';
     try {
       outcome = await renameNoReplace(resolvedPath, target.resolvedPath, source);
