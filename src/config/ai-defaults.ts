@@ -13,7 +13,24 @@
 // ============================================================================
 
 /** Default model for AI idle and plan checkers */
-export const AI_CHECK_MODEL = 'claude-opus-4-5-20251101';
+export const AI_CHECK_MODEL = 'claude-opus-5-5';
+
+/**
+ * Earlier defaults for AI_CHECK_MODEL. Respawn configs are saved per session with
+ * the model in them, so a session saved by an earlier version still names one of
+ * these after the default moves on. Anthropic retires claude-opus-4-5-20251101 (and
+ * its undated alias claude-opus-4-5) on 22 Jan 2027, after which `claude -p` exits
+ * with an error for it and the checkers turn themselves off.
+ */
+export const RETIRED_AI_CHECK_MODELS: readonly string[] = ['claude-opus-4-5-20251101', 'claude-opus-4-5'];
+
+/**
+ * A saved checker model, or undefined when it is one of RETIRED_AI_CHECK_MODELS, so
+ * that callers fall back to AI_CHECK_MODEL as if nothing had been saved.
+ */
+export function currentAiCheckModel(model: string | undefined): string | undefined {
+  return model !== undefined && RETIRED_AI_CHECK_MODELS.includes(model.trim()) ? undefined : model;
+}
 
 /** Max context chars for idle checker (~4k tokens) */
 export const AI_IDLE_CHECK_MAX_CONTEXT = 16000;

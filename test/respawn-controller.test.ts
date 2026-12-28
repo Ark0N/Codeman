@@ -258,7 +258,7 @@ describe('RespawnController', () => {
 
       // Explicit undefined should not override defaults
       expect(config.aiIdleCheckTimeoutMs).toBe(90000); // default value
-      expect(config.aiIdleCheckModel).toBe('claude-opus-4-5-20251101'); // default value
+      expect(config.aiIdleCheckModel).toBe('claude-opus-5-5'); // default value
       expect(config.idleTimeoutMs).toBe(5000); // explicit value should be preserved
       newController.stop();
     });
@@ -1311,7 +1311,7 @@ describe('RespawnController AI Idle Check', () => {
     const controller = new RespawnController(session as unknown as Session);
     const config = controller.getConfig();
     expect(config.aiIdleCheckEnabled).toBe(true);
-    expect(config.aiIdleCheckModel).toBe('claude-opus-4-5-20251101');
+    expect(config.aiIdleCheckModel).toBe('claude-opus-5-5');
     expect(config.aiIdleCheckMaxContext).toBe(16000);
     expect(config.aiIdleCheckTimeoutMs).toBe(90000);
     expect(config.aiIdleCheckCooldownMs).toBe(180000);
@@ -1539,10 +1539,32 @@ describe('RespawnController AI Plan Mode Check', () => {
     const controller = new RespawnController(session as unknown as Session);
     const config = controller.getConfig();
     expect(config.aiPlanCheckEnabled).toBe(true);
-    expect(config.aiPlanCheckModel).toBe('claude-opus-4-5-20251101');
+    expect(config.aiPlanCheckModel).toBe('claude-opus-5-5');
     expect(config.aiPlanCheckMaxContext).toBe(8000);
     expect(config.aiPlanCheckTimeoutMs).toBe(60000);
     expect(config.aiPlanCheckCooldownMs).toBe(30000);
+    controller.stop();
+  });
+
+  it('should replace a saved retired default model with the current default', () => {
+    const controller = new RespawnController(session as unknown as Session, {
+      aiIdleCheckModel: 'claude-opus-4-5-20251101',
+      aiPlanCheckModel: 'claude-opus-4-5',
+    });
+    const config = controller.getConfig();
+    expect(config.aiIdleCheckModel).toBe('claude-opus-5-5');
+    expect(config.aiPlanCheckModel).toBe('claude-opus-5-5');
+    controller.stop();
+  });
+
+  it('should keep a saved model that is not a retired default', () => {
+    const controller = new RespawnController(session as unknown as Session, {
+      aiIdleCheckModel: 'claude-sonnet-5-5',
+      aiPlanCheckModel: 'claude-haiku-5-5',
+    });
+    const config = controller.getConfig();
+    expect(config.aiIdleCheckModel).toBe('claude-sonnet-5-5');
+    expect(config.aiPlanCheckModel).toBe('claude-haiku-5-5');
     controller.stop();
   });
 
