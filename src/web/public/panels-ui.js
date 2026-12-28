@@ -15,6 +15,12 @@
 
 const AWAY_DIGEST_LAST_VIEWED_KEY = 'codeman-away-digest-last-viewed';
 const FILE_BROWSER_SHOW_HIDDEN_KEY = 'codeman:fileBrowserShowHidden';
+// What the Files panel's Upload picker offers: exactly the server's FILE_UPLOAD_EXTS (file-routes.ts),
+// the prompt upload's images and documents, so a file the server would refuse is greyed out in the
+// picker instead. No video and no `image/*` (that would offer svg/tiff). Pinned by
+// test/upload-document-list-parity.test.ts.
+const FILE_BROWSER_UPLOAD_ACCEPT =
+  '.png,.jpg,.jpeg,.gif,.webp,.bmp,.heic,.heif,.pdf,.docx,.pptx,.xlsx,.zip,.txt,.md,.csv,.tsv,.json,.log,.yaml,.yml,.xml,.html,.htm';
 // Bounds for the by-id text preview, mirroring what the workspace text preview
 // already does server-side (500 lines). The byte cap rides a Range request, so
 // a huge log is a partial read rather than a download the viewer throws away.
@@ -3418,6 +3424,7 @@ Object.assign(CodemanApp.prototype, {
 
     const html = [];
     const canDelete = this._fileBrowserCanDelete(owner);
+    this._syncFileBrowserUploadButton();
 
     const renderNode = (node, depth) => {
       const isDir = node.type === 'directory';
@@ -3671,6 +3678,7 @@ Object.assign(CodemanApp.prototype, {
     } else {
       const ownerPath = encodeURIComponent(ownerSessionId);
       const canDelete = this._fileBrowserCanDelete(ownerSessionId);
+      this._syncFileBrowserUploadButton();
       treeEl.innerHTML = matches
         .map(match => {
           const isDir = match.type === 'directory';
@@ -3756,11 +3764,17 @@ Object.assign(CodemanApp.prototype, {
   // the row's escaped `data-path`, since a workspace name is someone else's text. Offered where
   // delete is (never for a remote or adopted session); rename on files and folders, new folder on
   // folders only.
+  // Upload is drawn only while the synced `filesPanelUploadEnabled` is on (default OFF; the route
+  // refuses it while off whatever the page draws).
   _fileBrowserWriteButtons(node, canWrite) {
     if (!canWrite) return '';
     const name = escapeHtml(node.name);
+    const uploadBtn = this._fileBrowserUploadEnabled()
+      ? `<button type="button" class="file-tree-upload" title="Upload files" aria-label="Upload files to ${name}">&#x2191;</button>`
+      : '';
     const mkdirBtn = node.type === 'directory'
-      ? `<button type="button" class="file-tree-mkdir" title="New folder" aria-label="New folder in ${name}">+</button>`
+      ? uploadBtn
+        + `<button type="button" class="file-tree-mkdir" title="New folder" aria-label="New folder in ${name}">+</button>`
       : '';
     return `${mkdirBtn}<button type="button" class="file-tree-rename" title="Rename" aria-label="Rename ${name}">&#x270E;</button>`;
   },
@@ -3773,6 +3787,10 @@ Object.assign(CodemanApp.prototype, {
     item.querySelector('.file-tree-mkdir')?.addEventListener('click', (e) => {
       e.stopPropagation();
       this.createFolderInFileBrowser(sessionId, item.dataset.path);
+    });
+    item.querySelector('.file-tree-upload')?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.uploadFilesInFileBrowser(sessionId, item.dataset.path);
     });
   },
 
@@ -3854,6 +3872,90 @@ Object.assign(CodemanApp.prototype, {
     this.showToast(`Folder created: ${typeof data?.path === 'string' ? data.path : answer}`, 'success');
     const state = this._ensureFileBrowserState();
     if (state.ownerSessionId === owner) await this._reloadFileBrowserKeepingQuery();
+  },
+
+  // The synced opt-in for the Files panel upload, read from the merged settings like
+  // approvalsInboxEnabled. Only an explicit true turns it on.
+  _fileBrowserUploadEnabled() {
+    return this.loadAppSettingsFromStorage?.()?.filesPanelUploadEnabled === true;
+  },
+
+  // The header's upload button follows the setting too: hidden while it is off. Called on each
+  // render of the listing and from applyHeaderVisibilitySettings() (boot and every settings save).
+  _syncFileBrowserUploadButton() {
+    const btn = this.$?.('fileBrowserUploadBtn');
+    if (btn) btn.hidden = !this._fileBrowserUploadEnabled();
+  },
+
+  // Upload: pick files and send each to POST .../files/upload (one file per request, the server
+  // takes one), into `parentPath` or the listing's root. The server keeps each file's own name,
+  // refuses an existing one, and takes only images and documents; each refusal is reported by name.
+  uploadFilesInFileBrowser(sessionId, parentPath) {
+    const owner = sessionId || this._ensureFileBrowserState().ownerSessionId || this.activeSessionId;
+    if (!owner) return undefined;
+    if (!this._fileBrowserUploadEnabled()) {
+      this.showToast('Upload is off. Turn it on in Settings, under Files panel.', 'error');
+      return undefined;
+    }
+    if (!this._fileBrowserCanDelete(owner)) {
+      this.showToast('Files cannot be uploaded here for this session', 'error');
+      return undefined;
+    }
+    const parent = typeof parentPath === 'string' ? parentPath : this._fileBrowserRootFolderPath(owner);
+    const input = document.createElement('input');
+    input.type = 'file';
+    input.accept = FILE_BROWSER_UPLOAD_ACCEPT;
+    input.multiple = true;
+    input.hidden = true;
+    document.body.appendChild(input);
+    return new Promise((resolveDone) => {
+      input.addEventListener('change', async () => {
+        const files = [...(input.files || [])];
+        input.remove();
+        resolveDone(await this._uploadFilesToFileBrowser(owner, parent, files));
+      }, { once: true });
+      input.addEventListener('cancel', () => {
+        input.remove();
+        resolveDone(undefined);
+      }, { once: true });
+      input.click();
+    });
+  },
+
+  async _uploadFilesToFileBrowser(sessionId, parent, files) {
+    if (!files.length) return undefined;
+    const query = parent ? `?path=${encodeURIComponent(parent)}` : '';
+    const url = `/api/sessions/${encodeURIComponent(sessionId)}/files/upload${query}`;
+    let saved = 0;
+    for (const [index, file] of files.entries()) {
+      const form = new FormData();
+      form.append('file', file, file.name);
+      try {
+        const response = await fetch(url, { method: 'POST', body: form });
+        const result = await response.json().catch(() => null);
+        // The shared 30-a-minute bucket is spent: the rest would each get the same 429, so stop
+        // here and report once how many were not sent (this one included).
+        if (response.status === 429) {
+          const left = files.length - index;
+          this.showToast(left === 1
+            ? 'Too many file operations; 1 file was not sent. Wait a minute and try again.'
+            : `Too many file operations; ${left} files were not sent. Wait a minute and try again.`, 'error');
+          break;
+        }
+        if (!response.ok || result?.success !== true) throw new Error(result?.error || `HTTP ${response.status}`);
+        saved++;
+      } catch (error) {
+        console.error('File browser upload failed:', error);
+        this.showToast(`Upload failed: ${file.name}: ${error?.message || 'network error'}`, 'error');
+      }
+    }
+    if (saved) {
+      if (parent) this.fileBrowserExpandedDirs?.add?.(parent);
+      this.showToast(saved === 1 ? 'Uploaded 1 file' : `Uploaded ${saved} files`, 'success');
+      const state = this._ensureFileBrowserState();
+      if (state.ownerSessionId === sessionId) await this._reloadFileBrowserKeepingQuery();
+    }
+    return saved;
   },
 
   _findFileBrowserDirectory(nodes, targetPath, ancestors = []) {

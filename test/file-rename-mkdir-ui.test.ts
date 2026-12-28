@@ -1,5 +1,5 @@
 /**
- * @fileoverview The Files panel's rename and new-folder buttons, in the browser module.
+ * @fileoverview The Files panel's rename, new-folder and upload buttons, in the browser module.
  *
  * Same harness as test/file-delete-ui.test.ts, for the same reason: workspace names come from
  * agents and cloned repos, so the buttons must carry no inline handler (jsdom runs with
@@ -30,7 +30,8 @@ const dom = new JSDOM(
   `<div id="fileBrowserPanel" class="visible"></div>
    <input id="fileBrowserSearch">
    <div id="fileBrowserStatus"></div>
-   <div id="fileBrowserTree"></div>`,
+   <div id="fileBrowserTree"></div>
+   <button id="fileBrowserUploadBtn" hidden></button>`,
   { runScripts: 'dangerously' }
 );
 afterAll(() => dom.window.close());
@@ -55,6 +56,8 @@ function loadPanel(
     prompt?: (message: string, value?: string) => string | null;
     fetch?: (url: string, init?: { method?: string; body?: string }) => Promise<FakeResponse>;
     session?: Record<string, unknown>;
+    /** The merged app settings; the upload is opt-in (`filesPanelUploadEnabled`), on by default here. */
+    settings?: Record<string, unknown>;
   } = {}
 ) {
   const CodemanApp = function CodemanApp(this: unknown) {} as unknown as new () => Record<string, any>;
@@ -62,7 +65,14 @@ function loadPanel(
     CodemanApp,
     console,
     localStorage: { getItem: () => null, setItem: () => {}, removeItem: () => {} },
-    document: { getElementById: () => null, addEventListener: vi.fn() },
+    document: {
+      getElementById: () => null,
+      addEventListener: vi.fn(),
+      // The upload's hidden file input is a real jsdom element.
+      createElement: (tag: string) => document.createElement(tag),
+      body: document.body,
+    },
+    FormData: dom.window.FormData,
     window: { addEventListener: vi.fn() },
     // The search debounce, collapsed so the re-run lands on the next turn.
     setTimeout: (fn: () => void) => setTimeout(fn, 0),
@@ -85,6 +95,7 @@ function loadPanel(
   app.formatFileSize = () => '';
   app.openFilePreview = vi.fn();
   app.showToast = vi.fn();
+  app.loadAppSettingsFromStorage = () => options.settings ?? { filesPanelUploadEnabled: true };
   // The sentinel the old inline handler reached: `app.deleteFileFromBrowser(...)` ran in the page.
   win.app = app;
   win.alert = vi.fn();
@@ -109,7 +120,7 @@ const searchEnvelope = (names: string[]) => ({
 
 const rowFor = (path: string) =>
   [...treeEl().querySelectorAll<HTMLElement>('.file-tree-item')].find((row) => row.dataset.path === path);
-const buttonFor = (path: string, kind: 'rename' | 'mkdir') =>
+const buttonFor = (path: string, kind: 'rename' | 'mkdir' | 'upload') =>
   rowFor(path)?.querySelector<HTMLButtonElement>(`.file-tree-${kind}`);
 
 function renderTree(app: Record<string, any>, names: string[]) {
@@ -296,5 +307,169 @@ describe('Files panel rename and new-folder buttons: touch screens', () => {
   it('keeps them visible where there is no hover', () => {
     const blocks = [...STYLES.matchAll(/@media \(hover: none\) \{([^{}]*\{[^{}]*\})\s*\}/g)].map((m) => m[1]);
     expect(blocks.some((block) => /\.file-tree-mkdir,\s*\.file-tree-rename,/.test(block))).toBe(true);
+  });
+});
+
+describe('Files panel upload', () => {
+  const file = (name: string, text = 'x') => new dom.window.File([text], name);
+
+  it('offers an upload button on folder rows only, bound to the folder path, no inline handler', () => {
+    const { app } = loadPanel();
+    app.uploadFilesInFileBrowser = vi.fn();
+    app.toggleFileBrowserFolder = vi.fn();
+    renderTree(app, HOSTILE);
+
+    const button = buttonFor('src', 'upload')!;
+    expect(button.getAttribute('onclick')).toBeNull();
+    expect(button.type).toBe('button');
+    button.click();
+    expect(app.uploadFilesInFileBrowser).toHaveBeenCalledWith(SESSION, 'src');
+    expect(app.toggleFileBrowserFolder).not.toHaveBeenCalled();
+    for (const name of HOSTILE) expect(buttonFor(`src/${name}`, 'upload')).toBeNull();
+  });
+
+  it('draws no upload button, on rows or in the header, while filesPanelUploadEnabled is off', () => {
+    for (const settings of [{}, { filesPanelUploadEnabled: false }]) {
+      const { app } = loadPanel({ settings });
+      app.toggleFileBrowserFolder = vi.fn();
+      renderTree(app, ['a.txt']);
+      expect(buttonFor('src', 'upload')).toBeNull();
+      expect(buttonFor('src', 'mkdir')).not.toBeNull();
+      expect(document.getElementById('fileBrowserUploadBtn')!.hidden).toBe(true);
+      renderSearch(app, ['a.txt']);
+      expect(treeEl().querySelector('.file-tree-upload')).toBeNull();
+
+      const before = document.querySelectorAll('input[type=file]').length;
+      expect(app.uploadFilesInFileBrowser(SESSION, 'src')).toBeUndefined();
+      expect(document.querySelectorAll('input[type=file]').length).toBe(before);
+      expect(app.showToast).toHaveBeenCalledWith(expect.stringMatching(/Upload is off/), 'error');
+    }
+  });
+
+  it('shows the header button once the setting is on', () => {
+    const { app } = loadPanel({ settings: { filesPanelUploadEnabled: true } });
+    app.toggleFileBrowserFolder = vi.fn();
+    document.getElementById('fileBrowserUploadBtn')!.hidden = true;
+    renderTree(app, ['a.txt']);
+    expect(document.getElementById('fileBrowserUploadBtn')!.hidden).toBe(false);
+    expect(buttonFor('src', 'upload')).not.toBeNull();
+  });
+
+  it('stops at the first 429 and says once how many files were not sent', async () => {
+    let calls = 0;
+    const { app, context } = loadPanel({
+      fetch: async () => {
+        calls++;
+        return calls === 1
+          ? reply({ success: true, data: { path: 'a.png' } })
+          : reply({ success: false, error: 'Too many file operations; wait a minute and try again' }, 429);
+      },
+    });
+    app._reloadFileBrowserKeepingQuery = vi.fn(async () => {});
+
+    const saved = await app._uploadFilesToFileBrowser(SESSION, '', [
+      file('a.png'),
+      file('b.md'),
+      file('c.md'),
+      file('d.md'),
+    ]);
+
+    expect(saved).toBe(1);
+    expect(context.fetch).toHaveBeenCalledTimes(2);
+    const errors = app.showToast.mock.calls.filter((c: unknown[]) => c[1] === 'error');
+    expect(errors).toEqual([
+      ['Too many file operations; 3 files were not sent. Wait a minute and try again.', 'error'],
+    ]);
+    expect(app.showToast).toHaveBeenCalledWith('Uploaded 1 file', 'success');
+  });
+
+  it('opens a picker that offers only the types the upload takes', () => {
+    const { app } = loadPanel();
+    // jsdom has no file dialog: stop the click so the input stays to be read.
+    const click = vi.spyOn(dom.window.HTMLInputElement.prototype, 'click').mockImplementation(() => {});
+    const before = document.querySelectorAll('input[type=file]').length;
+    void app.uploadFilesInFileBrowser(SESSION, 'src');
+    const inputs = document.querySelectorAll<HTMLInputElement>('input[type=file]');
+    expect(inputs.length).toBe(before + 1);
+    const input = inputs[inputs.length - 1];
+    expect(click).toHaveBeenCalled();
+    expect(input.multiple).toBe(true);
+    const accept = input.accept.split(',');
+    expect(accept).toEqual(expect.arrayContaining(['.png', '.heic', '.pdf', '.md', '.html']));
+    for (const refused of ['image/*', 'video/*', '.svg', '.sh', '.mp4']) expect(accept).not.toContain(refused);
+    input.dispatchEvent(new dom.window.Event('cancel'));
+    click.mockRestore();
+  });
+
+  it('offers none for a remote session, and the header action asks for no file there', () => {
+    const { app } = loadPanel({ session: { id: SESSION, remote: { host: 'h' } } });
+    renderTree(app, ['a.txt']);
+    expect(buttonFor('src', 'upload')).toBeNull();
+    const before = document.querySelectorAll('input[type=file]').length;
+    app.uploadFilesInFileBrowser();
+    expect(document.querySelectorAll('input[type=file]').length).toBe(before);
+    expect(app.showToast).toHaveBeenCalledWith(expect.stringMatching(/cannot be uploaded/), 'error');
+  });
+
+  it('sends one multipart POST per file, field "file", into the encoded folder, then reloads', async () => {
+    const { app, context } = loadPanel({ fetch: async () => reply({ success: true, data: { path: 'x' } }) });
+    app._reloadFileBrowserKeepingQuery = vi.fn(async () => {});
+    app.fileBrowserExpandedDirs = new Set();
+    const folder = "src/it's & #?";
+
+    const saved = await app._uploadFilesToFileBrowser(SESSION, folder, [file('a.png'), file('b.md')]);
+
+    expect(saved).toBe(2);
+    expect(context.fetch).toHaveBeenCalledTimes(2);
+    for (const [i, name] of ['a.png', 'b.md'].entries()) {
+      const [url, init] = context.fetch.mock.calls[i];
+      expect(url).toBe(`/api/sessions/${SESSION}/files/upload?path=${encodeURIComponent(folder)}`);
+      expect(init.method).toBe('POST');
+      expect([...init.body.keys()]).toEqual(['file']);
+      expect(init.body.get('file').name).toBe(name);
+    }
+    expect(app.fileBrowserExpandedDirs.has(folder)).toBe(true);
+    expect(app.showToast).toHaveBeenCalledWith('Uploaded 2 files', 'success');
+    expect(app._reloadFileBrowserKeepingQuery).toHaveBeenCalledTimes(1);
+  });
+
+  it('names each refused file with the server reason and reloads nothing when none was saved', async () => {
+    const { app } = loadPanel({
+      fetch: async () => reply({ success: false, error: '"a.txt" already exists in this folder' }, 409),
+    });
+    app._reloadFileBrowserKeepingQuery = vi.fn(async () => {});
+
+    expect(await app._uploadFilesToFileBrowser(SESSION, '', [file('a.txt')])).toBe(0);
+
+    expect(app.showToast).toHaveBeenCalledWith('Upload failed: a.txt: "a.txt" already exists in this folder', 'error');
+    expect(app._reloadFileBrowserKeepingQuery).not.toHaveBeenCalled();
+  });
+
+  it('from the header, uploads the picked files into the root of the listing', async () => {
+    const { app, context } = loadPanel({
+      session: { id: SESSION, workingDir: '/repo' },
+      fetch: async () => reply({ success: true, data: { path: 'x' } }),
+    });
+    app._reloadFileBrowserKeepingQuery = vi.fn(async () => {});
+    app.fileBrowserData = { root: '/repo/.claude/worktrees/x', tree: [] };
+
+    const done = app.uploadFilesInFileBrowser();
+    const input = [...document.querySelectorAll<HTMLInputElement>('input[type=file]')].pop()!;
+    expect(input.multiple).toBe(true);
+    Object.defineProperty(input, 'files', { value: [file('n.txt')] });
+    input.dispatchEvent(new dom.window.Event('change'));
+    expect(await done).toBe(1);
+
+    expect(context.fetch.mock.calls[0][0]).toBe(
+      `/api/sessions/${SESSION}/files/upload?path=${encodeURIComponent('.claude/worktrees/x')}`
+    );
+    expect(input.isConnected).toBe(false);
+  });
+});
+
+describe('Files panel upload button: touch screens', () => {
+  it('stays visible where there is no hover', () => {
+    const blocks = [...STYLES.matchAll(/@media \(hover: none\) \{([^{}]*\{[^{}]*\})\s*\}/g)].map((m) => m[1]);
+    expect(blocks.some((block) => /\.file-tree-upload,\s*\.file-tree-mkdir,/.test(block))).toBe(true);
   });
 });

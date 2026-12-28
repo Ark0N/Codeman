@@ -7,7 +7,9 @@
  * (DELETE /api/sessions/:id/files?path=: one regular file, the edit route's
  * confinement and guards, symbolic links refused), rename and new folder
  * (POST /api/sessions/:id/files/rename and .../files/mkdir: one name in the same
- * folder, delete's guards on both ends, nothing ever replaced).
+ * folder, delete's guards on both ends, nothing ever replaced), upload
+ * (POST /api/sessions/:id/files/upload: one file into a workspace folder under the
+ * prompt-upload size cap and type list, never over an existing name).
  */
 
 import { FastifyInstance, type FastifyReply } from 'fastify';
@@ -83,7 +85,9 @@ import {
   findSessionOrFail,
   getAuthUser,
   parseBody,
+  readJsonConfig,
   resolveCasesDir,
+  SETTINGS_PATH,
   validateLocalSessionFilePath,
   validateSessionFilePath,
   validateSessionFilePathLexical,
@@ -98,15 +102,23 @@ import {
   remoteReadFile,
   type RemoteProbe,
 } from '../../remote-files.js';
-import { downloadTooLargeMessage, exceedsDownloadLimit } from '../../config/buffer-limits.js';
+import { MAX_PASTE_IMAGE_BYTES, downloadTooLargeMessage, exceedsDownloadLimit } from '../../config/buffer-limits.js';
+import {
+  ALLOWED_DOCUMENT_EXTS,
+  ALLOWED_UPLOAD_IMAGE_EXTS,
+  imageMagicMatchesExt,
+  multipartUploadOriginOk,
+} from './session-routes.js';
 import { parseByteRange } from '../http-range.js';
 import { isSensitivePath } from '../sensitive-path.js';
 import { SseEvent } from '../sse-events.js';
 import type { ConfigPort, EventPort, SessionPort } from '../ports/index.js';
 import {
   FilesystemBrowseQuerySchema,
+  FileEntryNameSchema,
   FileMkdirSchema,
   FileRenameSchema,
+  FileUploadQuerySchema,
   FilesystemMkdirSchema,
   FilesystemPreviewQuerySchema,
   FileWriteSchema,
@@ -1030,7 +1042,7 @@ function claudeConfigDirs(
 
 /**
  * The ONE check every Files panel write makes on the host side of its target (rename, new
- * folder, delete). `paths` are the target's real path and the path as the client named it;
+ * folder, delete, upload). `paths` are the target's real path and the path as the client named it;
  * `workspaceRoots` are the session folder and the outside worktree's root, real.
  *
  * - Codeman's data dir (`getDataDir()`) and Claude's config dirs are refused at or under the
@@ -1119,7 +1131,8 @@ async function realWorkspaceRoots(scope: { workingDir: string; liveWorktree?: Li
   return Promise.all(roots.map(realOrSelf));
 }
 
-// Per-(IP, session) token bucket for the Files panel's rename and new-folder verbs: 30 a minute,
+// Per-(IP, session) token bucket for the Files panel's rename, new-folder and upload verbs (one
+// bucket for the three; delete keeps none): 30 a minute,
 // refilled continuously (the shape of paste-image's). Taken AFTER the session is found, so in
 // multi-user mode behind a tunnel, where every client is 127.0.0.1, one user cannot drain the
 // bucket of another user's session. Entries untouched for an hour are pruned past 1000 keys.
@@ -1127,6 +1140,30 @@ const FILE_MANAGER_RATE_TOKENS = 30;
 const FILE_MANAGER_BUCKET_TTL_MS = 60 * 60 * 1000;
 const FILE_MANAGER_BUCKET_GC_THRESHOLD = 1000;
 const fileManagerRateBuckets = new Map<string, { tokens: number; lastRefill: number }>();
+
+/** Default OFF, read fresh per request (like `readAgentCoordinationEnabled`) so a toggle applies at once. */
+export async function readFilesPanelUploadEnabled(): Promise<boolean> {
+  const settings = await readJsonConfig<Record<string, unknown>>(SETTINGS_PATH, 'settings.json', {});
+  return settings.filesPanelUploadEnabled === true;
+}
+
+/** The refusal the upload sends while the setting is off. Exported for the tests. */
+export const FILES_PANEL_UPLOAD_DISABLED_MESSAGE =
+  'Upload in the Files panel is off. Turn on "Upload in the Files panel" in Settings (filesPanelUploadEnabled) and save first.';
+
+/**
+ * What the Files panel's upload accepts: the prompt upload's images (ALLOWED_UPLOAD_IMAGE_EXTS,
+ * the one list paste-image reads too) and its curated documents (ALLOWED_DOCUMENT_EXTS), each
+ * checked against its bytes (`imageMagicMatchesExt`). The panel's picker offers exactly this list
+ * (`FILE_BROWSER_UPLOAD_ACCEPT` in panels-ui.js, pinned by
+ * test/upload-document-list-parity.test.ts). That limits what KIND of file arrives (no .sh/.py/.js by extension); it is not a statement about where it
+ * lands or what it is called: the folder and the name are the user's choice, so a YAML, JSON or
+ * Markdown file may be a CI config, a package manifest or a CLAUDE.md, and rename can change any
+ * extension afterwards. The session owner gains nothing their own shell does not give them.
+ * Videos are left to the prompt upload, whose streamed path and 3-a-minute bucket exist for their
+ * size.
+ */
+export const FILE_UPLOAD_EXTS: ReadonlySet<string> = new Set([...ALLOWED_UPLOAD_IMAGE_EXTS, ...ALLOWED_DOCUMENT_EXTS]);
 
 function consumeFileManagerToken(key: string, now: number = Date.now()): boolean {
   if (fileManagerRateBuckets.size > FILE_MANAGER_BUCKET_GC_THRESHOLD) {
@@ -2796,6 +2833,154 @@ export function registerFileRoutes(app: FastifyInstance, ctx: SessionPort & Even
       if (code === 'ENOENT') throwRouteError(404, ApiErrorCode.NOT_FOUND, 'Folder not found');
       if (code === 'ENAMETOOLONG') throwRouteError(400, ApiErrorCode.INVALID_INPUT, 'The name is too long');
       throwRouteError(500, ApiErrorCode.OPERATION_FAILED, `Could not create the folder (${code ?? 'error'})`);
+    }
+    return { success: true, data: { path: rawParent ? pathPosix.join(rawParent, name) : name } };
+  });
+
+  // Upload one file into a workspace folder (the Files panel's upload), opt-in behind
+  // `filesPanelUploadEnabled`. The same checks as a new folder (a target in Codeman's data dir or
+  // Claude's config dir is refused before the body is read), plus the prompt upload's: the
+  // multipart CSRF check, its 50MB cap (server.ts registers multipart with MAX_PASTE_IMAGE_BYTES
+  // and one file), its type list (images and the documents of ALLOWED_DOCUMENT_EXTS) and its byte
+  // check. The folder and the name are the user's choice: the name must pass the same one-segment
+  // rules as rename, and the protected-name checks; nothing that exists is replaced
+  // (O_CREAT|O_EXCL|O_NOFOLLOW), and a failed write removes what it created.
+  // The body is buffered under the cap, as paste-image buffers documents: a text file is judged
+  // on all of its bytes (UTF-8, no NUL), and nothing is written before it passes.
+  app.post('/api/sessions/:id/files/upload', async (req, reply): Promise<ApiResponse<FileEntryWriteData>> => {
+    // Opt-in (`filesPanelUploadEnabled`, synced, default OFF), checked first: no body is read,
+    // no session looked up and no rate spent while it is off.
+    if (!(await readFilesPanelUploadEnabled())) {
+      throwRouteError(403, ApiErrorCode.FORBIDDEN, FILES_PANEL_UPLOAD_DISABLED_MESSAGE);
+    }
+    if (!multipartUploadOriginOk(req.headers)) {
+      throwRouteError(403, ApiErrorCode.INVALID_INPUT, 'CSRF check failed');
+    }
+    const { id } = req.params as { id: string };
+    const session = findSessionOrFail(ctx, id, req);
+    refuseNonLocalFileWrite(session, 'Uploading');
+    if (!consumeFileManagerToken(`${req.ip}:${id}`)) {
+      reply.header('Retry-After', '60');
+      throwRouteError(429, ApiErrorCode.RATE_LIMITED, 'Too many file operations; wait a minute and try again');
+    }
+    // A repeated `?path=` arrives as an array, which the schema refuses (400).
+    const { path: rawParent } = parseBody(FileUploadQuerySchema, req.query, 'Invalid path');
+    const parentPath = rawParent || '.';
+    const scope = await probedFileWriteScope(session, parentPath);
+    const validated = validateLocalSessionFilePath(scope, parentPath);
+    if (!validated) {
+      throwRouteError(404, ApiErrorCode.NOT_FOUND, 'Folder not found');
+    }
+    const parentStat = await fs.stat(validated.resolvedPath).catch(() => undefined);
+    if (!parentStat?.isDirectory()) {
+      throwRouteError(400, ApiErrorCode.INVALID_INPUT, 'The folder to upload into must be a directory');
+    }
+    // Codeman's data dir and Claude's config dirs, before the body is read: a session whose folder
+    // is the home directory would otherwise write `~/.codeman/clis.json` past mutateRegistryFile().
+    const workspaceRoots = await realWorkspaceRoots(scope);
+    const namedParent = resolve(session.workingDir, parentPath);
+    await refuseOccupiedFileTarget(
+      ctx,
+      req,
+      { paths: [validated.resolvedPath, namedParent], workspaceRoots },
+      { verb: 'Uploading' }
+    );
+    if (!req.isMultipart()) {
+      throwRouteError(400, ApiErrorCode.INVALID_INPUT, 'Expected multipart/form-data');
+    }
+    let data: Buffer;
+    let name: string;
+    try {
+      const part = await req.file();
+      if (!part) throwRouteError(400, ApiErrorCode.INVALID_INPUT, 'No file uploaded');
+      if (part.fieldname !== 'file') {
+        part.file.resume();
+        throwRouteError(400, ApiErrorCode.INVALID_INPUT, `Unexpected field "${part.fieldname}", expected "file"`);
+      }
+      const checked = FileEntryNameSchema.safeParse(part.filename ?? '');
+      if (!checked.success) {
+        part.file.resume();
+        throwRouteError(400, ApiErrorCode.INVALID_INPUT, checked.error.issues[0]?.message ?? 'Invalid file name');
+      }
+      name = checked.data;
+      if (!FILE_UPLOAD_EXTS.has(extname(name).toLowerCase())) {
+        part.file.resume();
+        throwRouteError(
+          400,
+          ApiErrorCode.INVALID_INPUT,
+          'This file type cannot be uploaded here (images and documents only)'
+        );
+      }
+      data = await part.toBuffer();
+    } catch (err) {
+      // One of ours (throwRouteError) goes out as it is; anything else came from the multipart reader.
+      if ((err as { body?: unknown }).body) throw err;
+      const maxMb = Math.round(MAX_PASTE_IMAGE_BYTES / (1024 * 1024));
+      const tooLarge = (err as { code?: string }).code === 'FST_REQ_FILE_TOO_LARGE';
+      throwRouteError(
+        413,
+        ApiErrorCode.INVALID_INPUT,
+        tooLarge ? `File too large (max ${maxMb}MB)` : getErrorMessage(err) || 'Invalid multipart payload'
+      );
+    }
+    // As paste-image answers it: a 0-byte file has no bytes to judge, which is not a mismatch.
+    if (data.length === 0) {
+      throwRouteError(400, ApiErrorCode.INVALID_INPUT, 'Empty file');
+    }
+    if (!imageMagicMatchesExt(data, extname(name).toLowerCase())) {
+      throwRouteError(400, ApiErrorCode.INVALID_INPUT, 'The file content does not match its extension');
+    }
+    const target = {
+      resolvedPath: join(validated.resolvedPath, name),
+      namedPath: join(namedParent, name),
+      relativePath: pathPosix.join(validated.relativePath.split(sep).join('/'), name),
+    };
+    refuseProtectedFilePath(
+      session.workingDir,
+      target,
+      await loadAttachmentGuardConfig(),
+      { blocked: 'Uploading here is blocked', git: 'Files cannot be uploaded under .git' },
+      { foldCase: foldRoots(scope, workspaceRoots) }
+    );
+    // The body took a while to arrive: resolve the folder again right before the open, so a folder
+    // swapped for a symlink (or moved) while the bytes streamed in is refused, not written through.
+    // O_NOFOLLOW guards only the last component; this guards the folder above it.
+    const revalidated = validateLocalSessionFilePath(scope, parentPath);
+    if (!revalidated || revalidated.resolvedPath !== validated.resolvedPath) {
+      throwRouteError(409, ApiErrorCode.CONFLICT, 'The folder changed while the file was uploading; try again');
+    }
+    let fh: import('node:fs/promises').FileHandle;
+    try {
+      fh = await fs.open(
+        target.resolvedPath,
+        fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_NOFOLLOW,
+        0o644
+      );
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code;
+      if (code === 'EEXIST' || code === 'ELOOP') {
+        throwRouteError(409, ApiErrorCode.ALREADY_EXISTS, `"${name}" already exists in this folder`);
+      }
+      if (code === 'EACCES' || code === 'EPERM' || code === 'EROFS') {
+        throwRouteError(403, ApiErrorCode.FORBIDDEN, 'This folder is not writable');
+      }
+      if (code === 'ENOENT') throwRouteError(404, ApiErrorCode.NOT_FOUND, 'Folder not found');
+      if (code === 'ENAMETOOLONG') throwRouteError(400, ApiErrorCode.INVALID_INPUT, 'The name is too long');
+      throwRouteError(500, ApiErrorCode.OPERATION_FAILED, `Could not save the file (${code ?? 'error'})`);
+    }
+    try {
+      await fh.writeFile(data);
+      await fh.close();
+    } catch (err) {
+      await fh.close().catch(() => undefined);
+      // Ours: O_EXCL created it a moment ago.
+      await fs.unlink(target.resolvedPath).catch(() => undefined);
+      const code = (err as NodeJS.ErrnoException).code;
+      throwRouteError(
+        code === 'ENOSPC' || code === 'EDQUOT' ? 507 : 500,
+        ApiErrorCode.OPERATION_FAILED,
+        `Could not save the file (${code ?? 'error'})`
+      );
     }
     return { success: true, data: { path: rawParent ? pathPosix.join(rawParent, name) : name } };
   });

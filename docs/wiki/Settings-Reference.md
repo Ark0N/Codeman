@@ -164,6 +164,13 @@ routes answer `403 FORBIDDEN` naming the setting (`agentCoordinationEnabled`). T
 experimental and may change in any release. See
 [Driving Codeman From An Agent](Driving-Codeman-From-An-Agent#the-codeman-agent-commands).
 
+**Upload in the Files panel** (under **Files panel**, synced, off by default) adds an upload
+arrow to the Files panel header and to each folder row. Each picked image or document is saved
+under its own name in that folder of the session's workspace, never over an existing file.
+Off, the arrows are not drawn and `POST /api/sessions/:id/files/upload` answers
+`403 FORBIDDEN` naming the setting (`filesPanelUploadEnabled`). See
+[Working With Files](Working-With-Files).
+
 ### Appearance
 
 | Setting                | Notes                                                                                     |

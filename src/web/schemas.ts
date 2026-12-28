@@ -122,7 +122,7 @@ export const FilesystemMkdirSchema = z.object({
  * read as one), a leading `~` (a folder named `~` is an `rm -rf ~` accident), and more than 255
  * BYTES, the usual filesystem limit. Sensitive names (`.env`, `.git`) are the route's to refuse.
  */
-const workspaceEntryNameSchema = z
+export const FileEntryNameSchema = z
   .string()
   .min(1, 'A name is required')
   .refine((n) => Buffer.byteLength(n) <= 255, { message: 'The name is too long' })
@@ -140,13 +140,18 @@ const workspaceFilePathSchema = z
 /** Body of `POST /api/sessions/:id/files/rename`: `path` gets the new `name` in the same folder. */
 export const FileRenameSchema = z.object({
   path: workspaceFilePathSchema.refine((p) => p.length > 0, { message: 'Missing path' }),
-  name: workspaceEntryNameSchema,
+  name: FileEntryNameSchema,
+});
+
+/** Query of `POST /api/sessions/:id/files/upload`: the folder to save in (absent or empty = the workspace). */
+export const FileUploadQuerySchema = z.object({
+  path: workspaceFilePathSchema.optional(),
 });
 
 /** Body of `POST /api/sessions/:id/files/mkdir`: a folder `name` directly inside `path` (empty = the workspace). */
 export const FileMkdirSchema = z.object({
   path: workspaceFilePathSchema.optional(),
-  name: workspaceEntryNameSchema,
+  name: FileEntryNameSchema,
 });
 
 /** Query validation for the lazy, allowlisted filesystem path picker. */
@@ -1717,6 +1722,13 @@ export const SettingsUpdateSchema = z
      * patch release, so automation has to opt in. While OFF, all three routes answer 403.
      */
     agentCoordinationEnabled: z.boolean().optional(),
+    /**
+     * Files panel upload (`POST /api/sessions/:id/files/upload`, file-routes.ts): a file saved
+     * under its own name in a folder the user picks. SYNCED, default OFF: it writes wherever the
+     * user points it, so it is opt-in. While OFF the route answers 403 before it reads the body,
+     * and the panel draws no upload button.
+     */
+    filesPanelUploadEnabled: z.boolean().optional(),
     /**
      * Read My Mind predictor model override. Empty/absent = the AI-checker
      * default (opus: prediction quality is the product and it runs only on an
