@@ -3005,7 +3005,10 @@ class CodemanApp {
         const sessionId = pathLink.dataset.sessionId || this.activeSessionId;
         const target = pathLink.dataset.linkified ? this._resolveLinkedFilePath?.(filePath, sessionId) : filePath;
         if (filePath && pathLink.dataset.folder) this.openFolderGrid(target || filePath, sessionId);
-        else if (filePath) this.openFilePreview(target || filePath, sessionId);
+        else if (filePath && pathLink.dataset.fallbackPath) {
+          // A document's `/data/x.md` link: the host path first, else the workspace's own folder.
+          this.openFilePreview(filePath, sessionId, null, { fallbackPath: pathLink.dataset.fallbackPath });
+        } else if (filePath) this.openFilePreview(target || filePath, sessionId);
         return true;
       }
 

@@ -16,7 +16,10 @@
  *  3. A page flagged `__CODEMAN_FILE_PREVIEW__` never runs the dashboard `init()`
  *     and never loads or writes back the browser-wide input queue.
  *  4. The preview cannot close in its own tab, so "Show folder" opens the folder
- *     grid over it and a file picked in the grid steps the grid aside.
+ *     grid over it and a file picked in the grid steps the grid aside. A tile asks
+ *     before it replaces an unsaved edit, and Escape closes only the grid.
+ *  5. A link to a host path opens there, and falls back to the repository's own
+ *     folder of that name when the host has no such file, in one history entry.
  *
  * Runs the shipping app.js + panels-ui.js + vendored marked + DOMPurify in a `vm`
  * context over jsdom, like file-preview-markdown.test.ts.
@@ -327,6 +330,161 @@ describe('file preview tab and the folder grid', () => {
     beforeUnload!(dirtyEvent);
     expect(dirtyEvent.preventDefault).toHaveBeenCalledTimes(1);
     expect(dirtyEvent.returnValue).toBe('');
+  });
+});
+
+describe('unsaved edits under the folder grid of a file preview tab', () => {
+  async function editUnderGrid() {
+    const loaded = await bootPage({ search: '?session=s1&path=docs%2FNOTES.md' });
+    const { app } = loaded;
+    for (const id of [
+      'folderGridOverlay',
+      'folderGridTitle',
+      'folderGridFolders',
+      'folderGridBody',
+      'folderGridFooter',
+    ]) {
+      const el = document.createElement('div');
+      el.id = id;
+      document.body.append(el);
+    }
+    const grid = document.getElementById('folderGridOverlay')!;
+    app.formatFileSize = (n: number) => `${n} B`;
+    app.folderGrid = {
+      path: '/ws/docs',
+      sessionId: 's1',
+      folderId: 'f-1',
+      folders: [],
+      files: [{ name: 'b.md', size: 3, extension: 'md' }],
+      index: null,
+    };
+    dom.window.HTMLElement.prototype.scrollIntoView = () => {};
+    app._renderFolderGrid();
+    grid.classList.add('visible');
+    app._bindFolderGridKeys();
+    app.openFilePreview = vi.fn();
+    app.filePreviewEdit = { dirty: true };
+    const confirmMock = vi.fn(() => false);
+    (loaded.context as { confirm: unknown }).confirm = confirmMock;
+    return { app, grid, confirmMock, tile: document.querySelector<HTMLElement>('.folder-grid-tile')! };
+  }
+
+  it('asks before a tile replaces an unsaved edit', async () => {
+    const { app, confirmMock, tile } = await editUnderGrid();
+    tile.click();
+    expect(confirmMock).toHaveBeenCalledWith('Discard unsaved changes?');
+    expect(app.openFilePreview).not.toHaveBeenCalled();
+
+    confirmMock.mockReturnValue(true);
+    tile.click();
+    expect(app.openFilePreview).toHaveBeenCalledTimes(1);
+
+    app.filePreviewEdit = { dirty: false };
+    tile.click();
+    expect(confirmMock).toHaveBeenCalledTimes(2);
+    expect(app.openFilePreview).toHaveBeenCalledTimes(2);
+  });
+
+  it('closes the grid on Escape and leaves the editor, whose own keys stay untouched', async () => {
+    const { app, grid, confirmMock } = await editUnderGrid();
+    const press = (key: string) => {
+      const ev = new dom.window.KeyboardEvent('keydown', { key, bubbles: true, cancelable: true });
+      document.body.dispatchEvent(ev);
+      return ev.defaultPrevented;
+    };
+    expect(press('ArrowRight')).toBe(false);
+    expect(app.openFilePreview).not.toHaveBeenCalled();
+    expect(press('Escape')).toBe(true);
+    expect(grid.classList.contains('visible')).toBe(false);
+    expect(app.filePreviewEdit).toEqual({ dirty: true });
+    expect(confirmMock).not.toHaveBeenCalled();
+    // With the grid gone, Escape belongs to the editor again.
+    expect(press('Escape')).toBe(false);
+  });
+});
+
+describe('host-absolute links in a file preview tab', () => {
+  const click = (text: string) =>
+    [...body().querySelectorAll<HTMLElement>('a.rv-path')]
+      .find((a) => a.textContent === text)!
+      .dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true, cancelable: true }));
+  const heading = () => body().querySelector('h1')?.textContent;
+
+  /** docs/NOTES.md links to /data/x.md; `host` and `workspace` say where that file exists. */
+  async function openLinks({ host = false, workspace = false, registerStatus = 404 }) {
+    const loaded = await bootPage({ search: '?session=s1&path=missing.md' });
+    const { app, fetchMock } = loaded;
+    fetchMock.mockImplementation((async (url: string, init?: RequestInit) => {
+      if (init?.method === 'POST') {
+        return host
+          ? response(200, { success: true, data: { attachmentId: 'att-1', size: 7 } })
+          : response(registerStatus, { success: false, error: 'Attachment file not found' });
+      }
+      if (url.endsWith('/attachments/att-1/raw')) return response(200, '# Host file\n');
+      const path = new URL(url, 'http://x').searchParams.get('path');
+      const content =
+        path === 'docs/NOTES.md'
+          ? '# Notes\n\n[schema](/data/x.md) [ws](/ws/docs/y.md)\n'
+          : path === 'data/x.md' && workspace
+            ? '# Workspace file\n'
+            : null;
+      return content === null
+        ? response(200, { success: false, error: 'File not found' })
+        : response(200, { success: true, data: { content, totalLines: 1, size: content.length, extension: 'md' } });
+    }) as never);
+    app.filePreviewHistory = null;
+    await app.openFilePreview('docs/NOTES.md', 's1');
+    return app;
+  }
+
+  it('opens the host file when there is one', async () => {
+    const app = await openLinks({ host: true, workspace: true });
+    click('schema');
+    await vi.waitFor(() => expect(heading()).toBe('Host file'));
+    expect(app.filePreviewDetachUrl).toContain('attachment=att-1');
+  });
+
+  it("falls back to the repository's own folder on a 404, in the same history entry", async () => {
+    const app = await openLinks({ workspace: true });
+    click('schema');
+    await vi.waitFor(() => expect(heading()).toBe('Workspace file'));
+    const paths = () => app.filePreviewHistory.entries.map((e: { filePath: string }) => e.filePath);
+    expect(paths()).toEqual(['docs/NOTES.md', 'data/x.md']);
+
+    await app.stepFilePreviewHistory(-1);
+    expect(heading()).toBe('Notes');
+    await app.stepFilePreviewHistory(1);
+    expect(heading()).toBe('Workspace file');
+    expect(paths()).toEqual(['docs/NOTES.md', 'data/x.md']);
+    expect(app.filePreviewHistory.index).toBe(1);
+  });
+
+  it('keeps the first answer when neither exists, and when the host path is refused', async () => {
+    await openLinks({});
+    click('schema');
+    await vi.waitFor(() => expect(body().textContent).toBe('Attachment file not found'));
+    expect(document.getElementById('filePreviewTitle')!.textContent).toBe('/data/x.md');
+
+    await openLinks({ workspace: true, registerStatus: 403 });
+    click('schema');
+    await vi.waitFor(() => expect(body().textContent).toBe('Attachment file not found'));
+  });
+
+  it('does not reopen a preview closed while the host path was being looked up', async () => {
+    const app = await openLinks({ workspace: true });
+    click('schema');
+    app.closeFilePreview();
+    await new Promise((done) => setTimeout(done, 20));
+    expect(document.getElementById('filePreviewOverlay')!.classList.contains('visible')).toBe(false);
+  });
+
+  it('carries no fallback for a path inside the workspace', async () => {
+    await openLinks({});
+    const links = [...body().querySelectorAll<HTMLElement>('a.rv-path')];
+    expect(links.map((a) => [a.dataset.path, a.dataset.fallbackPath])).toEqual([
+      ['/data/x.md', 'data/x.md'],
+      ['/ws/docs/y.md', undefined],
+    ]);
   });
 });
 

@@ -4424,11 +4424,23 @@ Object.assign(CodemanApp.prototype, {
     }
   },
 
+  /** Whether the session's file routes can serve this path (one line is read, not the file). */
+  async _workspaceFileExists(filePath, sessionId) {
+    try {
+      const res = await fetch(`/api/sessions/${sessionId}/file-content?path=${encodeURIComponent(filePath)}&lines=1`);
+      return res.ok && (await res.json())?.success === true;
+    } catch {
+      return false;
+    }
+  },
+
   /**
    * @param {object} [options]
    * @param {{folderId: string, name: string}} [options.folderFile] A file of a
    *   granted folder (folder grid): rendered from the folder's by-name routes, so
    *   paging through 300 renders never touches the attachment registry.
+   * @param {string} [options.fallbackPath] The workspace reading of a Markdown link that names a
+   *   host path (`/data/schema.md`), opened when the host has no such file.
    */
   async openFilePreview(filePath, sessionId = this.activeSessionId, attachmentId = null, options = {}) {
     if (!sessionId || !filePath) return;
@@ -4518,6 +4530,18 @@ Object.assign(CodemanApp.prototype, {
       attachmentId = external.attachmentId || null;
       externalError = external.error || '';
       externalSize = external.size || 0;
+      if (external.status === 404 && options.fallbackPath) {
+        const exists = await this._workspaceFileExists(options.fallbackPath, sessionId);
+        if (stale()) return;
+        // The entry this load recorded becomes the workspace one, so Back never returns to the
+        // path that failed. No entry means the preview was closed meanwhile: do not reopen it.
+        const h = this.filePreviewHistory;
+        const entry = h?.entries[h.index];
+        if (exists && entry) {
+          h.entries[h.index] = { filePath: options.fallbackPath, sessionId, attachmentId: null, options: {} };
+          return this.openFilePreview(options.fallbackPath, sessionId);
+        }
+      }
     }
     if (!attachmentId && externalError) {
       footerEl.textContent = '';
@@ -4539,8 +4563,8 @@ Object.assign(CodemanApp.prototype, {
     // Markdown is the exception: its raw bytes are source text (or a download),
     // while the overlay shows a rendered document, so it detaches to a file
     // preview tab that renders it with this same code. Native hosts
-    // (`hasHostWindows()`) keep the raw route because older Codeman Desktop
-    // builds only allowlist known popout paths in `popout_kind()`.
+    // (`hasHostWindows()`) keep the raw route: Codeman Desktop opens only the
+    // paths its `popout_kind()` lists, and `/file-preview` is not one of them.
     this.filePreviewDetachUrl =
       MARKDOWN_EXTS.has(ext) && !this.hasHostWindows?.()
         ? this._filePreviewPageUrl(filePath, sessionId, attachmentId, folderFile)
@@ -4597,7 +4621,10 @@ Object.assign(CodemanApp.prototype, {
           if (!res.ok) throw new Error('Failed to load attachment');
           const text = await res.text();
           if (stale()) return;
-          const clippedByBytes = res.status === 206 && text.length >= TEXT_PREVIEW_MAX_BYTES;
+          // The file's own size, from `Content-Range: bytes 0-524287/<size>`: text.length counts
+          // UTF-16 units, so one non-ASCII character would hide the clip.
+          const fileBytes = Number(/\/(\d+)$/.exec(res.headers?.get?.('Content-Range') || '')?.[1]);
+          const clippedByBytes = res.status === 206 && fileBytes > TEXT_PREVIEW_MAX_BYTES;
           const lines = text.split('\n');
           // Markdown keeps every line the Range read returned: the byte bound is
           // what protects the tab, and a rendered document cut at 500 lines
@@ -4856,7 +4883,11 @@ Object.assign(CodemanApp.prototype, {
       name.className = 'folder-grid-name';
       name.textContent = file.name;
       tile.append(thumb, name);
-      tile.onclick = () => this._openFolderGridFile(index);
+      tile.onclick = () => {
+        // In a file preview tab the grid can lie over an open editor.
+        if (this.filePreviewEdit?.dirty && !confirm('Discard unsaved changes?')) return;
+        this._openFolderGridFile(index);
+      };
       body.appendChild(tile);
     });
 
@@ -5100,7 +5131,10 @@ Object.assign(CodemanApp.prototype, {
         const t = ev.target;
         const typing =
           t && (t.isContentEditable || (/^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName) && !t.classList?.contains('xterm-helper-textarea')));
-        if (typing || this.filePreviewEdit) return;
+        // An open editor keeps its keys, except that Escape still closes the grid
+        // lying over it in a file preview tab (the editor stays as it is).
+        const closesGridOverEditor = this.isFilePreviewPage && gridOpen && ev.key === 'Escape';
+        if ((typing || this.filePreviewEdit) && !closesGridOverEditor) return;
         let handled = true;
         if (previewOpen && grid.index !== null && (!gridOpen || !this.isFilePreviewPage) && ev.key === 'ArrowLeft')
           this.stepFolderPreview(-1);
@@ -5500,11 +5534,21 @@ Object.assign(CodemanApp.prototype, {
     if (!nav || !this._filePreviewOutline) return;
     const open = nav.hidden;
     if (!this._isFilePreviewOutlineOverlay()) this._setFilePreviewPref('outline', open);
-    this._showFilePreviewOutline(open);
+    this._keepFilePreviewPlace(() => this._showFilePreviewOutline(open));
   },
 
   /** Reading view button: a comfortable line length for the rendered document. */
   toggleFilePreviewReadingView() {
+    this._setFilePreviewPref('readingView', !this._filePreviewPref('readingView'));
+    this._keepFilePreviewPlace(() => this._updateFilePreviewToolbar('markdown'));
+  },
+
+  /**
+   * Run a change that reflows the rendered document (its width changes) and put the first visible
+   * block back where it was, so the reader keeps their place. Not left to the browser's scroll
+   * anchoring, which not every browser has.
+   */
+  _keepFilePreviewPlace(reflow) {
     const body = this.$('filePreviewBody');
     const doc = body?.querySelector?.('.file-preview-md');
     let anchor = null;
@@ -5515,16 +5559,12 @@ Object.assign(CodemanApp.prototype, {
         'UL',
         'OL',
         'LI',
-        'DL',
         'TABLE',
         'TBODY',
         'THEAD',
         'TFOOT',
         'BLOCKQUOTE',
-        'SECTION',
-        'ARTICLE',
         'DIV',
-        'DETAILS',
       ]);
       let candidate = null;
       let parent = doc;
@@ -5546,8 +5586,7 @@ Object.assign(CodemanApp.prototype, {
         offset = candidate.rect.top - bodyTop;
       }
     }
-    this._setFilePreviewPref('readingView', !this._filePreviewPref('readingView'));
-    this._updateFilePreviewToolbar('markdown');
+    reflow();
     if (anchor && anchor.isConnected) {
       const delta = anchor.getBoundingClientRect().top - body.getBoundingClientRect().top - offset;
       body.scrollTop += delta;
@@ -5772,7 +5811,12 @@ Object.assign(CodemanApp.prototype, {
       // (or a path under this session's workspace or followed worktree) keeps
       // its leading slash so openFilePreview routes it through workspace reads
       // or the guarded external attachment flow.
-      a.dataset.path = resolveHostAbsoluteRef(href) || resolveRef(href);
+      const hostPath = resolveHostAbsoluteRef(href);
+      const workspacePath = resolveRef(href);
+      a.dataset.path = hostPath || workspacePath;
+      // `/data/schema.md` may just as well be the repository's own `data/` folder: keep that
+      // reading for openFilePreview to try when the host has no such file.
+      if (hostPath && this._isExternalPreviewPath(hostPath, sessionId)) a.dataset.fallbackPath = workspacePath;
       a.dataset.sessionId = sessionId;
       a.setAttribute('href', '#');
       a.removeAttribute('target');
