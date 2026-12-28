@@ -25,7 +25,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import fsp from 'node:fs/promises';
 import { PassThrough } from 'node:stream';
 import { createRouteTestHarness, type RouteTestHarness } from './_route-test-utils.js';
@@ -401,6 +401,27 @@ describe('Files panel upload (real fs)', () => {
     expect(readdirSync(workDir)).toEqual([]);
   });
 
+  /** Upload notes.md into `path`, running `midBody` once the route waits on the rest of the body. */
+  const uploadWithChange = (path: string, midBody: () => void) => {
+    const payload = body('notes.md', Buffer.from('# streamed\n'));
+    const stream = new PassThrough();
+    stream.write(payload.subarray(0, payload.length - 20));
+    setTimeout(() => {
+      midBody();
+      stream.end(payload.subarray(payload.length - 20));
+    }, 300);
+    return harness.app.inject({
+      method: 'POST',
+      url: `/api/sessions/${harness.ctx._sessionId}/files/upload?path=${encodeURIComponent(path)}`,
+      headers: {
+        host: 'codeman.test',
+        origin: 'http://codeman.test',
+        'content-type': `multipart/form-data; boundary=${BOUNDARY}`,
+      },
+      payload: stream,
+    });
+  };
+
   it.each([
     ['outside the workspace', 'outside'],
     ['to another folder in the workspace', 'inside'],
@@ -410,28 +431,11 @@ describe('Files panel upload (real fs)', () => {
       mkdirSync(join(workDir, 'docs'));
       mkdirSync(join(workDir, 'other'));
       const linkTo = where === 'outside' ? outsideDir : join(workDir, 'other');
-      const payload = body('notes.md', Buffer.from('# streamed\n'));
-      const head = payload.subarray(0, payload.length - 20);
-      const tail = payload.subarray(payload.length - 20);
-      const stream = new PassThrough();
-      stream.write(head);
       // The route has run its early checks and is waiting on the rest of the body: move the folder
       // aside and put a link to a folder outside the workspace in its place, then finish the body.
-      setTimeout(() => {
+      const res = await uploadWithChange('docs', () => {
         renameSync(join(workDir, 'docs'), join(workDir, 'docs-old'));
         symlinkSync(linkTo, join(workDir, 'docs'));
-        stream.end(tail);
-      }, 300);
-
-      const res = await harness.app.inject({
-        method: 'POST',
-        url: `/api/sessions/${harness.ctx._sessionId}/files/upload?path=docs`,
-        headers: {
-          host: 'codeman.test',
-          origin: 'http://codeman.test',
-          'content-type': `multipart/form-data; boundary=${BOUNDARY}`,
-        },
-        payload: stream,
       });
 
       expect(res.statusCode).toBe(409);
@@ -440,6 +444,26 @@ describe('Files panel upload (real fs)', () => {
       expect(readdirSync(join(workDir, 'docs-old'))).toEqual([]);
     }
   );
+
+  it('answers 422 when the mount stops answering while the body streams in (#516)', async () => {
+    mkdirSync(join(workDir, 'docs'));
+    const release: Array<() => void> = [];
+    const realStat = fsp.stat.bind(fsp) as (...a: unknown[]) => Promise<unknown>;
+    try {
+      const res = await uploadWithChange('docs', () => {
+        vi.spyOn(fsp, 'stat').mockImplementation(((...args: unknown[]) =>
+          resolve(String(args[0])) === workDir
+            ? new Promise((done) => release.push(() => done(undefined)))
+            : realStat(...args)) as never);
+      });
+
+      expect(res.statusCode).toBe(422);
+      expect(release.length).toBeGreaterThan(0);
+      expect(readdirSync(join(workDir, 'docs'))).toEqual([]);
+    } finally {
+      for (const done of release) done();
+    }
+  });
 
   it('removes the half-written file and answers 507 when the disk is full', async () => {
     const realOpen = fsp.open.bind(fsp);
@@ -475,6 +499,15 @@ describe('Files panel upload (real fs)', () => {
       expect(res.statusCode).toBe(200);
       expect(res.json().data.path).toBe(join(sibling, 'a.txt'));
       expect(readFileSync(join(sibling, 'a.txt'), 'utf8')).toBe('x');
+    });
+
+    it('writes nothing there once the session left it while the body streamed in (409)', async () => {
+      const res = await uploadWithChange(sibling, () => {
+        Object.assign(harness.ctx._session, { liveWorktree: undefined });
+      });
+      expect(res.statusCode).toBe(409);
+      expect(res.json().errorCode).toBe('CONFLICT');
+      expect(readdirSync(sibling)).toEqual([]);
     });
 
     it('reaches nothing there once workspace confinement is turned on', async () => {

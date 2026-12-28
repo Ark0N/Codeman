@@ -1065,7 +1065,7 @@ replaces anything at the new name and never follows a symbolic link.
 | `400`  | A remote (SSH) or adopted session, a missing `path`, a `name` that is not one segment (`/`, `\`, `.`, `..`, control characters, leading or trailing whitespace, a leading `~`, over 255 bytes), the workspace or worktree root itself, a symbolic link, something that is neither a file nor a folder, or the same name. |
 | `403`  | A sensitive file or folder (`.env`, `.ssh` and the like), a blocked attachment tree, or anything under `.git`, at either the old or the new name, in any letter case at every level below the workspace folder (`.GIT`, `.ENV`, `.SSH/id_ed25519`) (`FORBIDDEN`); or a folder that is not writable. |
 | `404`  | No such entry, a path outside the workspace, a dangling link, or a session the caller does not own in multi-user mode. |
-| `409`  | Something already has the new name, a second hard link of the same file included, also one whose name differs only by case (`ALREADY_EXISTS`); or `CONFLICT`: the entry was replaced between the checks and the rename, the old or new name is at or under Codeman's data dir or Claude's config dir, or, for a folder, it contains one of them, a live session works in it (the message names the sessions you own), a case rename is moving it, a session is being created in it, or it is or holds (within three levels) a linked git worktree, whose `.git` is a file. |
+| `409`  | Something already has the new name, a second hard link of the same file included, also one whose name differs only by case (`ALREADY_EXISTS`); or `CONFLICT`: the entry was replaced between the checks and the rename, the old or new name is at or under Codeman's data dir or Claude's config dir, or, for a folder, it contains one of them, a live session works in it (the message names the sessions you own), a case rename is moving it, a session is being created in it, or it is or holds (within three levels) a linked git worktree (a submodule is not one). |
 | `422`  | The workspace's mount did not answer. |
 | `429`  | More than 30 rename or new-folder requests a minute for this session from this address (`RATE_LIMITED`). |
 
@@ -1106,9 +1106,9 @@ neither, an `X-Codeman-CSRF` header.
 | `400`  | A remote (SSH) or adopted session, a bad `path`, a `path` that is not a folder, a body that is not multipart, a part not named `file`, a bad file name, a type not on the list, an empty file (`Empty file`), or bytes that do not match the extension. |
 | `403`  | `filesPanelUploadEnabled` is off (`FORBIDDEN`, checked first); the CSRF check failed; a sensitive or blocked location or anything under `.git`, in any letter case at every level below the workspace folder (`FORBIDDEN`); or a folder that is not writable. |
 | `404`  | `path` does not exist or is outside the workspace, or a session the caller does not own. |
-| `409`  | Something already has that name, a dangling link included (`ALREADY_EXISTS`). Nothing is replaced. Or the folder is at or inside Codeman's data dir or a Claude config dir (`CONFLICT`, before the body is read). Or the folder no longer resolves to the same place once the body has arrived, for example it was replaced by a symbolic link (`CONFLICT`; nothing is written). |
+| `409`  | Something already has that name, a dangling link included (`ALREADY_EXISTS`). Nothing is replaced. Or the folder is at or inside Codeman's data dir or a Claude config dir (`CONFLICT`, before the body is read). Or the folder no longer resolves to the same place once the body has arrived, for example it was replaced by a symbolic link, or it is in a worktree outside the session folder that the session has left (`CONFLICT`; nothing is written). |
 | `413`  | The file is over the upload cap (50MB, `MAX_PASTE_IMAGE_BYTES`). |
-| `422`  | The workspace's mount did not answer. |
+| `422`  | The workspace's mount did not answer, before the body was read or once it had arrived. |
 | `429`  | Shares the rename and new-folder limit (`RATE_LIMITED`). |
 | `507`  | The disk filled while writing; the partial file is removed. |
 
