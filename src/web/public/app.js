@@ -3405,6 +3405,9 @@ class CodemanApp {
       // as an assistant reply. Keep inline label lookups assistant-only so a user
       // prompt with the same label never makes an assistant link ambiguous.
       if ((message.role !== 'assistant' && !(sidebar && message.role === 'user')) || typeof text !== 'string') continue;
+      // A pasted log can be very large, and rendering it blocks the page: skip text
+      // without any Markdown or HTML link syntax before the checks below.
+      if (sidebar && !/\]\(|\]:|<(?:file:|a\s)/i.test(text)) continue;
       if (sidebar && !containsFilename(text)) {
         // Markdown destinations can URI-encode the filename. Leave Markdown
         // escapes and HTML entities to the renderer when present.
@@ -10902,14 +10905,14 @@ class CodemanApp {
         const { parsedAt: cacheParsedAt } = await this.chunkedTerminalWrite(
           cachedBuffer,
           TERMINAL_CHUNK_SIZE,
-          bufferLoadOwner
+          bufferLoadOwner,
+          { keepOpen: true } // keep live output gated until the fetch settles
         );
         cacheResetAndParseMs = cacheParsedAt - cacheReplayStartedAt;
         if (this._isStaleSelect(selectGen)) {
           this._clearTerminalLoadState(sessionId, selectGen);
           return;
         }
-        this._beginBufferLoad(bufferLoadOwner); // keep live output gated until the fetch settles
         this.terminal.scrollToBottom();
         _crashDiag.log('CACHE_DONE');
       } else if (sessionIsBusy || session?.mode === 'shell') {

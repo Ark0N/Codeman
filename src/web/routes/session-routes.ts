@@ -3584,6 +3584,8 @@ export function registerSessionRoutes(
       /^<codex_internal_context\b/i.test(text) ||
       /^<recommended_plugins\b/i.test(text) ||
       /^<user_instructions\b/i.test(text) ||
+      /^<skill>/i.test(text) ||
+      /^<subagent_notification\b/i.test(text) ||
       /^# Options\b/i.test(text)
     );
   }
