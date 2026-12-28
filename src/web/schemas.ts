@@ -26,6 +26,7 @@ import { MAX_WAKE_MACS } from '../config/remote-wake-limits.js';
 import { MAX_INPUT_LENGTH } from '../config/terminal-limits.js';
 import { MAX_MESSAGE_BYTES } from './agent-inbox.js';
 import { enabledCliIds, enabledClis } from '../config/cli-registry/registry.js';
+import { SAFE_BINARY_NAME } from '../utils/cli-executable-resolver.js';
 import type { SessionMode } from '../types.js';
 import { isAdvisorModel } from '../types/session.js';
 
@@ -2609,6 +2610,15 @@ const cliShellToken = z
   .max(256)
   .regex(/^[A-Za-z0-9._:@=+/,-]+$/, 'must be a plain word with no shell metacharacters');
 
+const CLI_BINARY_NAME_ERROR =
+  'Binary must be a command name such as my-cli, not a path. For a folder outside PATH, set discovery.searchDirs in clis.json and restart Codeman';
+
+const cliBinaryName = z
+  .string(CLI_BINARY_NAME_ERROR)
+  .min(1, CLI_BINARY_NAME_ERROR)
+  .max(256, CLI_BINARY_NAME_ERROR)
+  .regex(SAFE_BINARY_NAME, CLI_BINARY_NAME_ERROR);
+
 /** PUT /api/clis/:id (Phase 3) — enable/disable an existing entry, stock or custom; `enabled` is the ONLY thing this endpoint can flip. */
 export const CliEnableSchema = z.object({ enabled: z.boolean() });
 
@@ -2625,7 +2635,7 @@ export const CliCustomEntrySchema = z.object({
   label: z.string().min(1).max(60),
   shortBadge: z.string().min(1).max(6),
   enabled: z.boolean().optional(),
-  binaries: z.array(cliShellToken).min(1).max(4),
+  binaries: z.array(cliBinaryName).min(1).max(4),
   /** Bare argv tokens for the single launch variant — no flags-with-values, no params. */
   argv: z.array(cliShellToken).min(1).max(16),
 });

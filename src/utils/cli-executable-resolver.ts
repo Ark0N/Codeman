@@ -46,7 +46,7 @@ import { EXEC_TIMEOUT_MS } from '../config/exec-timeout.js';
 import { dataPath } from '../config/instance.js';
 import { loginShellArgs, resolveLocalShell } from './shell-resolver.js';
 
-const SAFE_BINARY_NAME = /^[a-z0-9][a-z0-9._-]*$/i;
+export const SAFE_BINARY_NAME = /^[a-z0-9][a-z0-9._-]*$/i;
 const LOGIN_SHELL_BEGIN_MARKER = '__CODEMAN_CLI_RESOLVE_BEGIN__';
 const LOGIN_SHELL_END_MARKER = '__CODEMAN_CLI_RESOLVE_END__';
 /** Maximum rendered length of each bounded diagnostic field, excluding its label. */
