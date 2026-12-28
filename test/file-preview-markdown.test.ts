@@ -479,6 +479,173 @@ describe('file viewer markdown line breaks', () => {
 
     expect(document.querySelector('#filePreviewBody .file-preview-md p')?.getAttribute('dir')).toBe('auto');
   });
+
+  it('routes a host-absolute Markdown link through external attachment registration and keeps /docs/root.md in the workspace', async () => {
+    const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+      if (url.includes('/attachments') && init?.method === 'POST') {
+        return jsonResponse({ success: true, data: { attachmentId: 'att-wav', size: 44 } });
+      }
+      if (url.includes('/attachments/att-wav/raw')) {
+        return { ok: true, status: 200, text: async () => '' };
+      }
+      const path = decodeURIComponent(new URL(url, 'http://x').searchParams.get('path') || '');
+      const content =
+        path === 'docs/README.md'
+          ? 'Listen to [clip.wav](/mnt/c/work/clips/clip-0002.wav) or read [root](/docs/root.md).\n'
+          : '# Root\n';
+      return jsonResponse({
+        success: true,
+        data: { content, totalLines: 1, size: content.length, truncated: false, extension: 'md' },
+      });
+    });
+    const createDOMPurify = loadCommonJs<(win: unknown) => unknown>('vendor/dompurify.min.js');
+    const { createMarkdownSanitizer } = loadCommonJs<{ createMarkdownSanitizer: (dp: unknown) => unknown }>(
+      'sanitize-html.js'
+    );
+    const context = vm.createContext({
+      console: { ...console, warn: vi.fn(), error: vi.fn() },
+      performance,
+      setInterval: vi.fn(),
+      clearInterval: vi.fn(),
+      setTimeout,
+      clearTimeout,
+      requestAnimationFrame: vi.fn(),
+      HTMLCanvasElement: class HTMLCanvasElement {},
+      document,
+      NodeFilter: dom.window.NodeFilter,
+      localStorage: { length: 0, key: vi.fn(), getItem: () => null, setItem: vi.fn(), removeItem: vi.fn() },
+      window: {
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+        sanitizeMarkdownHtml: createMarkdownSanitizer(createDOMPurify(dom.window)),
+      },
+      marked: loadCommonJs('vendor/marked.min.js'),
+      MobileDetection: {},
+      confirm: () => true,
+      fetch: fetchMock,
+    });
+    vm.runInContext(
+      `${constantsJs}\n${publicFile('app.js')}\n${panelsJs}\nglobalThis.__CodemanApp = CodemanApp;`,
+      context,
+      { filename: 'app.js' }
+    );
+    const CodemanApp = (context as { __CodemanApp: { prototype: object } }).__CodemanApp;
+    mountPreviewDom();
+    const shipped = Object.create(CodemanApp.prototype) as Record<string, any>;
+    shipped.$ = (id: string) => document.getElementById(id);
+    shipped.sessions = new Map([['s1', { workingDir: '/home/alice/repo' }]]);
+    shipped.filePreviewContent = '';
+    shipped.formatFileSize = (n: number) => `${n} B`;
+    shipped._recordFilePreviewHistory = () => {};
+    shipped._bindFilePreviewChrome = () => {};
+    shipped._applyFilePreviewExpanded = () => {};
+    shipped._updateFolderPreviewNav = () => {};
+
+    await shipped.openFilePreview('docs/README.md', 's1');
+    const links = Array.from(document.querySelectorAll<HTMLAnchorElement>('#filePreviewBody a.rv-path'));
+    const wavLink = links.find((a) => a.textContent === 'clip.wav')!;
+    const rootLink = links.find((a) => a.textContent === 'root')!;
+    expect(wavLink.dataset.path).toBe('/mnt/c/work/clips/clip-0002.wav');
+    expect(rootLink.dataset.path).toBe('docs/root.md');
+
+    rootLink.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true, cancelable: true }));
+    await new Promise((r) => setTimeout(r, 20));
+    expect(fetchMock.mock.calls.some(([url]) => url.includes('/file-content?path=docs%2Froot.md'))).toBe(true);
+
+    // Re-open the README because clicking rootLink replaced the preview body.
+    await shipped.openFilePreview('docs/README.md', 's1');
+    const wavLinkAgain = Array.from(document.querySelectorAll<HTMLAnchorElement>('#filePreviewBody a.rv-path')).find(
+      (a) => a.textContent === 'clip.wav'
+    )!;
+    wavLinkAgain.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true, cancelable: true }));
+    await new Promise((r) => setTimeout(r, 20));
+    const postCall = fetchMock.mock.calls.find(
+      ([url, init]) => url === '/api/sessions/s1/attachments' && init?.method === 'POST'
+    );
+    expect(postCall).toBeDefined();
+    expect(JSON.parse(String(postCall![1]?.body))).toEqual({
+      path: '/mnt/c/work/clips/clip-0002.wav',
+      notify: false,
+    });
+  });
+});
+
+describe('host-absolute Markdown links', () => {
+  it('preserves host-root paths after decoding and normalizing segments', () => {
+    const { app } = loadApp();
+    const root = document.createElement('div');
+    root.innerHTML =
+      '<a href="/mnt/c/work/clips/clip-0002.wav">wav</a>' +
+      '<a href="/tmp/out/my%20clip.wav#t=5?raw=1">spaced</a>' +
+      '<a href="/home/alice/a/../b/./notes.md">norm</a>';
+
+    app._rebaseFilePreviewMarkdownRefs(root, { sessionId: 's1', filePath: 'docs/README.md', attachmentId: null });
+
+    const paths = Array.from(root.querySelectorAll<HTMLAnchorElement>('a.rv-path')).map((a) => a.dataset.path);
+    expect(paths).toEqual(['/mnt/c/work/clips/clip-0002.wav', '/tmp/out/my clip.wav', '/home/alice/b/notes.md']);
+  });
+
+  it('preserves paths under a custom workingDir or outsideWorktree while guarding workingDir=/', () => {
+    const { app } = loadApp();
+    app.sessions.set('s1', {
+      workingDir: '/app/project/',
+      outsideWorktree: { outside: true, path: '/wt/feature/' },
+    });
+    const root = document.createElement('div');
+    root.innerHTML =
+      '<a href="/app/project/docs/guide.md">ws</a>' +
+      '<a href="/wt/feature/notes.md">wt</a>' +
+      '<a href="/docs/root.md">gh</a>';
+
+    app._rebaseFilePreviewMarkdownRefs(root, { sessionId: 's1', filePath: 'docs/README.md', attachmentId: null });
+    expect(Array.from(root.querySelectorAll<HTMLAnchorElement>('a.rv-path')).map((a) => a.dataset.path)).toEqual([
+      '/app/project/docs/guide.md',
+      '/wt/feature/notes.md',
+      'docs/root.md',
+    ]);
+
+    app.sessions.set('s-root', { workingDir: '/' });
+    const slashRoot = document.createElement('div');
+    slashRoot.innerHTML = '<a href="/docs/root.md">gh</a>';
+    app._rebaseFilePreviewMarkdownRefs(slashRoot, {
+      sessionId: 's-root',
+      filePath: 'docs/README.md',
+      attachmentId: null,
+    });
+    expect(slashRoot.querySelector<HTMLAnchorElement>('a.rv-path')!.dataset.path).toBe('docs/root.md');
+  });
+
+  it('refuses traversal disguised as a host root and bare host roots', () => {
+    const { app } = loadApp();
+    const root = document.createElement('div');
+    root.innerHTML =
+      '<a href="/tmp/../../etc/passwd">t1</a>' +
+      '<a href="/mnt/c/%2e%2e/%2e%2e/etc/passwd">t2</a>' +
+      '<a href="/mnt/c/%2e%2e/%2e%2e/%2e%2e/etc/passwd">t3</a>' +
+      '<a href="/tmp/">bare</a>';
+
+    app._rebaseFilePreviewMarkdownRefs(root, { sessionId: 's1', filePath: 'docs/README.md', attachmentId: null });
+    const paths = Array.from(root.querySelectorAll<HTMLAnchorElement>('a.rv-path')).map((a) => a.dataset.path);
+    expect(paths).toEqual(['../etc/passwd', 'etc/passwd', '../etc/passwd', 'tmp']);
+    for (const path of paths) expect(path?.startsWith('/')).toBe(false);
+  });
+
+  it('leaves image refs workspace-confined and still degrades bare-name attachment links', () => {
+    const { app } = loadApp();
+    const root = document.createElement('div');
+    root.innerHTML = '<img src="/mnt/c/work/pic.png" alt="pic"><a href="/mnt/c/work/clip.wav">clip</a>';
+
+    app._rebaseFilePreviewMarkdownRefs(root, { sessionId: 's1', filePath: 'docs/README.md', attachmentId: null });
+    expect(root.querySelector('img')!.getAttribute('src')).toBe(
+      `/api/sessions/s1/file-raw?path=${encodeURIComponent('mnt/c/work/pic.png')}`
+    );
+
+    const bare = document.createElement('div');
+    bare.innerHTML = '<a href="/mnt/c/work/clip.wav">clip</a>';
+    app._rebaseFilePreviewMarkdownRefs(bare, { sessionId: 's1', filePath: 'README.md', attachmentId: 'att-1' });
+    expect(bare.querySelectorAll('a.rv-path')).toHaveLength(0);
+    expect(bare.textContent).toBe('clip');
+  });
 });
 
 describe('FILE_PREVIEW_EXTENSIONS', () => {
