@@ -77,6 +77,9 @@ interface AuthState {
   proxySecretFailures: StaleExpirationMap<string, number> | null;
 }
 
+/** What the login check decided: continue to the route, or a reply was already sent. */
+type AuthDecision = 'allow' | 'replied';
+
 /** Rate-limit response for a client that exceeded the failure cap. */
 function sendAuthRateLimit(reply: FastifyReply, failures: StaleExpirationMap<string, number>, key: string): void {
   const remainingMs = failures.getRemainingTtl(key) ?? AUTH_FAILURE_WINDOW_MS;
@@ -835,7 +838,7 @@ function registerMultiUserAuthHook(
     reply: FastifyReply,
     outcome: BasicVerifyOutcome,
     normUser: string
-  ): void => {
+  ): AuthDecision => {
     if (outcome.user) {
       const { user } = outcome;
       const token = randomBytes(32).toString('hex');
@@ -851,35 +854,36 @@ function registerMultiUserAuthHook(
       });
       req.authUser = { username: user.username, role: user.role };
       setSessionCookie(reply, token);
-      enforcePasswordChange(req, reply, !!user.mustChangePassword);
-      return;
+      return enforcePasswordChange(req, reply, !!user.mustChangePassword) ? 'replied' : 'allow';
     }
     if (outcome.limited) {
       sendAuthRateLimit(reply, userFailures, normUser);
-      return;
+      return 'replied';
     }
     challengeBasicAuth(reply);
+    return 'replied';
   };
 
-  app.addHook('onRequest', async (req, reply) => {
+  const authenticate = async (req: FastifyRequest, reply: FastifyReply): Promise<AuthDecision> => {
     const bypass = checkHookSecretBypass(req, reply, hookSecretFailures);
-    if (bypass === 'bypass' || bypass === 'rejected') return;
+    if (bypass === 'bypass') return 'allow';
+    if (bypass === 'rejected') return 'replied';
 
     // QR redemption path — handled by the route itself.
-    if (req.url?.startsWith('/q/')) return;
+    if (req.url?.startsWith('/q/')) return 'allow';
 
     // Web-tab proxy, authenticated by the capability in the path, not the cookie.
     // `req.authUser` stays undefined here on purpose: the proxy handler enforces
     // ownership against the identity BOUND TO THE CAPABILITY, which is stricter
     // than re-deriving it from a request that carries no credentials.
-    if (hasValidWebviewCapability(req, basePath)) return;
+    if (hasValidWebviewCapability(req, basePath)) return 'allow';
     // Rendered HTML file, likewise authenticated by its capability.
-    if (hasValidHtmlViewCapability(req)) return;
+    if (hasValidHtmlViewCapability(req)) return 'allow';
     // A web-tab frame that lost its prefix: hand it back to its tab, no credentials involved.
-    if (serveLostWebviewFrame(req, reply)) return;
+    if (serveLostWebviewFrame(req, reply)) return 'replied';
     // Behind an authenticating proxy, capability paths reach Codeman without the proxy's
     // sign-in: refuse a non-exempt one with the route's own answer, no challenge, no count.
-    if (trustedProxy && serveRefusedCapabilityPath(req, reply, basePath)) return;
+    if (trustedProxy && serveRefusedCapabilityPath(req, reply, basePath)) return 'replied';
 
     // 0. Trusted reverse-proxy identity, checked BEFORE the cookie: when the proxy
     // vouches for a person on this request, that is authoritative, and a stale cookie
@@ -894,7 +898,8 @@ function registerMultiUserAuthHook(
         trustedProxy.failures,
         trustedProxy.lastLoginTouched
       );
-      if (proxied !== 'continue') return;
+      if (proxied === 'authenticated') return 'allow';
+      if (proxied === 'rejected') return 'replied';
     }
 
     const clientIp = req.ip;
@@ -917,21 +922,19 @@ function registerMultiUserAuthHook(
         // corrupt store still fails all WRITES loudly at the mutator/bootstrap layer.
         req.authUser = { username: record.username, role: record.role ?? 'user' };
         setSessionCookie(reply, sessionToken!);
-        enforcePasswordChange(req, reply, !!record.mustChangePassword);
-        return;
+        return enforcePasswordChange(req, reply, !!record.mustChangePassword) ? 'replied' : 'allow';
       }
       if (!live || live.disabled) {
         authSessions.delete(sessionToken!);
         reply.clearCookie(AUTH_COOKIE_NAME, { path: '/' });
         reply.code(401).send('Unauthorized');
-        return;
+        return 'replied';
       }
       // Trust the LIVE role/mustChangePassword, not the (possibly stale) cookie snapshot
       // (also defends #9/#13: a CLI demotion is reflected without a revoke).
       req.authUser = { username: live.username, role: live.role };
       setSessionCookie(reply, sessionToken!); // sliding re-issue
-      enforcePasswordChange(req, reply, !!live.mustChangePassword);
-      return;
+      return enforcePasswordChange(req, reply, !!live.mustChangePassword) ? 'replied' : 'allow';
     }
 
     // 2. Basic Auth against the user store (scrypt verify). Three failure buckets:
@@ -964,20 +967,19 @@ function registerMultiUserAuthHook(
     // which then refused even the correct password, and a 429 never re-prompts a browser.
     if (!req.headers.authorization) {
       challengeBasicAuth(reply);
-      return;
+      return 'replied';
     }
     const creds = parseBasicAuth(req.headers.authorization);
     const normUser = creds ? creds.username.trim().toLowerCase() : '';
     const flightKey = creds ? verifyFlightKey(clientIp, normUser, creds.password) : '';
     const shared = creds ? verifiesInFlight.get(flightKey) : undefined;
     if (shared) {
-      sendBasicOutcome(req, reply, await shared, normUser);
-      return;
+      return sendBasicOutcome(req, reply, await shared, normUser);
     }
     const ipFail = authFailures.get(clientIp) ?? 0;
     if (ipFail >= AUTH_IP_FAILURE_MAX) {
       sendAuthRateLimit(reply, authFailures, clientIp);
-      return;
+      return 'replied';
     }
     if (creds) {
       // IPs never contain a newline, so this key is unambiguous for any username.
@@ -985,7 +987,7 @@ function registerMultiUserAuthHook(
       const pairFail = userIpFailures.get(pairKey) ?? 0;
       if (pairFail >= AUTH_FAILURE_MAX) {
         sendAuthRateLimit(reply, userIpFailures, pairKey);
-        return;
+        return 'replied';
       }
       // Reserve both slots and publish this verify for joiners, from the values the
       // gates just read. Correct only while nothing between those reads and these
@@ -1005,13 +1007,24 @@ function registerMultiUserAuthHook(
       } finally {
         verifiesInFlight.delete(flightKey);
       }
-      sendBasicOutcome(req, reply, outcome, normUser);
-      return;
+      return sendBasicOutcome(req, reply, outcome, normUser);
     }
 
     // A malformed Authorization header: count against the per-IP bucket and challenge.
     authFailures.set(clientIp, ipFail + 1);
     challengeBasicAuth(reply);
+    return 'replied';
+  };
+
+  // Callback hook on purpose, matching single-user auth: after an async onRequest
+  // hook resolves, Fastify continues to the route unless reply.sent is already true.
+  // If any async onSend hook yields before the reply finishes, a refused request still
+  // reaches preHandler and the route handler. Calling done() only on 'allow' stops
+  // every refusal path deterministically.
+  app.addHook('onRequest', (req, reply, done) => {
+    authenticate(req, reply).then((decision) => {
+      if (decision === 'allow') done();
+    }, done);
   });
 }
 
