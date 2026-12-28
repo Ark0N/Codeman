@@ -172,12 +172,15 @@ Off, the arrows are not drawn and `POST /api/sessions/:id/files/upload` answers
 [Working With Files](Working-With-Files).
 
 **Retitle session from conversation** (under **Cross-session features**, synced, off by
-default) adds a **Retitle session** action to the tab menu for local, non-adopted Claude
+default) adds a **Retitle session** action to a session's ⋯ menu for local, non-adopted Claude
 sessions that updates both the Codeman tab name and Claude's own session title using an
 isolated Haiku one-shot (`--safe-mode --tools "" --strict-mcp-config --no-session-persistence`,
 requiring Claude Code 2.1.169+ for `--safe-mode`, keeping `settings.json` `env` for custom
 gateways while skipping `CLAUDE.md`, hooks, skills, plugins, and MCP servers and leaving
-no transcript behind). Typed titles are API-only via `POST /api/sessions/:id/retitle`.
+no transcript behind). The ⋯ menu is in the vertical rail (**Tab Orientation**), the expanded
+left sidebar (**Session List Layout**) and the header of each tile in the
+[Tile Grid](Tile-Grid). The default horizontal tab strip has no ⋯ menu, on phones too, so
+turning the setting on shows nothing there. Typed titles are API-only via `POST /api/sessions/:id/retitle`.
 Off, the route answers `403 FORBIDDEN` naming `retitleSessionEnabled`.
 
 ### Appearance

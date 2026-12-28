@@ -22,8 +22,7 @@
 
 import { randomBytes } from 'node:crypto';
 import { open } from 'node:fs/promises';
-import { MAX_SESSION_NAME_LENGTH } from './config/terminal-limits.js';
-import { isGeneratedSessionName } from './session-auto-name.js';
+import { composeAutoSessionName, isGeneratedSessionName } from './session-auto-name.js';
 import { runOneShot, type OneShotShape } from './readmymind-predictor.js';
 
 /** Claude CLI alias for its cheapest model. */
@@ -261,8 +260,7 @@ export function splitTabName(name: string): SplitTabName {
 /** The tab name for `title`: a generated prefix is kept, as auto-naming keeps it. */
 export function composeTabName(currentName: string, title: string): string {
   const { prefix } = splitTabName(currentName);
-  const name = prefix ? `${prefix}: ${title}` : title;
-  return name.slice(0, MAX_SESSION_NAME_LENGTH);
+  return composeAutoSessionName(prefix ?? '', title);
 }
 
 /**

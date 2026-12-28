@@ -114,6 +114,29 @@ describe('POST /api/sessions/:id/retitle', () => {
     await app.close();
   });
 
+  it('strips a generated prefix from a typed title and refuses a prefix-only one', async () => {
+    setRetitleEnabled(true);
+    const transcriptPath = makeTranscript([
+      { type: 'user', uuid: 'u1', parentUuid: null, message: { role: 'user', content: 'Fix the login loop' } },
+    ]);
+    const { app, ctx } = await createHarness();
+    const session = makeSession({ id: 's-typed', name: 'w1-app: old', mode: 'claude' });
+    ctx.sessions.set('s-typed', session as never);
+    ctx.getTranscriptPath = () => transcriptPath;
+    const url = '/api/sessions/s-typed/retitle';
+
+    const res = await app.inject({ method: 'POST', url, payload: { title: 'w1-app: Fix login loop' } });
+    expect(res.statusCode).toBe(200);
+    expect(res.json().data).toMatchObject({ title: 'Fix login loop', name: 'w1-app: Fix login loop' });
+    const lastRow = readFileSync(transcriptPath, 'utf8').trim().split('\n').at(-1)!;
+    expect(JSON.parse(lastRow)).toMatchObject({ type: 'custom-title', customTitle: 'Fix login loop' });
+
+    const prefixOnly = await app.inject({ method: 'POST', url, payload: { title: 'w1-app' } });
+    expect(prefixOnly.statusCode).toBe(400);
+    expect(session.name).toBe('w1-app: Fix login loop');
+    await app.close();
+  });
+
   it('applies a typed title on a non-Claude session as codeman-only', async () => {
     setRetitleEnabled(true);
     const { app, ctx } = await createHarness();

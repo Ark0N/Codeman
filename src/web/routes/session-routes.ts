@@ -1819,7 +1819,8 @@ export function registerSessionRoutes(
       let title: string;
 
       if (typedRaw !== undefined) {
-        const normalized = normalizeTypedTitle(typedRaw);
+        // The tab keeps its own prefix, so one typed with the title would double it.
+        const normalized = splitTabName(normalizeTypedTitle(typedRaw)).title;
         if (isGenericTitle(normalized)) {
           reply.code(400);
           return createErrorResponse(ApiErrorCode.INVALID_INPUT, 'Title must be non-empty and descriptive');
@@ -3238,8 +3239,9 @@ export function registerSessionRoutes(
         : dirs
           ? await findClaudeTranscript(dirs.projectsDir, session.claudeSessionId || session.id, session.id)
           : null;
-      const bareTitle = splitTabName(session.name).title;
-      if (transcript && bareTitle) await appendClaudeCustomTitle(transcript.path, transcript.sessionId, bareTitle);
+      // A name that is only a `w<n>-<case>` prefix goes out whole, or /resume would keep the old title.
+      const nativeName = splitTabName(session.name).title || session.name;
+      if (transcript) await appendClaudeCustomTitle(transcript.path, transcript.sessionId, nativeName);
     } catch (err) {
       console.warn(`[Session] Could not carry rename into the Claude transcript for ${session.id}:`, err);
     }

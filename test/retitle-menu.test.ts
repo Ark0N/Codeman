@@ -159,6 +159,8 @@ describe('retitleSession client helper', () => {
     expect(openLabels(true, { id: 'x1', mode: 'codex' })).not.toContain('Retitle session');
     expect(openLabels(true, { id: 'r1', mode: 'claude', remote: { host: 'h' } })).not.toContain('Retitle session');
     expect(openLabels(true, { id: 'd1', mode: 'claude', docker: { caseName: 'c' } })).not.toContain('Retitle session');
-    expect(openLabels(true, { id: 'a1', mode: 'claude', isAdopted: true })).not.toContain('Retitle session');
+    // The wire shape of an adopted session (`SessionState.adopt`), never the server-only `isAdopted`.
+    const adopt = { location: 'local', socketPath: '/tmp/tmux-1000/default', targetSession: 'work' };
+    expect(openLabels(true, { id: 'a1', mode: 'claude', adopt })).not.toContain('Retitle session');
   });
 });
