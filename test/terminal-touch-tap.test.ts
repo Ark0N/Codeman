@@ -1088,6 +1088,52 @@ describe('terminal link tap', () => {
     expect(sent).toEqual([]);
   });
 
+  /** xterm's built-in OSC 8 provider, answering one link on row 1 (1-based columns 5 to 11). */
+  function stubOsc8Provider(app: any) {
+    const activate = vi.fn();
+    const link = { range: { start: { x: 5, y: 1 }, end: { x: 11, y: 1 } }, text: 'https://example.com/a b', activate };
+    app.terminal._core._linkProviderService = {
+      linkProviders: [
+        { provideLinks: (y: number, done: (links?: unknown[]) => void) => done(y === 1 ? [link] : undefined) },
+      ],
+    };
+    return activate;
+  }
+
+  it('activates an OSC 8 link under the finger, with no mouse report', () => {
+    const { app, windowRef, sent } = linkHarness(['see the deck for more', '', '❯ ']);
+    const activate = stubOsc8Provider(app);
+
+    expect(app._handleMobileTerminalTap(at(6), false, 'content')).toBe('link');
+    expect(activate).toHaveBeenCalledExactlyOnceWith(null, 'https://example.com/a b');
+    expect(windowRef.open).not.toHaveBeenCalled();
+    expect(sent).toEqual([]);
+
+    expect(app._handleMobileTerminalTap(at(14), false, 'content')).toBe('content');
+    expect(activate).toHaveBeenCalledOnce();
+    expect(sent).toHaveLength(1);
+  });
+
+  it('desktop click: leaves an OSC 8 link to xterm and reports a click beside it', () => {
+    const { app, sent } = linkHarness(['see the deck for more', '', '❯ ']);
+    const activate = stubOsc8Provider(app);
+    const click = (index: number) =>
+      app._handleDesktopTerminalClick({
+        isTrusted: true,
+        button: 0,
+        detail: 1,
+        ...at(index),
+        target: { closest: () => ({}) },
+      });
+
+    click(6);
+    expect(sent).toEqual([]);
+    expect(activate).not.toHaveBeenCalled(); // xterm activates it on mouseup
+
+    click(14);
+    expect(sent).toHaveLength(1);
+  });
+
   it('leaves a tap beside the link as an ordinary tap', () => {
     // Containment is xterm's own rule (flattened cell index), so tap and click agree on
     // where a link ends; a tap on the prose around it keeps its mouse report.

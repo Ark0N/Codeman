@@ -1998,13 +1998,19 @@ Object.assign(CodemanApp.prototype, {
                 tapStartIntentCache.y === touch.clientY
                   ? tapStartIntentCache.intent
                   : null;
-              this._handleMobileTerminalTap(touch, tapStartedWithTerminalFocus, cached);
+              // A link tap may sit in confirm() for longer than the mouse guard above
+              // lasts. Cancel the event, or the browser delivers its compatibility
+              // mouse pair once the dialog closes and xterm activates the link again.
+              if (this._handleMobileTerminalTap(touch, tapStartedWithTerminalFocus, cached) === 'link') {
+                ev.preventDefault();
+              }
             }
           }
           tapStartedWithTerminalFocus = false;
         },
-        // NOT passive: the selection branch above must be able to preventDefault
-        // the compatibility mouse events. Every other path leaves the event alone.
+        // NOT passive: the selection branch and a tap spent on a link must be able
+        // to preventDefault the compatibility mouse events. Every other path leaves
+        // the event alone.
         { passive: false }
       );
 
