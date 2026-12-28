@@ -397,7 +397,8 @@ export function registerCliRegistryRoutes(app: FastifyInstance): void {
     return outcome;
   });
 
-  // PUT /api/clis/custom/:id — full update of an EXISTING custom entry. A
+  // PUT /api/clis/custom/:id: replaces the fields the Settings form edits on an
+  // EXISTING custom entry and keeps every other stored field. A
   // separate path from Phase 3's PUT /api/clis/:id on purpose: that one is
   // structurally stock-only (404s any id it doesn't recognise as stock), so
   // there is no shared route where "which fields this id may change" depends
