@@ -21,11 +21,20 @@
  * The file keeps every branch of the conversation, and the parser answers the branch the newest
  * prompt continues. See {@link ClaudeResponseParser} for how a rewind shows up in the file.
  *
- * @dependency prompt-cache-keepwarm.ts (KEEP_WARM_NUDGE), utils/lru-map.ts
+ * @dependency prompt-cache-keepwarm.ts (KEEP_WARM_NUDGE), claude-slash-commands.ts (typed commands,
+ *   skill listings), utils/lru-map.ts
  */
 
+import { constants as fsConstants } from 'node:fs';
 import fs from 'node:fs/promises';
 import { KEEP_WARM_NUDGE } from '../prompt-cache-keepwarm.js';
+import {
+  noteSkillListing,
+  shellCommandOutput,
+  typedShellCommand,
+  typedSlashCommand,
+} from '../claude-slash-commands.js';
+import type { SlashCommand } from '../types.js';
 import { LRUMap } from '../utils/lru-map.js';
 
 export interface ClaudeResponseMessage {
@@ -41,13 +50,19 @@ export interface ClaudeResponseMessage {
    * and the reply is its "ok". The chat view leaves such turns out, as Read My Mind does.
    */
   keepAlive?: boolean;
+  /** The output of a `!` command the user ran, as a fenced code block. Claude wrote none of it. */
+  shellOutput?: boolean;
 }
 
-/** The last assistant text of a transcript and every message, as the route answers them. */
+/**
+ * The last assistant text of a transcript and every message, as the route answers them, and the
+ * skills its `skill_listing` rows name, which the chat view's `/` menu offers.
+ */
 export interface ClaudeResponseTranscript {
   text: string;
   timestamp: string;
   messages: ClaudeResponseMessage[];
+  skills: SlashCommand[];
 }
 
 interface ClaudeTranscriptEntry {
@@ -168,6 +183,8 @@ export class ClaudeResponseParser {
   private branchPoints = new Map<string, BranchPoint>();
   // The prompts' own uuids. A row seen twice is a replay, never a new branch.
   private promptUuids = new Set<string>();
+  // The skills the `skill_listing` rows name so far, in listing order.
+  private skills = new Map<string, SlashCommand>();
 
   /** A parser in the same state, for parsing a line that may not be finished yet. */
   clone(): ClaudeResponseParser {
@@ -182,12 +199,18 @@ export class ClaudeResponseParser {
     copy.lastRowUuid = this.lastRowUuid;
     copy.branchPoints = new Map(this.branchPoints);
     copy.promptUuids = new Set(this.promptUuids);
+    copy.skills = new Map(this.skills);
     return copy;
   }
 
   /** The parse so far. The messages array is a copy, so a later line never changes an answer. */
   result(): ClaudeResponseTranscript {
-    return { text: this.lastText, timestamp: this.lastTimestamp, messages: this.messages.slice() };
+    return {
+      text: this.lastText,
+      timestamp: this.lastTimestamp,
+      messages: this.messages.slice(),
+      skills: [...this.skills.values()],
+    };
   }
 
   /** Feed text holding whole lines separated by `\n`. */
@@ -269,6 +292,12 @@ export class ClaudeResponseParser {
     }
   }
 
+  /** Whether the last message is a queued copy of `text`, which this row confirms. */
+  private isQueuedCopy(text: string): boolean {
+    const last = this.messages.at(-1);
+    return last?.queued === true && last.text === text;
+  }
+
   feedLine(line: string): void {
     if (!line) return;
     let entry: ClaudeTranscriptEntry;
@@ -285,6 +314,12 @@ export class ClaudeResponseParser {
   }
 
   private feedEntry(entry: ClaudeTranscriptEntry): void {
+    // The `/` menu's skills come from every `skill_listing` row (claude-slash-commands.ts).
+    if (entry.type === 'attachment' && entry.attachment?.type === 'skill_listing') {
+      noteSkillListing(this.skills, entry.attachment);
+      return;
+    }
+
     // Sidechains belong to agents/forks, not the main conversation. Meta user
     // rows include repeated image dimensions and other UI-generated context.
     if (entry.isSidechain) return;
@@ -311,6 +346,45 @@ export class ClaudeResponseParser {
 
     if (entry.type === 'user') {
       const text = extractClaudeText(entry.message?.content, '\n').trim();
+      // A slash command the user typed is drawn as typed (`/dual-review`), not as its tags.
+      // `/clear` is left out, with a name after it too: it opens the new, empty conversation it
+      // belongs to. Claude Code records its aliases `/new` and `/reset` as `/clear`.
+      // A `!` command is drawn as typed too (`!git status`), and its output as a code block.
+      const typed = !entry.isMeta && text ? (typedSlashCommand(text) ?? typedShellCommand(text)) : null;
+      const output = !entry.isMeta && text ? shellCommandOutput(text) : null;
+      if (output !== null) {
+        if (!output) {
+          // An empty record still ends the run, so the same command run again is a second run.
+          this.currentUserFragments.clear();
+          return;
+        }
+        if (this.currentAssistantFragments.has(output)) return;
+        this.messages.push({
+          kind: 'response',
+          label: 'Response',
+          role: 'assistant',
+          text: output,
+          timestamp: entry.timestamp,
+          turn: this.turn,
+          shellOutput: true,
+        });
+        this.currentAssistantFragments.add(output);
+        // The same command run again after its output is a second run, not a replay.
+        this.currentUserFragments.clear();
+        return;
+      }
+      if (typed !== null) {
+        if (/^\/clear(?:\s|$)/.test(typed)) return;
+        // The row's own uuid tells a replay from the same command sent again with no reply between.
+        const uuid = typeof entry.uuid === 'string' && entry.uuid ? entry.uuid : null;
+        const replayed = uuid !== null && this.promptUuids.has(uuid);
+        this.followBranch(entry);
+        if (uuid) this.promptUuids.add(uuid);
+        if (replayed) return;
+        if (uuid === null ? this.currentUserFragments.has(typed) : this.isQueuedCopy(typed)) return;
+        this.pushUserMessage(typed, entry.timestamp, false);
+        return;
+      }
       // A tool_result block has no text block and naturally drops out here. A prompt with no text
       // (an image alone) is not drawn, but it can still be the one that follows a rewind.
       if (!text) {
@@ -425,7 +499,9 @@ export class ClaudeTranscriptReader {
   }
 
   private async update(path: string, entry: CachedTranscript): Promise<ClaudeResponseTranscript> {
-    const handle = await fs.open(path, 'r');
+    // A pane reports this path. A FIFO opened non-blocking fails the regular-file check below at
+    // once and never holds a threadpool worker.
+    const handle = await fs.open(path, fsConstants.O_RDONLY | fsConstants.O_NONBLOCK);
     try {
       const stat = await handle.stat();
       if (!stat.isFile()) throw new Error(`not a file: ${path}`);

@@ -49,6 +49,11 @@ The message box of [the chat view](Settings-Reference#header--panels) has keys o
 | `Enter`                       | Send. On a tablet, or any device whose main pointer is touch, `Enter` adds a line, and the Send button or `Ctrl+Enter` / `Cmd+Enter` sends. |
 | `Ctrl+Enter` / `Cmd+Enter`    | Send, on any device.                                         |
 | `Shift+Enter` / `Alt+Enter`   | Insert a newline without sending.                            |
+| `/` at the start of the box   | Open the command menu.                                       |
+| `Up` / `Down`                 | In the command menu: move the highlight.                     |
+| `Tab`                         | In the command menu: complete the highlighted command.       |
+| `Enter`                       | In the command menu: complete the highlighted command. When the word is already that command's whole name, or the whole name of a command the menu does not list (such as `/settings`), `Enter` closes the menu and then acts as it does outside it: it sends on a desktop and adds a line on a touch device. An unlisted name still gives way to a highlighted name that continues it (`/new-ticket` for `/new`) and to a row picked with the arrows. |
+| `Escape`                      | In the command menu: close only the menu.                    |
 
 ## Tile grid
 

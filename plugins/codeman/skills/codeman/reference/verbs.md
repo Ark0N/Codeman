@@ -430,8 +430,10 @@ is guaranteed.** `kind`/`label` come from claude (`prompt`/`response`), deepseek
 parser (the last two also emit `status`/`tool`), but **not** from codex; `timestamp` comes
 from claude and codex but not from deepseek or the pane parser. A claude worker additionally
 carries `turn` (a run of same-speaker messages inside one `turn` is one utterance split into
-segments, not separate exchanges) and `queued: true` on a prompt the user typed while the
-agent was still working. Filter on `role`, not on `kind`, unless you know the mode.
+segments, not separate exchanges), `queued: true` on a prompt the user typed while the
+agent was still working, and `shellOutput: true` on the output of a `!` command the user
+ran. That output has role `assistant` although the agent did not write it, so skip it when
+you want the agent's own words. Filter on `role`, not on `kind`, unless you know the mode.
 `.data.text` does not change under `context=full`: it stays the
 last **assistant** message, so never read it as `messages[-1]`, which can be a prompt.
 ⚠️ **On a hook-less workspace this reads the PREVIOUS

@@ -150,6 +150,20 @@ describe('closing the active session', () => {
     expect(app.showWelcome).toHaveBeenCalled();
   });
 
+  it('selects no other session in a popped-out window, which shows only its own', async () => {
+    const app = makeApp(A);
+    app.isSoloWindow = true;
+    app.soloSessionId = A;
+    app._showSoloSessionGone = vi.fn();
+
+    await app.closeSession(A);
+
+    expect(app._showSoloSessionGone).toHaveBeenCalled();
+    expect(app.selectSession).not.toHaveBeenCalled();
+    expect(app.showWelcome).not.toHaveBeenCalled();
+    expect(app.activeSessionId).toBeNull();
+  });
+
   it('closing a session you are NOT on changes nothing on screen', async () => {
     const app = makeApp(B, [A, B]);
 

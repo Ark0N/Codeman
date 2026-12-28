@@ -1013,14 +1013,19 @@ export async function agentRead(deps: AgentDeps, options: ReadOptions): Promise<
   });
   if (!res.json?.success) return fail(deps, describeFailure(res));
   const data = res.json.data as
-    | { text?: string; timestamp?: string; messages?: Array<{ role: string; text: string }> }
+    | {
+        text?: string;
+        timestamp?: string;
+        messages?: Array<{ role: string; text: string; shellOutput?: boolean }>;
+      }
     | undefined;
   if (deps.json) {
     emitJson(deps, data ?? {});
     return EXIT.ok;
   }
   if (options.full && data?.messages) {
-    for (const m of data.messages) deps.io.out(`${palette.emph(m.role)}: ${m.text}`);
+    // The output of a `!` command the user ran has role `assistant`, but the worker did not write it.
+    for (const m of data.messages) deps.io.out(`${palette.emph(m.shellOutput ? 'shell output' : m.role)}: ${m.text}`);
     return EXIT.ok;
   }
   const text = data?.text ?? '';

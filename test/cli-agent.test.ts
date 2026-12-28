@@ -418,6 +418,20 @@ describe('agent read', () => {
     expect(deps.calls[0].query).toMatchObject({ context: 'full' });
     expect(deps.out.map(stripAnsi)).toEqual(['user: a', 'assistant: b']);
   });
+
+  it('--full labels the output of a user command as shell output, not as the worker', async () => {
+    const deps = fakeDeps([
+      ok({
+        messages: [
+          { role: 'user', text: '!ls' },
+          { role: 'assistant', text: '```\nfile\n```', shellOutput: true },
+          { role: 'assistant', text: 'done' },
+        ],
+      }),
+    ]);
+    await agentRead(deps, { id: OTHER, full: true });
+    expect(deps.out.map(stripAnsi)).toEqual(['user: !ls', 'shell output: ```\nfile\n```', 'assistant: done']);
+  });
 });
 
 describe('agent interrupt', () => {
