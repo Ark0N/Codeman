@@ -13,7 +13,7 @@
  * Ports: ephemeral (`new WebServer(0, ...)`).
  */
 
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -284,6 +284,23 @@ describe('multi-user auth refusal stops before route handlers', () => {
     );
     expect(reached).toEqual([]);
     expect(limited.statusCode).toBe(429);
+  });
+
+  it('when the check itself rejects, with or without an error value, runs no route', async () => {
+    const failures = (server as unknown as { authFailures: { get(key: string): number | undefined } }).authFailures;
+    for (const reason of [undefined, null, new Error('boom')]) {
+      const spy = vi.spyOn(failures, 'get').mockImplementation(() => {
+        throw reason;
+      });
+      try {
+        const res = await ask(app, reached, 'GET', '/api/sessions', { authorization: basic('alice', 'wrong') });
+        expect(spy).toHaveBeenCalled();
+        expect(reached).toEqual([]);
+        expect(res.statusCode).toBe(500);
+      } finally {
+        spy.mockRestore();
+      }
+    }
   });
 
   it('allows valid Basic auth, valid cookie, and valid hook secret (controls)', async () => {

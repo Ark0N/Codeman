@@ -737,7 +737,8 @@ export function registerAuthMiddleware(app: FastifyInstance, https: boolean, bas
 }
 
 /**
- * Multi-user auth hook (async, because password verification runs scrypt). Verifies
+ * Multi-user auth hook: a callback hook around an async check (password verification
+ * runs scrypt), never an async hook itself; see the note at its `addHook`. Verifies
  * `username:password` against the user store, mints an identity-carrying cookie,
  * decorates `req.authUser`, enforces the per-IP, per-(username, IP) and per-username
  * rate limits, and the `mustChangePassword` lockbox. Identical logins in flight at once
@@ -1020,11 +1021,15 @@ function registerMultiUserAuthHook(
   // hook resolves, Fastify continues to the route unless reply.sent is already true.
   // If any async onSend hook yields before the reply finishes, a refused request still
   // reaches preHandler and the route handler. Calling done() only on 'allow' stops
-  // every refusal path deterministically.
+  // every refusal path deterministically. Fastify reads done(undefined) as "continue",
+  // so a rejection without a value gets an Error of its own.
   app.addHook('onRequest', (req, reply, done) => {
-    authenticate(req, reply).then((decision) => {
-      if (decision === 'allow') done();
-    }, done);
+    authenticate(req, reply).then(
+      (decision) => {
+        if (decision === 'allow') done();
+      },
+      (err) => done(err || new Error('Authentication check failed'))
+    );
   });
 }
 
