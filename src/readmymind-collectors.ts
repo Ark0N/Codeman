@@ -19,8 +19,9 @@
  *
  * - `collectWorkspaceSignals()`: git branch/status/log via `execFile` in the
  *   session's workingDir with a 2s timeout, plus `.changeset/*.md` presence.
- *   Callers skip it for remote-SSH cases (workingDir is not local; Docker
- *   cases are fine, the workspace is bind-mounted at the same host path).
+ *   Callers skip it for remote-SSH cases (workingDir is not local) and at or
+ *   inside a Docker case workspace (a container could plant a filter there
+ *   that git runs on the host).
  *   Non-git dirs resolve to null and the section is simply omitted.
  */
 

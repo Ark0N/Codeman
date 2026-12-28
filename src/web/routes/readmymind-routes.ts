@@ -50,6 +50,8 @@ import {
   readTranscriptSignals,
   type TranscriptSignals,
 } from '../../readmymind-collectors.js';
+import { isInsideAny, realAll } from '../../git-workspace-status.js';
+import { defaultDockerWorkspaces } from './git-status-routes.js';
 import { captureCodexRolloutPrompts } from '../../readmymind-codex-capture.js';
 import { getCli } from '../../config/cli-registry/registry.js';
 import { readMyMindPredictor } from '../../readmymind-predictor.js';
@@ -59,7 +61,22 @@ import type { Session } from '../../session.js';
 /** One prediction in flight per session; a second POST while running is a 409. */
 const predictionsInFlight = new Set<string>();
 
-export function registerReadMyMindRoutes(app: FastifyInstance, ctx: SessionPort & ConfigPort & InfraPort): void {
+export function registerReadMyMindRoutes(
+  app: FastifyInstance,
+  ctx: SessionPort & ConfigPort & InfraPort,
+  dockerWorkspaces: () => Promise<string[]> = defaultDockerWorkspaces
+): void {
+  /** False for remote, Docker and adopted sessions, and at or inside any Docker case workspace (an unreadable list refuses). */
+  const hostGitAllowed = async (session: Session): Promise<boolean> => {
+    if (session.remote || session.docker || session.isAdopted) return false;
+    try {
+      const roots = await dockerWorkspaces();
+      return !(await isInsideAny(session.workingDir, await realAll(roots)));
+    } catch {
+      return false;
+    }
+  };
+
   /** A Codex session's rollout signals, capturing its new prompts on the way; null when there is none here. */
   const readOwnedCodexRollout = async (session: Session): Promise<TranscriptSignals | null> => {
     if (session.remote || session.docker || session.isAdopted) return null;
@@ -124,10 +141,10 @@ export function registerReadMyMindRoutes(app: FastifyInstance, ctx: SessionPort 
       const transcriptPath = readsCodexRollout ? null : ctx.getTranscriptPath(id);
       const transcript: TranscriptSignals | null =
         rollout ?? (transcriptPath ? await readTranscriptSignals(transcriptPath) : null);
-      // Remote-SSH cases skip git: workingDir is not local. Docker cases are
-      // fine (the workspace is bind-mounted at the same host path). An adopted
-      // session's workingDir is a neutral wrapper folder, so it skips git too.
-      const workspace = session.remote || session.isAdopted ? null : await collectWorkspaceSignals(session.workingDir);
+      // Remote-SSH cases skip git: workingDir is not local. An adopted session's
+      // workingDir is a neutral wrapper folder. A Docker case workspace is skipped
+      // too: a container can plant filters there that git would run on the host.
+      const workspace = (await hostGitAllowed(session)) ? await collectWorkspaceSignals(session.workingDir) : null;
 
       const lastPromptTs = profile.recentPrompts[profile.recentPrompts.length - 1]?.ts;
       const tracker = ctx.runSummaryTrackers.get(id);

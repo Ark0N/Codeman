@@ -509,7 +509,7 @@ const realOr = async (p: string): Promise<string> => {
 };
 
 /** Real paths of `dirs` (a Docker case workspace may be reached through a symlink). */
-const realAll = (dirs: string[]): Promise<string[]> => Promise.all(dirs.map(realOr));
+export const realAll = (dirs: string[]): Promise<string[]> => Promise.all(dirs.map(realOr));
 
 const isWithin = (child: string, root: string): boolean => child === root || child.startsWith(root + sep);
 

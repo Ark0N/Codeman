@@ -16,7 +16,9 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { registerReadMyMindRoutes } from '../../src/web/routes/readmymind-routes.js';
 import { readMyMindPredictor, type PredictionResult } from '../../src/readmymind-predictor.js';
 import { createRouteTestHarness, type RouteTestHarness } from './_route-test-utils.js';
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { intentStore } from '../../src/intent-store.js';
 
@@ -355,6 +357,34 @@ describe('POST /api/sessions/:id/readmymind on a Codex session', () => {
     expect(lookup).not.toHaveBeenCalled();
     expect(predict.mock.calls).toHaveLength(3);
     for (const [input] of predict.mock.calls) expect(input.prompt).not.toContain('CODEX_ANSWER_MARKER');
+  });
+
+  it('never runs git on the host for a Docker session, or at or inside a Docker case workspace', async () => {
+    const predict = vi.spyOn(readMyMindPredictor, 'predict').mockResolvedValue(RESULT);
+    const repo = mkdtempSync(join(tmpdir(), 'rmm-docker-git-'));
+    execFileSync('git', ['init', '-q', '-b', 'BRANCH_MARKER', repo]);
+    let roots: () => Promise<string[]> = async () => [];
+    const own = await createRouteTestHarness((app, ctx) => registerReadMyMindRoutes(app, ctx, () => roots()));
+    const session = own.ctx.sessions.get(SESSION_ID) as unknown as { workingDir: string; docker?: unknown };
+    session.workingDir = repo;
+    const promptText = async (): Promise<string> => {
+      const res = await own.app.inject({ method: 'POST', url: `/api/sessions/${SESSION_ID}/readmymind` });
+      expect(res.statusCode).toBe(200);
+      return predict.mock.calls.at(-1)![0].prompt;
+    };
+    try {
+      expect(await promptText()).toContain('BRANCH_MARKER');
+      session.docker = { containerName: 'c' };
+      expect(await promptText()).not.toContain('BRANCH_MARKER');
+      session.docker = undefined;
+      roots = async () => [repo];
+      expect(await promptText()).not.toContain('BRANCH_MARKER');
+      roots = async () => Promise.reject(new Error('unreadable'));
+      expect(await promptText()).not.toContain('BRANCH_MARKER');
+    } finally {
+      await own.app.close();
+      rmSync(repo, { recursive: true, force: true });
+    }
   });
 
   it('predicts with no rollout found (none owned yet)', async () => {
