@@ -328,6 +328,9 @@ Object.assign(CodemanApp.prototype, {
     const settings = this.loadAppSettingsFromStorage();
     const actions = [
       { label: 'Session options', run: () => this.openSessionOptions(sessionId) },
+      ...(settings?.retitleSessionEnabled === true && this._canRetitleSession?.(sessionId)
+        ? [{ label: 'Retitle session', run: () => this.retitleSession(sessionId) }]
+        : []),
       // The row's "+" (showTabNewButton on) as a menu item: a keyboard route beside
       // Enter or Space on the "+" itself, and its only route in the compact rail,
       // which hides it. Session rows only: tiles share this menu and carry no "+".
