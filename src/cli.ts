@@ -36,7 +36,7 @@ import { getSessionManager } from './session-manager.js';
 import { getTaskQueue } from './task-queue.js';
 import { getRalphLoop } from './ralph-loop.js';
 import { getStore } from './state-store.js';
-import { getErrorMessage } from './types.js';
+import { getErrorMessage, type SessionState } from './types.js';
 import { DOCUMENT_ATTACHMENT_EXTENSIONS, isSupportedAttachmentExtension } from './attachment-registry.js';
 import { daemonStatus, startDaemon, stopDaemon, type WebLaunchOptions } from './daemon-control.js';
 import { installService, serviceStatus, uninstallService } from './service-installer.js';
@@ -410,30 +410,40 @@ function sessionStatusLabel(status: string): string {
 }
 
 /**
+ * Read saved sessions from `state.json` without constructing `SessionManager`.
+ * `SessionManager`'s constructor runs `loadFromStore()`, which marks every
+ * non-stopped session in `state.json` as `stopped` with `pid: null` on disk —
+ * corrupting live web-server state whenever a read-only CLI command runs.
+ * Internal persistence keys (`__*`) are omitted from the shallow copies.
+ */
+export function readStoredSessions(raw?: Record<string, SessionState>): Record<string, SessionState> {
+  const source = raw ?? getStore().getSessions();
+  const result: Record<string, SessionState> = {};
+  for (const [id, session] of Object.entries(source)) {
+    const clean = {} as Record<string, unknown>;
+    for (const [key, value] of Object.entries(session)) {
+      if (!key.startsWith('__')) clean[key] = value;
+    }
+    result[id] = clean as unknown as SessionState;
+  }
+  return result;
+}
+
+/**
  * The one session listing. `codeman list` used to be a copy of this that had
  * drifted (it lost the stopped and web-server sections), so it now calls the
  * same renderer and only opts out of those two sections.
  */
 function printSessionList(options: { includeStored: boolean }): void {
-  const manager = getSessionManager();
-  const sessions = manager.getAllSessions();
-  const stored = manager.getStoredSessions();
+  const stored = readStoredSessions();
 
-  if (sessions.length === 0 && Object.keys(stored).length === 0) {
+  if (Object.keys(stored).length === 0) {
     console.log(palette.warn('No sessions found'));
     return;
   }
 
   console.log(heading('Active Sessions:'));
-  if (sessions.length === 0) {
-    console.log('  (none)');
-  } else {
-    for (const session of sessions) {
-      console.log(
-        `  ${palette.info(session.id.slice(0, 8))} ${sessionStatusLabel(session.status)} ${session.workingDir}`
-      );
-    }
-  }
+  console.log('  (none)');
 
   if (options.includeStored) {
     const stoppedSessions = Object.values(stored).filter((s) => s.status === 'stopped');
@@ -450,7 +460,7 @@ function printSessionList(options: { includeStored: boolean }): void {
     // Sessions the web server owns: this process has no PTY for them, so they
     // only exist in the shared state file.
     const activeSessions = Object.values(stored).filter((s) => s.status !== 'stopped');
-    if (sessions.length === 0 && activeSessions.length > 0) {
+    if (activeSessions.length > 0) {
       console.log(heading('Active Sessions (from web server):'));
       for (const session of activeSessions) {
         const name = session.name ? ` (${session.name})` : '';
@@ -860,8 +870,7 @@ program
       console.log(kv('Idle', String(live.filter((s) => s.status === 'idle').length)));
       console.log(kv('Busy', String(live.filter((s) => s.status === 'busy').length)));
     } else {
-      const manager = getSessionManager();
-      const storedValues = Object.values(manager.getStoredSessions());
+      const storedValues = Object.values(readStoredSessions());
       console.log(heading('Sessions (from saved state):'));
       console.log(kv('Active', String(storedValues.filter((s) => s.status !== 'stopped').length)));
       console.log(kv('Idle', String(storedValues.filter((s) => s.status === 'idle').length)));
