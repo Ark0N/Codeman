@@ -265,6 +265,10 @@ export async function readCodexRolloutSignals(rolloutPath: string): Promise<Code
 
 const GIT_TIMEOUT_MS = 2_000;
 const MAX_STATUS_LINES = 30;
+// The Git panel's flags: nothing a repository's config names is started. With
+// --ignore-submodules=dirty below, git also never enters a submodule, which can
+// be a Docker case workspace whose config the container writes.
+const GIT_READ_ARGS = ['--no-optional-locks', '-c', 'core.fsmonitor=false', '-c', 'log.showSignature=false'];
 
 /**
  * Collect git signals from a local workingDir. Null when the dir is not a git
@@ -274,7 +278,7 @@ export async function collectWorkspaceSignals(workingDir: string): Promise<Works
   const git = async (args: string[]): Promise<string> => {
     // Never Apple's placeholder git on a Mac without developer tools (utils/git-availability.ts).
     if (!gitSpawnAllowed()) throw gitMissingError();
-    const { stdout } = await execFileAsync('git', args, {
+    const { stdout } = await execFileAsync('git', [...GIT_READ_ARGS, ...args], {
       cwd: workingDir,
       timeout: GIT_TIMEOUT_MS,
       maxBuffer: 256 * 1024,
@@ -292,7 +296,7 @@ export async function collectWorkspaceSignals(workingDir: string): Promise<Works
   const signals: WorkspaceSignals = { branch: branch || undefined };
 
   try {
-    const status = (await git(['status', '--short'])).trimEnd();
+    const status = (await git(['status', '--short', '--ignore-submodules=dirty'])).trimEnd();
     signals.statusShort = status ? status.split('\n').slice(0, MAX_STATUS_LINES).join('\n') : '';
   } catch {
     // Fail soft: branch alone is still useful.

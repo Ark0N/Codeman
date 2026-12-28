@@ -63,7 +63,12 @@ export interface RetitleMessage {
   text: string;
   kind?: string;
   keepAlive?: boolean;
+  /** Output of a `!` command, which the transcript reader returns in an assistant row. */
+  shellOutput?: boolean;
 }
+
+/** A typed slash command (a path has a second slash instead of the space) or `!` command names no topic. */
+const TYPED_COMMAND = /^\s*(?:!|\/[a-z][a-z0-9_:-]*(?:\s|$))/i;
 
 /** Collapse whitespace, drop control characters, keep one line. */
 function oneLine(text: string): string {
@@ -79,7 +84,8 @@ function clip(text: string, max: number): string {
 
 /**
  * The messages a title is written from: prompts and answers only (no tool or
- * status rows, no keep-warm turns), keeping the FIRST prompt plus the newest
+ * status rows, no keep-warm turns, no slash or `!` commands and no output of
+ * one, which can carry secrets), keeping the FIRST prompt plus the newest
  * tail, dropping oldest tail rows first when the excerpt cap bites.
  */
 export function retitleExcerpt(messages: readonly RetitleMessage[]): RetitleMessage[] {
@@ -87,6 +93,8 @@ export function retitleExcerpt(messages: readonly RetitleMessage[]): RetitleMess
     (m) =>
       (m.role === 'user' || m.role === 'assistant') &&
       !m.keepAlive &&
+      !m.shellOutput &&
+      !(m.role === 'user' && TYPED_COMMAND.test(m.text)) &&
       (m.kind === undefined || m.kind === 'prompt' || m.kind === 'response') &&
       oneLine(m.text).length > 0
   );

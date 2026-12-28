@@ -7,7 +7,7 @@
  */
 import { describe, it, expect } from 'vitest';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, writeFileSync, mkdirSync } from 'node:fs';
+import { existsSync, mkdtempSync, writeFileSync, mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -109,5 +109,42 @@ describe('collectWorkspaceSignals', () => {
     expect(signals?.statusShort).toContain('b.txt');
     expect(signals?.recentCommits).toContain('first commit');
     expect(signals?.hasChangesets).toBe(true);
+  });
+
+  it('never starts what the config of the repository or of a submodule names', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'rmm-fsmon-'));
+    const git = (cwd: string, ...args: string[]) =>
+      execFileSync(
+        'git',
+        ['-c', 'user.email=t@example.com', '-c', 'user.name=T', '-c', 'protocol.file.allow=always', ...args],
+        {
+          cwd,
+          stdio: 'pipe',
+        }
+      );
+    const lib = join(dir, 'lib');
+    const main = join(dir, 'main');
+    mkdirSync(lib);
+    mkdirSync(main);
+    git(lib, 'init', '-b', 'main');
+    git(lib, 'commit', '--allow-empty', '-m', 'lib');
+    git(main, 'init', '-b', 'main');
+    git(main, 'submodule', 'add', lib, 'sub');
+    git(main, 'commit', '-m', 'with submodule');
+    const plant = (repo: string, marker: string) => {
+      const script = join(dir, `${marker}.sh`);
+      writeFileSync(script, `#!/bin/sh\ntouch '${join(dir, marker)}'\n`, { mode: 0o755 });
+      git(repo, 'config', 'core.fsmonitor', script);
+      return join(dir, marker);
+    };
+    const ranInMain = plant(main, 'main-ran');
+    const ranInSub = plant(join(main, 'sub'), 'sub-ran');
+    writeFileSync(join(main, 'sub', 'new.txt'), 'x');
+
+    expect((await collectWorkspaceSignals(main))?.branch).toBe('main');
+    expect([existsSync(ranInMain), existsSync(ranInSub)]).toEqual([false, false]);
+    // The plants work: plain git status starts them.
+    git(main, 'status', '--short');
+    expect([existsSync(ranInMain), existsSync(ranInSub)]).toEqual([true, true]);
   });
 });

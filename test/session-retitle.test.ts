@@ -15,6 +15,7 @@ import {
   retitleExcerpt,
   splitTabName,
 } from '../src/session-retitle.js';
+import { parseClaudeResponseTranscript } from '../src/web/claude-response-transcript.js';
 import { buildOneShotCommand } from '../src/readmymind-predictor.js';
 
 describe('session-retitle helpers', () => {
@@ -113,6 +114,33 @@ describe('session-retitle helpers', () => {
     expect(excerpt.some((m) => m.text === 'ok')).toBe(false);
     expect(excerpt[excerpt.length - 1].text).toBe('message 19');
     expect(excerpt.length).toBe(17);
+  });
+
+  it('leaves out slash and ! commands and shell output, as the transcript reader returns them', () => {
+    const line = (role: 'user' | 'assistant', content: string) =>
+      JSON.stringify({
+        type: role,
+        message: { role, content: role === 'user' ? content : [{ type: 'text', text: content }] },
+      });
+    const read = (lines: string[]) => retitleExcerpt(parseClaudeResponseTranscript(lines.join('\n')).messages);
+    const model =
+      '<command-message>model</command-message><command-name>/model</command-name><command-args>opus</command-args>';
+    // The rows do reach the shared reader: this is what the excerpt has to drop.
+    expect(parseClaudeResponseTranscript(line('user', model)).messages).toHaveLength(1);
+    expect(read([line('user', model)])).toEqual([]);
+    const excerpt = read([
+      line('user', model),
+      line('user', 'Migrate billing to Stripe'),
+      line('assistant', 'Started on the webhook'),
+      line('user', '<bash-input>cat .env</bash-input>'),
+      line('user', '<bash-stdout>TOKEN=x</bash-stdout><bash-stderr></bash-stderr>'),
+      line('user', '/home/me/notes.txt what is this'),
+    ]);
+    expect(excerpt.map((m) => m.text)).toEqual([
+      'Migrate billing to Stripe',
+      'Started on the webhook',
+      '/home/me/notes.txt what is this',
+    ]);
   });
 
   it('wraps session data in a random per-request fence as JSONL', () => {
