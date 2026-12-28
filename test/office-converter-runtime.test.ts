@@ -22,7 +22,7 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest';
 import { spawn } from 'node:child_process';
 import { EventEmitter } from 'node:events';
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { existsSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, sep } from 'node:path';
@@ -38,6 +38,7 @@ import {
   type OfficeConverterIo,
   type OfficeConverterRunResult,
 } from '../src/office-converter-runtime.js';
+import { scanProc, type Proc } from './fixtures/proc-scan.js';
 
 // The real spawn by default; the process-group tests hand one call a fake child instead.
 vi.mock('node:child_process', async (importOriginal) => {
@@ -417,44 +418,6 @@ describe.skipIf(process.platform === 'win32')('runOfficeConverter (process.kill 
     expect(killSpy).not.toHaveBeenCalled();
   });
 });
-
-/** One process as /proc reports it. */
-interface Proc {
-  pid: number;
-  comm: string;
-  state: string;
-  ppid: number;
-  /** The PROCESS GROUP: `detached: true` puts the converter in its own. */
-  pgrp: number;
-  cmdline: string;
-}
-
-/** Every live process, from /proc (Linux only). A zombie counts as gone: it is dead, only not yet reaped. */
-function scanProc(): Proc[] {
-  const out: Proc[] = [];
-  for (const entry of readdirSync('/proc')) {
-    if (!/^\d+$/.test(entry)) continue;
-    try {
-      const stat = readFileSync(join('/proc', entry, 'stat'), 'utf8');
-      // Counted from the closing parenthesis, because `comm` can hold spaces.
-      const fields = stat.slice(stat.lastIndexOf(')') + 2).split(' ');
-      const proc: Proc = {
-        pid: Number(entry),
-        comm: readFileSync(join('/proc', entry, 'comm'), 'utf8').trim(),
-        state: fields[0] ?? '',
-        ppid: Number(fields[1]),
-        pgrp: Number(fields[2]),
-        cmdline: readFileSync(join('/proc', entry, 'cmdline'), 'utf8')
-          .replace(/\0/g, ' ')
-          .trim(),
-      };
-      if (proc.state !== 'Z') out.push(proc);
-    } catch {
-      /* gone between the listing and the read */
-    }
-  }
-  return out;
-}
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
