@@ -1310,6 +1310,8 @@ describe('install.sh multi-user guidance and reconfiguration', () => {
       'Keeping your own service settings: CODEMAN_USERNAME CODEMAN_ALLOWED_HOSTS NOTE LANG HOME EnvironmentFile TimeoutStopSec'
     );
     expect(log).toContain('Kept EnvironmentFile= can override installer-managed variables');
+    // An edited [Unit], ExecStart= or Restart= is still replaced, so the log says where the old file went.
+    expect(log.match(/Previous service file saved to \S+\/service-backup\/codeman-web\.service\.\S+/g)).toHaveLength(1);
     expect(lines).toContain('Environment="CODEMAN_USERNAME=bob"');
     expect(lines).not.toContain('Environment="CODEMAN_USERNAME=alice"');
     expect(lines).toContain('Environment="CODEMAN_ALLOWED_HOSTS=claude.example.org"');
@@ -1397,6 +1399,34 @@ describe('install.sh multi-user guidance and reconfiguration', () => {
     expect(Number(countRaw.trim())).toBe(2);
     expect(oldest).toContain('After=custom.target');
     expect(oldest).toContain('ExecStart=/custom/node app.js');
+  });
+
+  // A variable or directive a setup function writes without joining its managed list is read
+  // back as the user's own on the next run: its old value is appended after the new one and
+  // wins, and a directive gains one copy per run.
+  it.each([
+    ['setup_systemd_service', unit, 'SERVICE_MANAGED_ENV_SYSTEMD'],
+    ['setup_launchd_service', agent, 'SERVICE_MANAGED_ENV_LAUNCHD'],
+  ])('%s keeps nothing from its own output on a second run', (setup, path, managed) => {
+    if (setup === 'setup_launchd_service' && existsSync('/Library/LaunchDaemons/com.codeman.web.plist')) return;
+    const output = drive(`
+      BIND_HOST=0.0.0.0; BIND_PASSWORD='p"w\\d $x & <y>'; BIND_ACK=1; BIND_BASE_URL=/codeman
+      CODEMAN_PORT=4000; EXISTING_MULTIUSER=1
+      ${setup} >/dev/null
+      cp "$HOME/${path}" "$HOME/first"
+      # Every managed variable is really written, so this covers each of them.
+      for key in $${managed}; do
+        grep -q "[^A-Z_]$key[=<]" "$HOME/first" || echo "NOT WRITTEN $key"
+      done
+      echo 'SECOND RUN'
+      ${setup} 2>&1
+      cmp "$HOME/first" "$HOME/${path}" && echo 'SAME FILE'
+    `);
+    expect(output).not.toContain('NOT WRITTEN');
+    const second = output.split('SECOND RUN\n')[1];
+    expect(second).toContain('Previous service file saved to');
+    expect(second).not.toContain('Keeping your own service settings');
+    expect(second).toContain('SAME FILE');
   });
 
   it('honours an empty Environment= that reset the settings before it', () => {

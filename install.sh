@@ -2364,10 +2364,10 @@ xml_unescape() {
     printf '%s' "$1" | sed -e 's/&lt;/</g' -e 's/&gt;/>/g' -e 's/&amp;/\&/g'
 }
 
-# Quote a raw systemd Environment= value for Environment="KEY=value" without
-# interpreting escapes other than keeping backslash pairs verbatim; escapes
-# bare double quotes and a trailing lone backslash. Reads stdin so awk never
-# treats the value as a variable assignment or file operand.
+# Quote a raw systemd Environment= value for Environment="KEY=value". Every
+# backslash pair is kept as written; only a bare double quote and a lone
+# trailing backslash are escaped. The value goes in on stdin so awk never
+# treats it as a variable assignment or file operand.
 systemd_env_quote_raw() {
     printf '%s\n' "$1" | awk '
         {
@@ -2460,11 +2460,15 @@ read_systemd_environment() {
 # signed a reverse-proxy setup out ("Forbidden: host not allowed") and moved
 # the dashboard login back to the default username. Lists are per supervisor
 # because systemd writes NODE_ENV (not HOME/LANG) while launchd writes HOME and
-# LANG (not NODE_ENV). A variable a setup function starts writing must be added
-# to its list, or a re-run writes it twice.
+# LANG (not NODE_ENV). A variable or directive a setup function starts writing
+# must be added to its list, or a re-run takes the installer's own line for the
+# user's and writes it twice.
 SERVICE_MANAGED_ENV_COMMON="CODEMAN_HOST CODEMAN_PASSWORD CODEMAN_ALLOW_UNAUTHENTICATED_NETWORK CODEMAN_BASE_URL CODEMAN_PORT CODEMAN_MULTIUSER"
 SERVICE_MANAGED_ENV_SYSTEMD=" NODE_ENV PATH $SERVICE_MANAGED_ENV_COMMON "
 SERVICE_MANAGED_ENV_LAUNCHD=" PATH HOME LANG $SERVICE_MANAGED_ENV_COMMON "
+# [Service] directives the systemd template writes itself (Environment= lines are
+# handled per variable, above).
+SERVICE_MANAGED_DIRECTIVES_SYSTEMD=" Type ExecStart WorkingDirectory Restart RestartSec Environment "
 SERVICE_BACKUP_DIR="$HOME/.codeman/service-backup"
 SERVICE_BACKUP_MAX=10
 
@@ -2513,7 +2517,7 @@ read_systemd_extra_environment() {
 # Comments, blank lines, and malformed non-assignment lines are dropped;
 # Environment= is handled above.
 read_systemd_extra_directives() {
-    join_systemd_lines "$1" | awk '
+    join_systemd_lines "$1" | awk -v managed="$SERVICE_MANAGED_DIRECTIVES_SYSTEMD" '
         /^[[:space:]]*\[/ { section = $0; gsub(/[[:space:]]/, "", section); next }
         section != "[Service]" { next }
         /^[[:space:]]*($|[#;])/ { next }
@@ -2521,7 +2525,7 @@ read_systemd_extra_directives() {
         {
             name = $0
             sub(/^[[:space:]]*/, "", name); sub(/[[:space:]]*=.*/, "", name)
-            if (name ~ /^(Type|ExecStart|WorkingDirectory|Restart|RestartSec|Environment)$/) next
+            if (index(managed, " " name " ")) next
             line = $0; sub(/^[[:space:]]*/, "", line)
             print line
         }
@@ -2564,7 +2568,8 @@ read_launchd_extra_environment() {
 # can hold the dashboard password, so each copy is 0600 in a 0700 folder, and it
 # lives outside LaunchAgents and the systemd unit folder so nothing loads it.
 # Retains the newest SERVICE_BACKUP_MAX copies per file so repeated re-runs do
-# not overwrite the user's original file.
+# not overwrite the user's original file. Prints where the copy is: an edited
+# [Unit] section, ExecStart= or Restart= is still replaced and only lives there.
 backup_service_file() {
     [[ -f "$1" ]] || return 0
     local base stamp dest n=0 old count=0
@@ -2580,6 +2585,7 @@ backup_service_file() {
         warn "Could not back up $1 before rewriting it"
         return 0
     fi
+    info "Previous service file saved to $dest"
     while IFS= read -r old; do
         [[ -n "$old" ]] || continue
         count=$((count + 1))
