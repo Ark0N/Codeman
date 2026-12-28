@@ -1129,9 +1129,9 @@ Experimental and opt-in: answers `403 FORBIDDEN` until the synced `retitleSessio
 
 Writes a title from the conversation (or applies a typed one) to both the Codeman tab name and Claude Code's `custom-title` transcript row.
 
-Body (optional, strict): `{ "title"?: string }`. With `title`, that title is normalized to a single plain line capped at 80 code points (no prefix, quote, or punctuation stripping) and applied with no model call; works on any non-adopted session (API-only). Without it, a local Claude session runs Haiku in an isolated one-shot (`claudeIsolated: true`, `--safe-mode --tools "" --strict-mcp-config --no-session-persistence`, private `0700` cwd) over a fenced JSONL excerpt of the conversation. `--safe-mode` (Claude Code 2.1.169+) keeps the `env` block from the user's `settings.json` so custom gateways/endpoints still work, while disabling `CLAUDE.md`, hooks, skills, plugins, and MCP servers. `--no-session-persistence` avoids leaving a transcript directory behind.
+Body (optional, strict): `{ "title"?: string }`. With `title`, that title is normalized to a single plain line capped at 80 code points, a leading generated `w<n>-<case>: ` prefix is stripped (the tab keeps its own, so it is never doubled; quotes and punctuation stay), and the result is applied with no model call; works on any non-adopted session (API-only). Without it, a local Claude session runs Haiku in an isolated one-shot (`claudeIsolated: true`, `--safe-mode --tools "" --strict-mcp-config --no-session-persistence`, private `0700` cwd) over a fenced JSONL excerpt of the conversation. `--safe-mode` (Claude Code 2.1.169+) keeps the `env` block from the user's `settings.json` so custom gateways/endpoints still work, while disabling `CLAUDE.md`, hooks, skills, plugins, and MCP servers. `--no-session-persistence` avoids leaving a transcript directory behind.
 
-Both `PUT /api/sessions/:id/name` and `POST /api/sessions/:id/retitle` write the bare title (with any generated `w<n>-<case>: ` prefix stripped) to Claude's `custom-title` transcript row. Native titles read from the transcript are also stripped of any generated prefix before entering the prompt, and generated answers have any generated prefix stripped before being applied.
+Both `PUT /api/sessions/:id/name` and `POST /api/sessions/:id/retitle` write the bare title (with any generated `w<n>-<case>: ` prefix stripped) to Claude's `custom-title` transcript row. A rename to a name that is only such a prefix (`w2-review`) writes that name whole. Native titles read from the transcript are also stripped of any generated prefix before entering the prompt, and generated answers have any generated prefix stripped before being applied.
 
 Surface outcomes (`surfaces.codeman` and `surfaces.native`):
 
@@ -1145,7 +1145,7 @@ Note: a Claude session launched with `--name` writes its own title back after th
 | Status | Error code | When |
 | ------ | ---------- | ---- |
 | `200` | — | Returns `{ title, name, outcome: "updated" \| "unchanged", surfaces: { codeman, native } }` |
-| `400` | `INVALID_INPUT` | invalid body, empty/generic typed title, adopted session, or model-written retitle requested on a non-Claude/remote/Docker session |
+| `400` | `INVALID_INPUT` | invalid body, empty/generic/prefix-only typed title, adopted session, or model-written retitle requested on a non-Claude/remote/Docker session |
 | `403` | `FORBIDDEN` | `retitleSessionEnabled` is off |
 | `404` | `NOT_FOUND` | session not found |
 | `409` | `CONFLICT` | a retitle is already running, no transcript/user prompt exists yet, the session closed mid-request, or the session was renamed while retitling |

@@ -138,6 +138,14 @@ describe('session-retitle helpers', () => {
     expect(composeTabName('Manual name', 'New title')).toBe('New title');
   });
 
+  it('fits a long emoji title without cutting a character in half', () => {
+    const name = composeTabName('w1-abcd', '\u{1F680}'.repeat(MAX_RETITLE_CODE_POINTS));
+    expect(name.length).toBeLessThanOrEqual(128);
+    expect(name).toMatch(/^w1-abcd: \u{1F680}+…$/u);
+    // A lone surrogate does not survive a UTF-8 round trip.
+    expect(Buffer.from(name, 'utf8').toString('utf8')).toBe(name);
+  });
+
   it('reads the newest custom-title over ai-title from a Claude transcript', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'codeman-retitle-test-'));
     dirs.push(dir);

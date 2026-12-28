@@ -2742,7 +2742,8 @@ Object.assign(CodemanApp.prototype, {
   /** True when the tab menu may offer model-written retitle (local, non-adopted Claude-format sessions). */
   _canRetitleSession(sessionId) {
     const session = this.sessions?.get?.(sessionId);
-    if (!session || session.remote || session.docker || session.isAdopted) return false;
+    // The server publishes `adopt`; `isAdopted` is a getter that never reaches the browser.
+    if (!session || session.remote || session.docker || session.adopt) return false;
     const catalog =
       typeof window !== 'undefined' && Array.isArray(window.__codemanCliCatalog) ? window.__codemanCliCatalog : [];
     return catalog.find((entry) => entry.id === session.mode)?.transcript === 'claude-jsonl';

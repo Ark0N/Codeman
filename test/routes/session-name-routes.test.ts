@@ -107,6 +107,19 @@ describe('PUT /api/sessions/:id/name', () => {
     });
   });
 
+  it('writes a prefix-only name whole, so /resume does not keep the old title', async () => {
+    const rename = (name: string) =>
+      harness.app.inject({ method: 'PUT', url: `/api/sessions/${session.id}/name`, payload: { name } });
+
+    await rename('w1-demo: Fix login');
+    expect(transcriptRows().at(-1)).toMatchObject({ type: 'custom-title', customTitle: 'Fix login' });
+    // Another placeholder, then a title cleared in Session Options.
+    for (const name of ['w2-review', 'w1-demo']) {
+      expect((await rename(name)).statusCode).toBe(200);
+      expect(transcriptRows().at(-1)).toMatchObject({ type: 'custom-title', customTitle: name });
+    }
+  });
+
   it('writes no title row for an empty name, which would blank the /resume entry', async () => {
     const before = transcriptRows().length;
     const res = await harness.app.inject({
