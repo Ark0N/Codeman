@@ -67,7 +67,10 @@ export type OfficeConverterVerdict =
   | { usable: true; bin: string }
   | { usable: false; bin: string | null; reason: string };
 
-/** Result of one converter run. `timedOut` and `error` are detail only, never the verdict. */
+/**
+ * Result of one converter run. For the doctor's probe `timedOut` and `error` are detail only, never the
+ * verdict; the document preview refuses on either one.
+ */
 export interface OfficeConverterRunResult {
   stderr: string;
   timedOut?: boolean;
