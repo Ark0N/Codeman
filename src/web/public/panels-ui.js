@@ -4621,7 +4621,10 @@ Object.assign(CodemanApp.prototype, {
           if (!res.ok) throw new Error('Failed to load attachment');
           const text = await res.text();
           if (stale()) return;
-          const clippedByBytes = res.status === 206 && text.length >= TEXT_PREVIEW_MAX_BYTES;
+          // The file's own size, from `Content-Range: bytes 0-524287/<size>`: text.length counts
+          // UTF-16 units, so one non-ASCII character would hide the clip.
+          const fileBytes = Number(/\/(\d+)$/.exec(res.headers?.get?.('Content-Range') || '')?.[1]);
+          const clippedByBytes = res.status === 206 && fileBytes > TEXT_PREVIEW_MAX_BYTES;
           const lines = text.split('\n');
           // Markdown keeps every line the Range read returned: the byte bound is
           // what protects the tab, and a rendered document cut at 500 lines
@@ -5524,11 +5527,21 @@ Object.assign(CodemanApp.prototype, {
     if (!nav || !this._filePreviewOutline) return;
     const open = nav.hidden;
     if (!this._isFilePreviewOutlineOverlay()) this._setFilePreviewPref('outline', open);
-    this._showFilePreviewOutline(open);
+    this._keepFilePreviewPlace(() => this._showFilePreviewOutline(open));
   },
 
   /** Reading view button: a comfortable line length for the rendered document. */
   toggleFilePreviewReadingView() {
+    this._setFilePreviewPref('readingView', !this._filePreviewPref('readingView'));
+    this._keepFilePreviewPlace(() => this._updateFilePreviewToolbar('markdown'));
+  },
+
+  /**
+   * Run a change that reflows the rendered document (its width changes) and put the first visible
+   * block back where it was, so the reader keeps their place. Not left to the browser's scroll
+   * anchoring, which not every browser has.
+   */
+  _keepFilePreviewPlace(reflow) {
     const body = this.$('filePreviewBody');
     const doc = body?.querySelector?.('.file-preview-md');
     let anchor = null;
@@ -5539,16 +5552,12 @@ Object.assign(CodemanApp.prototype, {
         'UL',
         'OL',
         'LI',
-        'DL',
         'TABLE',
         'TBODY',
         'THEAD',
         'TFOOT',
         'BLOCKQUOTE',
-        'SECTION',
-        'ARTICLE',
         'DIV',
-        'DETAILS',
       ]);
       let candidate = null;
       let parent = doc;
@@ -5570,8 +5579,7 @@ Object.assign(CodemanApp.prototype, {
         offset = candidate.rect.top - bodyTop;
       }
     }
-    this._setFilePreviewPref('readingView', !this._filePreviewPref('readingView'));
-    this._updateFilePreviewToolbar('markdown');
+    reflow();
     if (anchor && anchor.isConnected) {
       const delta = anchor.getBoundingClientRect().top - body.getBoundingClientRect().top - offset;
       body.scrollTop += delta;

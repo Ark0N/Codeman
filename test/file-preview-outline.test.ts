@@ -116,7 +116,8 @@ interface Loaded {
 
 interface LoadOptions {
   truncated?: Record<string, boolean>;
-  attachments?: Record<string, { content: string; status?: number }>;
+  /** `size`: the file's whole size in bytes, sent as the Content-Range total of a 206. */
+  attachments?: Record<string, { content: string; status?: number; size?: number }>;
 }
 
 function load(files: Record<string, string>, prefs: Record<string, string> = {}, options: LoadOptions = {}): Loaded {
@@ -161,7 +162,11 @@ function load(files: Record<string, string>, prefs: Record<string, string> = {},
       if (attMatch) {
         const att = options.attachments?.[decodeURIComponent(attMatch[1])] ?? { content: '', status: 200 };
         const status = att.status ?? 200;
-        return { ok: true, status, json: async () => ({}), text: async () => att.content };
+        const headers = new Headers();
+        if (att.size !== undefined) {
+          headers.set('Content-Range', `bytes 0-${Math.min(att.size, 512 * 1024) - 1}/${att.size}`);
+        }
+        return { ok: true, status, headers, json: async () => ({}), text: async () => att.content };
       }
       const path = decodeURIComponent(new URL(url, 'http://x').searchParams.get('path') || '');
       const ext = path.split('.').pop() || '';
@@ -608,6 +613,27 @@ describe('reading view', () => {
     l.app.toggleFilePreviewReadingView();
     expect(body.scrollTop).toBe(375);
   });
+
+  it('keeps the first visible block in place when the outline opens beside the document', async () => {
+    const l = load({ 'a.md': '# One\n\nFirst.\n\n## Two\n\nSecond.\n' });
+    await l.app.openFilePreview('a.md', 's1');
+    const body = l.$('filePreviewBody');
+    body.getBoundingClientRect = () => ({ top: 100, bottom: 500, height: 400 }) as DOMRect;
+    Object.defineProperty(body, 'scrollTop', { configurable: true, writable: true, value: 400 });
+    // The outline narrows the text, so everything on screen moves down by 90px.
+    const blocks = Array.from(body.querySelector('.file-preview-md')!.children) as HTMLElement[];
+    blocks.forEach((el, i) => {
+      el.getBoundingClientRect = () => {
+        const top = i < 2 ? -50 : 120 + (i - 2) * 80 + (l.$('filePreviewOutline').hidden ? 0 : 90);
+        return { top, bottom: top + 40, height: 40 } as DOMRect;
+      };
+    });
+
+    l.app.toggleFilePreviewOutline();
+    expect(body.scrollTop).toBe(490);
+    l.app.toggleFilePreviewOutline();
+    expect(body.scrollTop).toBe(400);
+  });
 });
 
 describe('word count and reading time', () => {
@@ -656,7 +682,10 @@ describe('word count and reading time', () => {
 
   it('hides word count when /file-content or an attachment Range read marks the preview truncated', async () => {
     const lineClipped = Array.from({ length: 505 }, (_, i) => `line ${i}`).join('\n');
-    const byteClipped = `# Title\n\n${'word '.repeat(Math.ceil((512 * 1024) / 5))}`;
+    const byteClipped = `# Title\n\n${'word '.repeat(Math.ceil((512 * 1024) / 5))}`.slice(0, 512 * 1024);
+    // One 3-byte character: the same 512 KB of bytes decode to fewer UTF-16 units.
+    const byteClippedNonAscii = `# T…\n\n${byteClipped.slice(8)}`.slice(0, 512 * 1024 - 2);
+    expect(Buffer.byteLength(byteClippedNonAscii)).toBe(512 * 1024);
     const l = load(
       { 'big.md': '# Title\n\nalpha beta gamma\n', 'big.txt': 'alpha beta gamma\n' },
       {},
@@ -664,7 +693,9 @@ describe('word count and reading time', () => {
         truncated: { 'big.md': true, 'big.txt': true },
         attachments: {
           'att-lines': { content: lineClipped, status: 200 },
-          'att-bytes': { content: byteClipped, status: 206 },
+          'att-bytes': { content: byteClipped, status: 206, size: 700 * 1024 },
+          'att-bytes-utf8': { content: byteClippedNonAscii, status: 206, size: 700 * 1024 },
+          'att-whole': { content: '# Title…\n\nalpha beta\n', status: 206, size: 24 },
         },
       }
     );
@@ -685,9 +716,17 @@ describe('word count and reading time', () => {
     expect(l.$('filePreviewStats').hidden).toBe(true);
     expect(l.$('filePreviewStats').textContent).toBe('');
 
-    await l.app.openFilePreview('doc.md', 's1', 'att-bytes');
-    expect(l.$('filePreviewStats').hidden).toBe(true);
-    expect(l.$('filePreviewStats').textContent).toBe('');
+    for (const id of ['att-bytes', 'att-bytes-utf8']) {
+      await l.app.openFilePreview('doc.md', 's1', id);
+      expect(l.$('filePreviewStats').hidden, id).toBe(true);
+      expect(l.$('filePreviewStats').textContent, id).toBe('');
+      expect(l.$('filePreviewFooter').textContent, id).toContain('showing the start of the file');
+    }
+
+    // The Range read answers 206 for a small file too, which is whole.
+    await l.app.openFilePreview('doc.md', 's1', 'att-whole');
+    expect(l.$('filePreviewStats').textContent).toBe('3 words • 1 min read');
+    expect(l.$('filePreviewFooter').textContent).not.toContain('showing');
   });
 });
 
