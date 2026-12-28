@@ -4,7 +4,8 @@
  *
  * Real filesystem on purpose, since realpath and the inode check are the things under test. The
  * positive cases need a real Windows drive and run only on a WSL machine (read-only: nothing is
- * written under /mnt/c); the negative case runs everywhere.
+ * written under /mnt/c); the negative case runs wherever the temp folder is case-sensitive, since it
+ * needs `Foo` and `foo` side by side (on macOS' default case-insensitive one it is skipped).
  */
 import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -16,6 +17,17 @@ import { SETTINGS_PATH } from '../../src/web/route-helpers.js';
 
 const WIN_WS = '/mnt/c/Windows';
 const onWsl = existsSync(join(WIN_WS, 'win.ini')) && existsSync('/mnt/c/windows/win.ini');
+
+/** Whether the temp folder tells `CaseProbe` from `caseprobe` (probed once, in a folder of our own). */
+const tmpIsCaseSensitive = (() => {
+  const probeRoot = mkdtempSync(join(tmpdir(), 'drive-case-probe-'));
+  try {
+    mkdirSync(join(probeRoot, 'CaseProbe'));
+    return !existsSync(join(probeRoot, 'caseprobe'));
+  } finally {
+    rmSync(probeRoot, { recursive: true, force: true });
+  }
+})();
 
 describe('file routes and letter-case variants of the workspace path', () => {
   let harness: RouteTestHarness;
@@ -40,7 +52,7 @@ describe('file routes and letter-case variants of the workspace path', () => {
     rmSync(SETTINGS_PATH, { force: true });
   });
 
-  it('refuses a case-variant directory that is a different directory', async () => {
+  it.skipIf(!tmpIsCaseSensitive)('refuses a case-variant directory that is a different directory', async () => {
     const ws = join(base, 'Foo');
     const other = join(base, 'foo');
     mkdirSync(ws);
