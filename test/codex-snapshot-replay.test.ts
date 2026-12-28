@@ -89,7 +89,7 @@ describe('xterm snapshot/replay (codex tab-switch)', () => {
     // In-memory cache is LRU-bounded…
     expect(source).toContain('if (this._xtermSnapshots.size > 20)');
     // …per-snapshot localStorage writes are size-capped…
-    expect(source).toContain('snapshot.length < 256 * 1024');
+    expect(source).toContain('snapshot.length >= 256 * 1024');
     // …and the persisted key set is pruned of dead sessions.
     expect(source).toContain("k.startsWith('codeman-xs-')");
   });
