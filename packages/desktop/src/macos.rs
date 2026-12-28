@@ -28,8 +28,9 @@
 //! the other's server.
 //!
 //! A third gap is ⌘V in a child web view, which the pages of the main window
-//! are: wry keeps every ⌘ key from the page there, and Codeman uploads a pasted
-//! file only when it sees the key (`send_paste_key_to_page`).
+//! are: wry lets the menu take its shortcuts there before the page sees them, and
+//! Codeman uploads a pasted file only when it sees the key
+//! (`send_paste_key_to_page`).
 //!
 //! Two smaller helpers live here too: `clear_cookies`, which removes one
 //! server's cookies before a login so an earlier user's session cookie cannot
