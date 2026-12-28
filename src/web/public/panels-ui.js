@@ -4424,11 +4424,23 @@ Object.assign(CodemanApp.prototype, {
     }
   },
 
+  /** Whether the session's file routes can serve this path (one line is read, not the file). */
+  async _workspaceFileExists(filePath, sessionId) {
+    try {
+      const res = await fetch(`/api/sessions/${sessionId}/file-content?path=${encodeURIComponent(filePath)}&lines=1`);
+      return res.ok && (await res.json())?.success === true;
+    } catch {
+      return false;
+    }
+  },
+
   /**
    * @param {object} [options]
    * @param {{folderId: string, name: string}} [options.folderFile] A file of a
    *   granted folder (folder grid): rendered from the folder's by-name routes, so
    *   paging through 300 renders never touches the attachment registry.
+   * @param {string} [options.fallbackPath] The workspace reading of a Markdown link that names a
+   *   host path (`/data/schema.md`), opened when the host has no such file.
    */
   async openFilePreview(filePath, sessionId = this.activeSessionId, attachmentId = null, options = {}) {
     if (!sessionId || !filePath) return;
@@ -4518,6 +4530,18 @@ Object.assign(CodemanApp.prototype, {
       attachmentId = external.attachmentId || null;
       externalError = external.error || '';
       externalSize = external.size || 0;
+      if (external.status === 404 && options.fallbackPath) {
+        const exists = await this._workspaceFileExists(options.fallbackPath, sessionId);
+        if (stale()) return;
+        // The entry this load recorded becomes the workspace one, so Back never returns to the
+        // path that failed. No entry means the preview was closed meanwhile: do not reopen it.
+        const h = this.filePreviewHistory;
+        const entry = h?.entries[h.index];
+        if (exists && entry) {
+          h.entries[h.index] = { filePath: options.fallbackPath, sessionId, attachmentId: null, options: {} };
+          return this.openFilePreview(options.fallbackPath, sessionId);
+        }
+      }
     }
     if (!attachmentId && externalError) {
       footerEl.textContent = '';
@@ -5772,7 +5796,12 @@ Object.assign(CodemanApp.prototype, {
       // (or a path under this session's workspace or followed worktree) keeps
       // its leading slash so openFilePreview routes it through workspace reads
       // or the guarded external attachment flow.
-      a.dataset.path = resolveHostAbsoluteRef(href) || resolveRef(href);
+      const hostPath = resolveHostAbsoluteRef(href);
+      const workspacePath = resolveRef(href);
+      a.dataset.path = hostPath || workspacePath;
+      // `/data/schema.md` may just as well be the repository's own `data/` folder: keep that
+      // reading for openFilePreview to try when the host has no such file.
+      if (hostPath && this._isExternalPreviewPath(hostPath, sessionId)) a.dataset.fallbackPath = workspacePath;
       a.dataset.sessionId = sessionId;
       a.setAttribute('href', '#');
       a.removeAttribute('target');
