@@ -78,7 +78,7 @@ import {
 import { isMultiUserMode, userSpacePath } from '../../config/multiuser.js';
 import { getDataDir } from '../../config/instance.js';
 import { PATH_PROBE_TIMEOUT_MS } from '../../config/path-probe.js';
-import { isCaseLockInside, isCasePathLocked, isCaseSessionStarting } from '../../case-rename.js';
+import { foldPathCase, isCaseLockInside, isCasePathLocked, isCaseSessionStarting } from '../../case-rename.js';
 import {
   CASES_DIR,
   canAccessOwned,
@@ -1076,22 +1076,24 @@ async function refuseOccupiedFileTarget(
   options: { movesFolder?: boolean } = {}
 ): Promise<void> {
   const paths = [...new Set(target.paths.map((p) => resolve(p)))];
-  if (paths.some((p) => isCasePathLocked(p))) {
+  const foldedPaths = paths.map((p) => foldPathCase(p));
+  if (paths.some((p) => isCasePathLocked(p, { anyCase: true }))) {
     throwRouteError(409, ApiErrorCode.CONFLICT, 'A case rename is moving this folder; try again in a moment');
   }
   const sessions = Array.from(ctx.sessions.values());
   const protectedDirs = await Promise.all(
     [getDataDir(), ...claudeConfigDirs(sessions)].map(async (dir) => ({
-      named: resolve(dir),
-      real: await realOrSelf(dir),
+      named: foldPathCase(resolve(dir)),
+      real: foldPathCase(await realOrSelf(dir)),
     }))
   );
+  const foldedRoots = target.workspaceRoots.map((r) => foldPathCase(resolve(r)));
   for (const dir of protectedDirs) {
     for (const spelling of new Set([dir.real, dir.named])) {
       // A workspace strictly inside the protected folder is the user's own project there.
-      const roots = target.workspaceRoots.filter((r) => r !== spelling && isAtOrUnder(r, spelling));
-      const inside = paths.some((p) => isAtOrUnder(p, spelling) && !roots.some((r) => isAtOrUnder(p, r)));
-      const contains = options.movesFolder && paths.some((p) => isAtOrUnder(spelling, p));
+      const roots = foldedRoots.filter((r) => r !== spelling && isAtOrUnder(r, spelling));
+      const inside = foldedPaths.some((p) => isAtOrUnder(p, spelling) && !roots.some((r) => isAtOrUnder(p, r)));
+      const contains = options.movesFolder && foldedPaths.some((p) => isAtOrUnder(spelling, p));
       if (inside || contains) {
         throwRouteError(
           409,
@@ -1109,11 +1111,42 @@ async function refuseOccupiedFileTarget(
       'A session is starting or a case is moving in this folder; try again in a moment'
     );
   }
-  const open = sessions.filter((s) => {
-    if (s.remote) return false;
-    const dirs = [s.workingDir, s.liveWorktree?.path].filter((d): d is string => typeof d === 'string' && !!d);
-    return dirs.some((d) => paths.some((p) => isAtOrUnder(resolve(d), p)));
-  });
+  // Resolve every session folder's realpath (bounded) in rounds so no await sits
+  // between the last snapshot of sessions and the refusal decision.
+  const foldersOf = (s: { remote?: unknown; workingDir: string; liveWorktree?: LiveWorktree }): string[] =>
+    s.remote ? [] : [s.workingDir, s.liveWorktree?.path].filter((d): d is string => typeof d === 'string' && !!d);
+  const realMap = new Map<string, string>();
+  for (;;) {
+    const missing = new Set<string>();
+    for (const s of ctx.sessions.values()) {
+      for (const d of foldersOf(s)) {
+        const abs = resolve(d);
+        if (!realMap.has(abs)) missing.add(abs);
+      }
+    }
+    if (missing.size === 0) break;
+    await Promise.all(
+      Array.from(missing, async (abs) => {
+        realMap.set(abs, await realOrSelf(abs));
+      })
+    );
+  }
+  // Re-check locks/starts after the realpath awaits before reading the final map.
+  if (paths.some((p) => isCaseLockInside(p) || isCaseSessionStarting(p))) {
+    throwRouteError(
+      409,
+      ApiErrorCode.CONFLICT,
+      'A session is starting or a case is moving in this folder; try again in a moment'
+    );
+  }
+  const open = Array.from(ctx.sessions.values()).filter((s) =>
+    foldersOf(s).some((d) => {
+      const abs = resolve(d);
+      const real = realMap.get(abs) ?? abs;
+      const spellings = [foldPathCase(abs), foldPathCase(real)];
+      return spellings.some((sp) => foldedPaths.some((p) => isAtOrUnder(sp, p)));
+    })
+  );
   if (open.length === 0) return;
   const user = getAuthUser(req);
   if (open.some((s) => !canAccessOwned(user, s.owner))) {

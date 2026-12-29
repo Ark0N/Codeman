@@ -944,4 +944,73 @@ describe('Files panel rename and new folder (real fs)', () => {
       });
     });
   });
+
+  describe('case-folded protected dir and symlinked session guards', () => {
+    it('refuses renaming a protected data or config dir requested in a different letter case', async () => {
+      const home = homedir();
+      const prevDataDir = process.env.CODEMAN_DATA_DIR;
+      const realDataDir = join(home, '.codeman');
+      const altDataDir = join(home, '.CODEMAN');
+      mkdirSync(realDataDir, { recursive: true });
+      mkdirSync(altDataDir, { recursive: true });
+      process.env.CODEMAN_DATA_DIR = realDataDir;
+      harness.ctx._session.workingDir = home;
+      try {
+        const res = await rename('.CODEMAN', 'moved-codeman');
+        expect(res.statusCode).toBe(409);
+        expect(existsSync(altDataDir)).toBe(true);
+      } finally {
+        if (prevDataDir === undefined) delete process.env.CODEMAN_DATA_DIR;
+        else process.env.CODEMAN_DATA_DIR = prevDataDir;
+      }
+    });
+
+    it('refuses renaming a folder when a live session was opened through a symlink to it', async () => {
+      const realProj = join(workDir, 'real-proj');
+      const linkProj = join(workDir, 'link-proj');
+      mkdirSync(realProj);
+      symlinkSync(realProj, linkProj);
+      const other = createMockSession('sym-session');
+      Object.assign(other, { name: 'sym', workingDir: linkProj });
+      harness.ctx.sessions.set(other.id, other);
+      try {
+        const res = await rename('real-proj', 'renamed-proj');
+        expect(res.statusCode).toBe(409);
+        expect(existsSync(realProj)).toBe(true);
+      } finally {
+        harness.ctx.sessions.delete(other.id);
+      }
+    });
+
+    it('refuses renaming a folder when a live session or case lock holds it in another letter case', async () => {
+      const upper = join(workDir, 'Project');
+      const lower = join(workDir, 'project');
+      mkdirSync(upper);
+
+      const other = createMockSession('case-session');
+      Object.assign(other, { name: 'case', workingDir: lower });
+      harness.ctx.sessions.set(other.id, other);
+      try {
+        const res = await rename('Project', 'Project2');
+        expect(res.statusCode).toBe(409);
+        expect(existsSync(upper)).toBe(true);
+      } finally {
+        harness.ctx.sessions.delete(other.id);
+      }
+
+      const lockRes = await withCaseLock(lower, join(workDir, 'project-new'), () => rename('Project', 'Project2'));
+      expect(lockRes.statusCode).toBe(409);
+      expect(existsSync(upper)).toBe(true);
+
+      const token = {};
+      noteCaseSessionStarting(token, lower);
+      try {
+        const startRes = await rename('Project', 'Project2');
+        expect(startRes.statusCode).toBe(409);
+        expect(existsSync(upper)).toBe(true);
+      } finally {
+        caseSessionSettled(token);
+      }
+    });
+  });
 });

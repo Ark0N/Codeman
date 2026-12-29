@@ -47,11 +47,24 @@ const locked = new Set<string>();
 
 const within = (child: string, parent: string): boolean => child === parent || child.startsWith(parent + sep);
 
-/** True when `path` is, or is inside, a folder that is being renamed right now. */
-export function isCasePathLocked(path: string): boolean {
-  const target = resolve(path);
+/**
+ * One spelling for paths a case-insensitive volume (macOS, a WSL `/mnt/<drive>`) treats as one, for
+ * guards that must not be passed by asking in another letter case. On a case-sensitive volume two
+ * folders that differ only in case then count as the same, so use it only where that refuses.
+ */
+export function foldPathCase(path: string): string {
+  return path.normalize('NFC').toLowerCase();
+}
+
+/**
+ * True when `path` is, or is inside, a folder that is being renamed right now. `anyCase` compares
+ * folded, see {@link foldPathCase}.
+ */
+export function isCasePathLocked(path: string, { anyCase = false } = {}): boolean {
+  const fold = anyCase ? foldPathCase : (p: string) => p;
+  const target = fold(resolve(path));
   for (const held of locked) {
-    if (within(target, held)) return true;
+    if (within(target, fold(held))) return true;
   }
   return false;
 }
@@ -59,12 +72,12 @@ export function isCasePathLocked(path: string): boolean {
 /**
  * True when a folder being renamed right now is `path` or lies inside it: moving `path` would
  * move that folder out from under the rename. The Files panel's folder rename asks this as well
- * as `isCasePathLocked()`.
+ * as `isCasePathLocked()`, in any letter case.
  */
 export function isCaseLockInside(path: string): boolean {
-  const root = resolve(path);
+  const root = foldPathCase(resolve(path));
   for (const held of locked) {
-    if (within(held, root)) return true;
+    if (within(foldPathCase(held), root)) return true;
   }
   return false;
 }
@@ -99,9 +112,9 @@ export function caseSessionSettled(session: object): void {
 /** True when a session is being created at or inside `path`, so a rename of it must wait. */
 export function isCaseSessionStarting(path: string, now = Date.now()): boolean {
   dropExpiredStarts(now);
-  const root = resolve(path);
+  const root = foldPathCase(resolve(path));
   for (const entry of starting.values()) {
-    if (within(entry.path, root)) return true;
+    if (within(foldPathCase(entry.path), root)) return true;
   }
   return false;
 }
