@@ -139,7 +139,14 @@ export function runOfficeConverter(
     const ownGroup = process.platform !== 'win32';
     let child: ChildProcess;
     try {
-      child = spawn(bin, [...args], { stdio: ['ignore', 'ignore', 'pipe'], detached: ownGroup });
+      child = spawn(bin, [...args], {
+        stdio: ['ignore', 'ignore', 'pipe'],
+        detached: ownGroup,
+        // Opening a .docx makes LibreOffice ask CUPS for printers, which a PDF conversion does not need. Where
+        // nothing answers port 631 and nothing refuses it either (WSL2), that wait is 30 s per file.
+        // The operator's own value wins; an empty one turns the lookup back on.
+        env: { SAL_DISABLE_CUPS: '1', ...process.env },
+      });
     } catch (err) {
       resolve({ stderr: '', error: err instanceof Error ? err.message : String(err) });
       return;

@@ -358,6 +358,32 @@ describe.skipIf(process.platform === 'win32')('runOfficeConverter (process.kill 
     expect(child.kill).not.toHaveBeenCalled();
   });
 
+  it('tells LibreOffice to skip the printer lookup, unless the operator set that variable', async () => {
+    const saved = process.env.SAL_DISABLE_CUPS;
+    const envOfOneRun = async () => {
+      const child = fakeChild(4250);
+      mockedSpawn.mockImplementationOnce(() => child as never);
+      const run = runOfficeConverter('/opt/lo/soffice', [], 1_000);
+      child.emit('close', 0, null);
+      await run;
+      return mockedSpawn.mock.lastCall?.[2]?.env;
+    };
+    try {
+      delete process.env.SAL_DISABLE_CUPS;
+      const env = await envOfOneRun();
+      expect(env?.SAL_DISABLE_CUPS).toBe('1');
+      // Added to the environment, not in place of it: the converter still needs PATH and HOME.
+      expect(env?.PATH).toBe(process.env.PATH);
+
+      // Empty is how LibreOffice reads "do ask CUPS".
+      process.env.SAL_DISABLE_CUPS = '';
+      expect((await envOfOneRun())?.SAL_DISABLE_CUPS).toBe('');
+    } finally {
+      if (saved === undefined) delete process.env.SAL_DISABLE_CUPS;
+      else process.env.SAL_DISABLE_CUPS = saved;
+    }
+  });
+
   it('sends the SIGKILL at once when this process exits before the escalation fires', async () => {
     // The doctor calls process.exit right after its report, which would cancel a pending timer.
     const before = new Set(process.listeners('exit'));
