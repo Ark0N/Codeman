@@ -358,8 +358,8 @@ describe.skipIf(process.platform === 'win32')('runOfficeConverter (process.kill 
     expect(child.kill).not.toHaveBeenCalled();
   });
 
-  it('tells LibreOffice to skip the printer lookup, unless the operator set that variable', async () => {
-    const saved = process.env.SAL_DISABLE_CUPS;
+  it('points CUPS_SERVER at a nonexistent socket so LibreOffice and lpstat skip printer lookup', async () => {
+    const saved = process.env.CUPS_SERVER;
     const envOfOneRun = async () => {
       const child = fakeChild(4250);
       mockedSpawn.mockImplementationOnce(() => child as never);
@@ -369,18 +369,18 @@ describe.skipIf(process.platform === 'win32')('runOfficeConverter (process.kill 
       return mockedSpawn.mock.lastCall?.[2]?.env;
     };
     try {
-      delete process.env.SAL_DISABLE_CUPS;
+      delete process.env.CUPS_SERVER;
       const env = await envOfOneRun();
-      expect(env?.SAL_DISABLE_CUPS).toBe('1');
+      expect(env?.CUPS_SERVER).toBe('/nonexistent/cups.sock');
       // Added to the environment, not in place of it: the converter still needs PATH and HOME.
       expect(env?.PATH).toBe(process.env.PATH);
 
-      // Empty is how LibreOffice reads "do ask CUPS".
-      process.env.SAL_DISABLE_CUPS = '';
-      expect((await envOfOneRun())?.SAL_DISABLE_CUPS).toBe('');
+      // Overrides an inherited CUPS_SERVER so a down print server cannot stall headless previews.
+      process.env.CUPS_SERVER = 'cups.internal:631';
+      expect((await envOfOneRun())?.CUPS_SERVER).toBe('/nonexistent/cups.sock');
     } finally {
-      if (saved === undefined) delete process.env.SAL_DISABLE_CUPS;
-      else process.env.SAL_DISABLE_CUPS = saved;
+      if (saved === undefined) delete process.env.CUPS_SERVER;
+      else process.env.CUPS_SERVER = saved;
     }
   });
 
