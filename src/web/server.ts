@@ -1109,6 +1109,24 @@ export class WebServer extends EventEmitter {
     // Cookie plugin (needed for auth session tokens)
     await this.app.register(fastifyCookie);
 
+    // WebSocket support (terminal I/O -- low-latency bidirectional channel).
+    // Registered BEFORE Host/Auth hooks so @fastify/websocket's onRequest hook
+    // always marks `req.ws = true` on upgrade requests; otherwise a 401/403 from
+    // an earlier hook skips @fastify/websocket's onResponse socket.destroy() and
+    // leaves a detached socket alive for reverse proxies to pool.
+    await this.app.register(fastifyWebsocket);
+
+    // Rejected WebSocket upgrades (401/403/429 from Host/Auth hooks or 404/5xx)
+    // bypass reply.hijack() and send a normal HTTP response over a socket already
+    // detached from http.Server's parser. Force Connection: close so upstream
+    // reverse proxies never return the dead socket to a keep-alive pool.
+    this.app.addHook('onSend', (req, reply, payload, done) => {
+      if (req.ws) {
+        reply.header('connection', 'close');
+      }
+      done(null, payload);
+    });
+
     // Egress: when mounted under a reverse-proxy sub-path, any root-absolute
     // `Location` we emit (redirects in system/webview/file routes, `/`, `/api/...`)
     // must carry the prefix or the browser resolves it against the origin root and
@@ -1164,9 +1182,6 @@ export class WebServer extends EventEmitter {
 
     // Bodyless API POSTs may arrive as empty chunked streams through a proxy.
     installEmptyApiPostParser(this.app);
-
-    // WebSocket support (terminal I/O — low-latency bidirectional channel)
-    await this.app.register(fastifyWebsocket);
 
     // Multipart parsing (used by paste-image). Replaces a hand-rolled
     // boundary scanner that had several edge-case bugs: literal boundary

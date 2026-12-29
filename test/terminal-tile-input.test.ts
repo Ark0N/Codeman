@@ -419,6 +419,8 @@ describe('TerminalTile reconnects after a transient drop', () => {
     ws.onclose?.({ code: 1006 });
     tile.reconnectNow();
     expect(FakeSocket.instances).toHaveLength(2);
+    // Opened, so the connect timeout has no reason to replace it either.
+    FakeSocket.instances[1].open();
     // The backoff timer it pre-empted must not open a third socket later.
     await vi.advanceTimersByTimeAsync(20_000);
     expect(FakeSocket.instances).toHaveLength(2);

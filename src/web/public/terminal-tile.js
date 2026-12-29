@@ -195,6 +195,7 @@
       // that ended the pane for good; `onExit(code)` tells the owner once.
       this._socketUrl = null;
       this._reconnectAttempts = 0;
+      this._connectTimer = null;
       this._reconnectTimer = null;
       this._stoppedCode = null;
       this._markerText = TerminalTile.MARKER_RECONNECTING;
@@ -466,6 +467,18 @@
       const ws = new WebSocket(this._socketUrl);
       this.ws = ws;
 
+      const timeoutMs =
+        Number.isFinite(this._connectTimeoutMs) && this._connectTimeoutMs > 0
+          ? this._connectTimeoutMs
+          : (global.CodemanWsReconnect?.CONNECT_TIMEOUT_MS ?? 8000);
+      this._connectTimer = setTimeout(() => {
+        this._connectTimer = null;
+        if (this.ws !== ws || this._wsReady) return;
+        this._detachSocket();
+        if (this._destroyed) return;
+        this._onSocketClosed({ code: 1006, reason: 'connect-timeout' });
+      }, timeoutMs);
+
       ws.onopen = () => {
         if (ws !== this.ws) return;
         this._onSocketOpen();
@@ -514,6 +527,8 @@
 
     // Lets go of the current socket without running its close handling.
     _detachSocket() {
+      clearTimeout(this._connectTimer);
+      this._connectTimer = null;
       const ws = this.ws;
       if (!ws) return;
       ws.onopen = null;
@@ -538,6 +553,8 @@
     // the "disconnected" marker (_refreshBuffer does on a closed socket) and
     // stamp it under a healthy pane.
     _onSocketOpen() {
+      clearTimeout(this._connectTimer);
+      this._connectTimer = null;
       const reconnected = this._wsClosed;
       this._wsReady = true;
       this._wsClosed = false;
@@ -583,6 +600,8 @@
     // transient and reconnects on the primary pane's backoff ladder
     // (CodemanWsReconnect, constants.js) plus jitter.
     _onSocketClosed(event) {
+      clearTimeout(this._connectTimer);
+      this._connectTimer = null;
       this._wsReady = false;
       this._wsClosed = true;
       this._unregisterInputSocket();
@@ -620,6 +639,8 @@
     _stop(code) {
       if (this._stoppedCode !== null) return;
       this._stoppedCode = code ?? null;
+      clearTimeout(this._connectTimer);
+      this._connectTimer = null;
       clearTimeout(this._reconnectTimer);
       this._reconnectTimer = null;
       if (!this._destroyed) this.onExit?.(code);

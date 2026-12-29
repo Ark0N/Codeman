@@ -636,6 +636,11 @@ function r1(n) {
 //     show the HTTP fallback but keep retrying on a bounded 5s timer so the
 //     transport returns to WS once the transient condition clears (un-stick).
 // Pure: no DOM, no side effects.
+// Bound a WebSocket handshake stuck in CONNECTING (e.g. a reverse proxy that
+// accepted TCP without completing the upgrade). Matches SSE's connect timeout
+// pattern so the client detaches and falls back to the normal reconnect ladder.
+const WS_CONNECT_TIMEOUT_MS = 8000;
+
 function planWsReconnect(code, attempt) {
   if (code === 4004 || code === 4009) {
     return { action: 'give-up', delayMs: 0 };
@@ -1787,6 +1792,7 @@ if (typeof window !== 'undefined') {
   };
   window.CodemanWsReconnect = {
     plan: planWsReconnect,
+    CONNECT_TIMEOUT_MS: WS_CONNECT_TIMEOUT_MS,
   };
   window.CodemanLineage = {
     computeTree: computeLineageTree,
