@@ -89,6 +89,20 @@ describe('filesPanelUploadEnabled', () => {
     expect(apply.slice(0, 400)).toContain('this._syncFileBrowserUploadButton?.();');
   });
 
+  it('has a sibling switch for rename and new folder that reads an absent key as ON', () => {
+    const id = 'appSettingsFilesPanelManage';
+    const box = source.window.document.getElementById(id)!;
+    expect(box.closest('.set-group')).toBe(source.window.document.getElementById(ID)!.closest('.set-group'));
+    expect(SETTINGS_UI).toContain(
+      `document.getElementById('${id}').checked = settings.filesPanelManageEnabled !== false;`
+    );
+    expect(SETTINGS_UI).toContain(`filesPanelManageEnabled: document.getElementById('${id}').checked,`);
+    expect(SettingsUpdateSchema.safeParse({ filesPanelManageEnabled: false }).success).toBe(true);
+    expect(SettingsUpdateSchema.safeParse({ filesPanelManageEnabled: 'no' }).success).toBe(false);
+    const row = dom.window.document.getElementById(id)!.closest('.set-row')!;
+    expect(leftover(row.querySelector('.set-row-text')!.textContent!)).toEqual([]);
+  });
+
   it('adds each key to the dictionary once', () => {
     for (const text of [english.label, english.description]) {
       expect(I18N.split(`'${text}'`).length + I18N.split(`"${text}"`).length - 2).toBe(1);

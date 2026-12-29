@@ -1059,6 +1059,8 @@ worktree), and `name` is ONE path segment that replaces the last part of it, so 
 in its folder. Answers `{ path }`, the new path in the spelling the request used. It never
 replaces anything at the new name and never follows a symbolic link.
 
+Answers `403 FORBIDDEN` naming `filesPanelManageEnabled` while that setting (synced, default ON) is off.
+
 | Status | When |
 | ------ | ---- |
 | `200`  | Renamed. |
@@ -1074,6 +1076,8 @@ replaces anything at the new name and never follows a symbolic link.
 Body `{ "path": "<folder>", "name": "<new folder>" }`, `path` optional (absent or empty: the
 workspace). Makes ONE folder directly inside `path`, which must already exist (no parents are
 made on the way), and answers `{ path }`. `name` follows the rename rules above.
+
+Answers `403 FORBIDDEN` naming `filesPanelManageEnabled` while that setting (synced, default ON) is off.
 
 | Status | When |
 | ------ | ---- |

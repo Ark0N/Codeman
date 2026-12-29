@@ -29,7 +29,11 @@ import { homedir, tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import fsp from 'node:fs/promises';
 import { createRouteTestHarness, type RouteTestHarness } from './_route-test-utils.js';
-import { registerFileRoutes, _resetFileManagerRateBuckets } from '../../src/web/routes/file-routes.js';
+import {
+  registerFileRoutes,
+  _resetFileManagerRateBuckets,
+  FILES_PANEL_MANAGE_DISABLED_MESSAGE,
+} from '../../src/web/routes/file-routes.js';
 import { SETTINGS_PATH } from '../../src/web/route-helpers.js';
 import { caseSessionSettled, noteCaseSessionStarting, withCaseLock } from '../../src/case-rename.js';
 import { createMockSession } from '../mocks/index.js';
@@ -73,6 +77,20 @@ describe('Files panel rename and new folder (real fs)', () => {
     await harness.app.close();
     rmSync(base, { recursive: true, force: true });
     rmSync(SETTINGS_PATH, { force: true });
+  });
+
+  it('answers 403 naming the setting while filesPanelManageEnabled is false, before the session lookup', async () => {
+    writeFileSync(join(workDir, 'a.txt'), 'a');
+    mkdirSync(resolve(SETTINGS_PATH, '..'), { recursive: true });
+    writeFileSync(SETTINGS_PATH, JSON.stringify({ filesPanelManageEnabled: false }));
+    const lost = await harness.app.inject({ method: 'POST', url: '/api/sessions/none/files/rename', payload: {} });
+    for (const res of [lost, await rename('a.txt', 'b.txt'), await mkdir(undefined, 'new')]) {
+      expect(res.statusCode).toBe(403);
+      expect(res.json()).toMatchObject({ errorCode: 'FORBIDDEN', error: FILES_PANEL_MANAGE_DISABLED_MESSAGE });
+    }
+    expect(readdirSync(workDir)).toEqual(['a.txt']);
+    writeFileSync(SETTINGS_PATH, JSON.stringify({ filesPanelManageEnabled: true }));
+    expect((await rename('a.txt', 'b.txt')).statusCode).toBe(200);
   });
 
   describe('rename', () => {

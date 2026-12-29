@@ -1737,6 +1737,12 @@ export const SettingsUpdateSchema = z
      */
     filesPanelUploadEnabled: z.boolean().optional(),
     /**
+     * Files panel rename and new folder (`POST /api/sessions/:id/files/rename` and `/mkdir`).
+     * SYNCED, default ON (absent = on: both shipped in 1.54.0 without a switch). While OFF both
+     * routes answer 403 and the panel draws neither the pencil nor the +.
+     */
+    filesPanelManageEnabled: z.boolean().optional(),
+    /**
      * Read My Mind predictor model override. Empty/absent = the AI-checker
      * default (opus: prediction quality is the product and it runs only on an
      * explicit press). Shell-safety is validated again at spawn time.

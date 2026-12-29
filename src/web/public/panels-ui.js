@@ -3816,18 +3816,20 @@ Object.assign(CodemanApp.prototype, {
   // delete is (never for a remote or adopted session); rename on files and folders, new folder on
   // folders only.
   // Upload is drawn only while the synced `filesPanelUploadEnabled` is on (default OFF; the route
-  // refuses it while off whatever the page draws).
+  // refuses it while off whatever the page draws). The pencil and the + follow
+  // `filesPanelManageEnabled` the same way, default ON.
   _fileBrowserWriteButtons(node, canWrite) {
     if (!canWrite) return '';
     const name = escapeHtml(node.name);
     const uploadBtn = this._fileBrowserUploadEnabled()
       ? `<button type="button" class="file-tree-upload" title="Upload files" aria-label="Upload files to ${name}">&#x2191;</button>`
       : '';
+    const folderUploadBtn = node.type === 'directory' ? uploadBtn : '';
+    if (!this._fileBrowserManageEnabled()) return folderUploadBtn;
     const mkdirBtn = node.type === 'directory'
-      ? uploadBtn
-        + `<button type="button" class="file-tree-mkdir" title="New folder" aria-label="New folder in ${name}">+</button>`
+      ? `<button type="button" class="file-tree-mkdir" title="New folder" aria-label="New folder in ${name}">+</button>`
       : '';
-    return `${mkdirBtn}<button type="button" class="file-tree-rename" title="Rename" aria-label="Rename ${name}">&#x270E;</button>`;
+    return `${folderUploadBtn}${mkdirBtn}<button type="button" class="file-tree-rename" title="Rename" aria-label="Rename ${name}">&#x270E;</button>`;
   },
 
   _bindFileBrowserWriteButtons(item, sessionId) {
@@ -3872,6 +3874,10 @@ Object.assign(CodemanApp.prototype, {
   // actions use the native confirm). The server refuses an existing name; nothing is replaced.
   async renameFileInBrowser(sessionId, filePath) {
     if (!sessionId || !filePath) return;
+    if (!this._fileBrowserManageEnabled()) {
+      this.showToast('Rename and new folder are off. Turn them on in Settings, under Files panel.', 'error');
+      return;
+    }
     const current = filePath.replace(/\/+$/, '').split('/').pop() || filePath;
     const answer = prompt(`Rename ${filePath} to:`, current);
     if (answer === null || answer === current) return;
@@ -3908,6 +3914,10 @@ Object.assign(CodemanApp.prototype, {
       this.showToast('Folders cannot be created here for this session', 'error');
       return;
     }
+    if (!this._fileBrowserManageEnabled()) {
+      this.showToast('Rename and new folder are off. Turn them on in Settings, under Files panel.', 'error');
+      return;
+    }
     const parent = typeof parentPath === 'string' ? parentPath : this._fileBrowserRootFolderPath(owner);
     const answer = prompt(parent ? `New folder in ${parent}:` : 'New folder name:', '');
     if (answer === null || answer === '') return;
@@ -3931,11 +3941,18 @@ Object.assign(CodemanApp.prototype, {
     return this.loadAppSettingsFromStorage?.()?.filesPanelUploadEnabled === true;
   },
 
-  // The header's upload button follows the setting too: hidden while it is off. Called on each
-  // render of the listing and from applyHeaderVisibilitySettings() (boot and every settings save).
+  // Rename and new folder: default ON, so an absent key means on (as on the server).
+  _fileBrowserManageEnabled() {
+    return this.loadAppSettingsFromStorage?.()?.filesPanelManageEnabled !== false;
+  },
+
+  // The header's upload and new-folder buttons follow their settings too: hidden while off. Called on
+  // each render of the listing and from applyHeaderVisibilitySettings() (boot and every settings save).
   _syncFileBrowserUploadButton() {
     const btn = this.$?.('fileBrowserUploadBtn');
     if (btn) btn.hidden = !this._fileBrowserUploadEnabled();
+    const mkdirBtn = this.$?.('fileBrowserMkdirBtn');
+    if (mkdirBtn) mkdirBtn.hidden = !this._fileBrowserManageEnabled();
   },
 
   // Upload: pick files and send each to POST .../files/upload (one file per request, the server

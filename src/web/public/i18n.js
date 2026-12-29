@@ -111,8 +111,8 @@
     'Retitle session': '重新命名会话标题',
     'Retitling session…': '正在重新生成会话标题…',
     'Retitle session from conversation': '根据对话重新生成会话标题',
-    "Adds a Retitle session action to a session's ⋯ menu that updates the tab name and Claude's own session title from the conversation using an isolated Haiku one-shot (local Claude sessions only; typed titles are API-only). The ⋯ menu is in the vertical tab rail, the expanded left sidebar and each tile's header; the default horizontal tab strip has none, on phones too. Off by default; while off the route refuses every request.":
-      '在会话的 ⋯ 菜单中添加“重新命名会话标题”操作，使用隔离的 Haiku 单次调用根据对话更新标签页名称和 Claude 自身的会话标题（仅限本地 Claude 会话；手动指定标题仅支持 API）。⋯ 菜单位于垂直标签栏、展开的左侧边栏和每个窗格的标题栏中；默认的水平标签栏没有该菜单，手机上也是如此。默认关闭；关闭时该接口会拒绝所有请求。',
+    "Adds a Retitle session action to a session's ⋯ menu that updates the tab name and Claude's own session title from the conversation using an isolated Haiku one-shot (local Claude sessions only; typed titles are API-only). The ⋯ menu is on the active tab of the tab strip (not on phones), in the vertical tab rail, the expanded left sidebar and each tile's header. Off by default; while off the route refuses every request.":
+      '在会话的 ⋯ 菜单中添加“重新命名会话标题”操作，使用隔离的 Haiku 单次调用根据对话更新标签页名称和 Claude 自身的会话标题（仅限本地 Claude 会话；手动指定标题仅支持 API）。⋯ 菜单位于标签栏的当前标签页上（手机除外）、垂直标签栏、展开的左侧边栏和每个窗格的标题栏中。默认关闭；关闭时该接口会拒绝所有请求。',
     'New session': '新建会话',
     // The Cmd+K palette's new-session agent switch (panels-ui.js, its title tooltip).
     'Agent for the new session (Left/Right to change)': '新会话使用的智能体（按左/右方向键切换）',
@@ -865,6 +865,11 @@
     "Lets agents read another session's output in bounded pages and type a prompt into a local Codex composer, then press Enter once after checking it is unchanged (the inspect, stage and submit commands). Experimental: the commands and their HTTP routes may change in any release. Off by default; while off those routes refuse every request.":
       '允许智能体分页读取另一个会话的输出（每页有上限），并把提示词输入本地 Codex 输入框，确认未被改动后只按一次 Enter（即 inspect、stage 和 submit 命令）。实验性功能：这些命令及其 HTTP 路由可能在任何版本中变化。默认关闭；关闭时这些路由拒绝所有请求。',
     'Files panel': '文件面板',
+    'Rename and new folder in the Files panel': '在文件面板中重命名和新建文件夹',
+    'Adds a pencil that renames a file or folder to each row of the Files panel, and a + that makes a new folder to each folder row and the panel header. Nothing existing is ever replaced. On by default; while off both are refused for every request.':
+      '在文件面板的每一行上添加铅笔按钮，用于重命名文件或文件夹，并在每个文件夹行和面板标题栏上添加 + 按钮，用于新建文件夹。绝不替换已有内容。默认开启；关闭时两者的所有请求都会被拒绝。',
+    'Rename and new folder are off. Turn them on in Settings, under Files panel.':
+      '重命名和新建文件夹已关闭。请在设置的“文件面板”下开启。',
     'Upload in the Files panel': '在文件面板中上传',
     "Adds an upload button to the Files panel header and to each folder row. Each picked image or document is saved under its own name in the chosen folder of the session's workspace, never over an existing file. Off by default; while off the upload is refused for every request.":
       '在文件面板标题栏和每个文件夹行上添加上传按钮。选中的每张图片或每份文档以原文件名保存到会话工作区中所选的文件夹，绝不覆盖已有文件。默认关闭；关闭时所有上传请求都会被拒绝。',

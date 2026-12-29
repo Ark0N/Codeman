@@ -631,7 +631,7 @@
         <div class="file-browser-actions">
           <button class="btn-icon-sm btn-file-browser-hidden" onclick="app.toggleFileBrowserHidden()" title="Show hidden files and folders" aria-label="Show hidden files and folders" aria-pressed="false" id="fileBrowserHiddenBtn">.*</button>
           <button class="btn-icon-sm" onclick="app.uploadFilesInFileBrowser()" title="Upload files" aria-label="Upload files" id="fileBrowserUploadBtn" hidden>&#x2191;</button>
-          <button class="btn-icon-sm" onclick="app.createFolderInFileBrowser()" title="New folder" aria-label="New folder">+</button>
+          <button class="btn-icon-sm" onclick="app.createFolderInFileBrowser()" title="New folder" aria-label="New folder" id="fileBrowserMkdirBtn">+</button>
           <button class="btn-icon-sm" onclick="app.refreshFileBrowser()" title="Refresh">&#x21BB;</button>
           <button class="btn-icon-sm" onclick="app.toggleFileBrowserExpand()" title="Expand/Collapse All" id="fileBrowserExpandBtn">&#x229E;</button>
           <button class="btn-icon-sm" onclick="app.closeFileBrowserPanel()" title="Close">&times;</button>
@@ -2344,7 +2344,7 @@
                   <div class="set-row" data-search="experimental retitle session rename title haiku conversation">
                     <div class="set-row-text">
                       <span class="set-row-label">Retitle session from conversation</span>
-                      <span class="set-row-desc">Adds a Retitle session action to a session's ⋯ menu that updates the tab name and Claude's own session title from the conversation using an isolated Haiku one-shot (local Claude sessions only; typed titles are API-only). The ⋯ menu is in the vertical tab rail, the expanded left sidebar and each tile's header; the default horizontal tab strip has none, on phones too. Off by default; while off the route refuses every request.</span>
+                      <span class="set-row-desc">Adds a Retitle session action to a session's ⋯ menu that updates the tab name and Claude's own session title from the conversation using an isolated Haiku one-shot (local Claude sessions only; typed titles are API-only). The ⋯ menu is on the active tab of the tab strip (not on phones), in the vertical tab rail, the expanded left sidebar and each tile's header. Off by default; while off the route refuses every request.</span>
                     </div>
                     <label class="switch switch-sm"><input type="checkbox" id="appSettingsRetitleSession"><span class="slider"></span></label>
                   </div>
@@ -2354,6 +2354,13 @@
               <div class="set-group">
                 <div class="set-group-head"><h4>Files panel</h4><span class="set-scope">synced</span></div>
                 <div class="set-group-body">
+                  <div class="set-row" data-search="files panel rename new folder create pencil workspace">
+                    <div class="set-row-text">
+                      <span class="set-row-label">Rename and new folder in the Files panel</span>
+                      <span class="set-row-desc">Adds a pencil that renames a file or folder to each row of the Files panel, and a + that makes a new folder to each folder row and the panel header. Nothing existing is ever replaced. On by default; while off both are refused for every request.</span>
+                    </div>
+                    <label class="switch switch-sm"><input type="checkbox" id="appSettingsFilesPanelManage"><span class="slider"></span></label>
+                  </div>
                   <div class="set-row" data-search="files panel upload button folder workspace images documents">
                     <div class="set-row-text">
                       <span class="set-row-label">Upload in the Files panel</span>

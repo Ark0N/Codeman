@@ -3204,6 +3204,16 @@ html[data-tab-orientation='vertical'].tab-rail-compact .session-tab.active > .ta
   display: inline-flex;
 }
 
+/* The header strip: only the active tab of a session that can be retitled, and only while
+   Retitle session is on (tabs-show-retitle, settings-ui.js). Never on a phone, where the
+   active tab's label reserve is sized for gear and close (mobile.css, mobile-tab-tap-zones). */
+@media (min-width: 769px) {
+  html.tabs-show-retitle .header .session-tab.active.tab-can-retitle > .tab-actions > .tab-more {
+    display: inline-flex;
+    width: 1.5rem;
+  }
+}
+
 .session-tab:hover > .tab-actions > .tab-more,
 .session-tab:focus-within > .tab-actions > .tab-more,
 .session-tab.active > .tab-actions > .tab-more,

@@ -544,6 +544,8 @@ Object.assign(CodemanApp.prototype, {
     // Experimental agent coordination (inspect/stage/submit routes): synced, default OFF.
     document.getElementById('appSettingsAgentCoordination').checked = settings.agentCoordinationEnabled === true;
     // Files panel upload (POST /api/sessions/:id/files/upload): synced, default OFF.
+    // Files panel rename + new folder: synced, default ON (absent = on, as the server reads it).
+    document.getElementById('appSettingsFilesPanelManage').checked = settings.filesPanelManageEnabled !== false;
     document.getElementById('appSettingsFilesPanelUpload').checked = settings.filesPanelUploadEnabled === true;
     // Experimental retitle session route + tab menu item: synced, default OFF.
     document.getElementById('appSettingsRetitleSession').checked = settings.retitleSessionEnabled === true;
@@ -3162,6 +3164,7 @@ Object.assign(CodemanApp.prototype, {
       agentInboxPersistEnabled: document.getElementById('appSettingsAgentInboxPersist').checked,
       agentCoordinationEnabled: document.getElementById('appSettingsAgentCoordination').checked,
       filesPanelUploadEnabled: document.getElementById('appSettingsFilesPanelUpload').checked,
+      filesPanelManageEnabled: document.getElementById('appSettingsFilesPanelManage').checked,
       retitleSessionEnabled: document.getElementById('appSettingsRetitleSession').checked,
       readMyMindEnabled: document.getElementById('appSettingsReadMyMind').checked,
       ultracodeFloatingWindows: document.getElementById('appSettingsUltracodeFloatingWindows').checked,
@@ -4715,7 +4718,7 @@ Object.assign(CodemanApp.prototype, {
   applyHeaderVisibilitySettings() {
     const settings = this.loadAppSettingsFromStorage();
     const defaults = this.getDefaultSettings();
-    // Files panel upload (synced, default OFF): the panel header's button follows the setting.
+    // Files panel upload (synced, default OFF) and new folder (synced, default ON): the header's buttons follow.
     this._syncFileBrowserUploadButton?.();
 
     // Tab pop-out (open-in-new-window) button: opt-in (App Settings → Tab Bar,
@@ -4731,6 +4734,9 @@ Object.assign(CodemanApp.prototype, {
     // The tab's "+" (new session beside it): per-device and opt-in everywhere,
     // like the pop-out button. On a phone it also widens the active tab (mobile.css).
     document.documentElement.classList.toggle('tabs-show-new', settings.showTabNewButton === true);
+    // The strip's "⋯" exists for Retitle session only, so it follows that synced setting; which
+    // tabs qualify is the row's own `tab-can-retitle` class (_canRetitleSession).
+    document.documentElement.classList.toggle('tabs-show-retitle', settings.retitleSessionEnabled === true);
     const compactHeader = MobileDetection.getDeviceType() !== 'desktop';
     const showFontControls = compactHeader ? false : (settings.showFontControls ?? defaults.showFontControls ?? false);
     const showSystemStats = compactHeader ? false : (settings.showSystemStats ?? defaults.showSystemStats ?? true);

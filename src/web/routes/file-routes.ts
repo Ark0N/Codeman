@@ -1155,6 +1155,19 @@ export async function readFilesPanelUploadEnabled(): Promise<boolean> {
   return settings.filesPanelUploadEnabled === true;
 }
 
+/**
+ * Rename and new folder: default ON (an absent key means on, only an explicit false is off), since
+ * they shipped without a switch. Read fresh per request like the upload's setting.
+ */
+export async function readFilesPanelManageEnabled(): Promise<boolean> {
+  const settings = await readJsonConfig<Record<string, unknown>>(SETTINGS_PATH, 'settings.json', {});
+  return settings.filesPanelManageEnabled !== false;
+}
+
+/** The refusal rename and new folder send while the setting is off. Exported for the tests. */
+export const FILES_PANEL_MANAGE_DISABLED_MESSAGE =
+  'Rename and new folder in the Files panel are off. Turn on "Rename and new folder in the Files panel" in Settings (filesPanelManageEnabled) and save first.';
+
 /** The refusal the upload sends while the setting is off. Exported for the tests. */
 export const FILES_PANEL_UPLOAD_DISABLED_MESSAGE =
   'Upload in the Files panel is off. Turn on "Upload in the Files panel" in Settings (filesPanelUploadEnabled) and save first.';
@@ -2700,6 +2713,10 @@ export function registerFileRoutes(app: FastifyInstance, ctx: SessionPort & Even
   // must not exist (`renameNoReplace()`: nothing is ever replaced). A move to another folder is
   // not offered: a name is one path segment (`FileRenameSchema`).
   app.post('/api/sessions/:id/files/rename', async (req): Promise<ApiResponse<FileEntryWriteData>> => {
+    // `filesPanelManageEnabled` (synced, default ON), checked first like the upload's setting.
+    if (!(await readFilesPanelManageEnabled())) {
+      throwRouteError(403, ApiErrorCode.FORBIDDEN, FILES_PANEL_MANAGE_DISABLED_MESSAGE);
+    }
     const { id } = req.params as { id: string };
     const session = findSessionOrFail(ctx, id, req);
     refuseNonLocalFileWrite(session, 'Renaming');
@@ -2794,6 +2811,9 @@ export function registerFileRoutes(app: FastifyInstance, ctx: SessionPort & Even
   // NOT recursive, so no parent is created on the way and an existing name of any kind (a
   // dangling symlink included) is EEXIST, a 409, never reused.
   app.post('/api/sessions/:id/files/mkdir', async (req): Promise<ApiResponse<FileEntryWriteData>> => {
+    if (!(await readFilesPanelManageEnabled())) {
+      throwRouteError(403, ApiErrorCode.FORBIDDEN, FILES_PANEL_MANAGE_DISABLED_MESSAGE);
+    }
     const { id } = req.params as { id: string };
     const session = findSessionOrFail(ctx, id, req);
     refuseNonLocalFileWrite(session, 'Creating folders');

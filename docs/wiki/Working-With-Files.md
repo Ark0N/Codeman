@@ -61,7 +61,8 @@ session works in cannot be renamed until that session is stopped (the error name
 nothing in Codeman's own data folder (`~/.codeman`) or Claude's configuration folder
 (`~/.claude`) can be renamed, deleted or created from the panel. A linked git worktree
 (a folder made by `git worktree add`), or a folder holding one, is not renamed either: use
-`git worktree move`, which keeps git's record of it up to date.
+`git worktree move`, which keeps git's record of it up to date. **Rename and new folder in the
+Files panel** in App Settings (under **Files panel**, on by default) switches both off.
 
 Upload is off by default: turn on **Upload in the Files panel** in App Settings (under
 **Files panel**) to get an arrow on each folder row and in the panel header. It uploads files

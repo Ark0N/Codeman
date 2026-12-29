@@ -31,7 +31,8 @@ const dom = new JSDOM(
    <input id="fileBrowserSearch">
    <div id="fileBrowserStatus"></div>
    <div id="fileBrowserTree"></div>
-   <button id="fileBrowserUploadBtn" hidden></button>`,
+   <button id="fileBrowserUploadBtn" hidden></button>
+   <button id="fileBrowserMkdirBtn"></button>`,
   { runScripts: 'dangerously' }
 );
 afterAll(() => dom.window.close());
@@ -344,6 +345,29 @@ describe('Files panel upload', () => {
       expect(document.querySelectorAll('input[type=file]').length).toBe(before);
       expect(app.showToast).toHaveBeenCalledWith(expect.stringMatching(/Upload is off/), 'error');
     }
+  });
+
+  it('draws no pencil and no +, on rows or in the header, while filesPanelManageEnabled is off', async () => {
+    const { app, context } = loadPanel({ settings: { filesPanelManageEnabled: false, filesPanelUploadEnabled: true } });
+    app.toggleFileBrowserFolder = vi.fn();
+    renderTree(app, ['a.txt']);
+    expect(treeEl().querySelector('.file-tree-mkdir, .file-tree-rename')).toBeNull();
+    expect(buttonFor('src', 'upload')).not.toBeNull();
+    expect(document.getElementById('fileBrowserMkdirBtn')!.hidden).toBe(true);
+    renderSearch(app, ['a.txt']);
+    expect(treeEl().querySelector('.file-tree-mkdir, .file-tree-rename')).toBeNull();
+    await app.createFolderInFileBrowser(SESSION, 'src');
+    await app.renameFileInBrowser(SESSION, 'src/a.txt');
+    expect(context.prompt).not.toHaveBeenCalled();
+    expect(app.showToast).toHaveBeenCalledTimes(2);
+
+    // An absent key means on.
+    const on = loadPanel({ settings: {} }).app;
+    on.toggleFileBrowserFolder = vi.fn();
+    renderTree(on, ['a.txt']);
+    expect(buttonFor('src', 'mkdir')).not.toBeNull();
+    expect(buttonFor('src/a.txt', 'rename')).not.toBeNull();
+    expect(document.getElementById('fileBrowserMkdirBtn')!.hidden).toBe(false);
   });
 
   it('shows the header button once the setting is on', () => {

@@ -163,4 +163,13 @@ describe('retitleSession client helper', () => {
     const adopt = { location: 'local', socketPath: '/tmp/tmux-1000/default', targetSession: 'work' };
     expect(openLabels(true, { id: 'a1', mode: 'claude', adopt })).not.toContain('Retitle session');
   });
+
+  it('marks the rows the strip may offer it on, and follows the setting', () => {
+    const appJs = readFileSync(resolve(PUBLIC, 'app.js'), 'utf8');
+    const settingsJs = readFileSync(resolve(PUBLIC, 'settings-ui.js'), 'utf8');
+    expect(appJs).toContain("${this._canRetitleSession?.(id) ? ' tab-can-retitle' : ''}");
+    expect(settingsJs).toContain(
+      "document.documentElement.classList.toggle('tabs-show-retitle', settings.retitleSessionEnabled === true);"
+    );
+  });
 });
