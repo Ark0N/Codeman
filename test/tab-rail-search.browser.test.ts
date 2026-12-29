@@ -207,6 +207,111 @@ describe('vertical rail session search in Chromium', () => {
     expect(await page.evaluate(() => localStorage.getItem('codeman:tab-groups-collapsed'))).toBe('["plan"]');
   });
 
+  it.each([
+    { skin: 'daylight-blue', width: 240 },
+    { skin: 'daylight-blue', width: 208 },
+    { skin: 'daylight-blue', width: 112 },
+    { skin: 'paper-gray', width: 240 },
+    { skin: 'paper-gray', width: 112 },
+  ])('keeps the clear button visible, legible, and clickable inside the field (%s)', async ({ skin, width }) => {
+    await page.evaluate(
+      ({ railWidth, themeSkin }) => {
+        document.documentElement.setAttribute('data-skin', themeSkin);
+        document.documentElement.style.setProperty('--tab-rail-width', `${railWidth}px`);
+        const row = document.querySelector('.tab-rail-search')!;
+        row.querySelector('.tab-rail-search-sibling-probe')?.remove();
+        const sibling = document.createElement('button');
+        sibling.type = 'button';
+        sibling.className = 'tab-rail-search-sibling-probe';
+        sibling.setAttribute('aria-label', 'Sibling rail action');
+        sibling.style.cssText = 'flex:0 0 26px;width:26px;height:26px;padding:0;margin-left:4px;';
+        sibling.addEventListener('click', () => {
+          (window as any).__siblingClicks = ((window as any).__siblingClicks || 0) + 1;
+        });
+        (window as any).__siblingClicks = 0;
+        row.appendChild(sibling);
+      },
+      { railWidth: width, themeSkin: skin }
+    );
+
+    try {
+      const search = page.getByRole('searchbox', { name: 'Search sessions' });
+      const clear = page.getByRole('button', { name: 'Clear search', exact: true });
+      const sibling = page.getByRole('button', { name: 'Sibling rail action', exact: true });
+
+      await search.fill('review');
+
+      const [fieldBox, clearBox, siblingBox] = await Promise.all(
+        [search, clear, sibling].map((control) => control.boundingBox())
+      );
+      expect(fieldBox).not.toBeNull();
+      expect(clearBox).not.toBeNull();
+      expect(siblingBox).not.toBeNull();
+      expect(fieldBox!.width).toBeGreaterThan(clearBox!.width);
+      expect(clearBox!.width).toBeGreaterThanOrEqual(24);
+      expect(clearBox!.height).toBeGreaterThanOrEqual(24);
+      expect(clearBox!.x).toBeGreaterThanOrEqual(fieldBox!.x);
+      expect(clearBox!.x + clearBox!.width).toBeLessThanOrEqual(fieldBox!.x + fieldBox!.width);
+      expect(siblingBox!.x).toBeGreaterThan(fieldBox!.x + fieldBox!.width);
+
+      const metrics = await page.evaluate(() => {
+        const input = document.getElementById('tabRailSearch')!;
+        const btn = document.getElementById('tabRailSearchClear')!;
+        const inputStyle = getComputedStyle(input);
+        const btnStyle = getComputedStyle(btn);
+        const rect = btn.getBoundingClientRect();
+        const hit = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
+        const parseRgb = (value: string) => (value.match(/\d+(\.\d+)?/g) || []).slice(0, 3).map(Number);
+        const lum = ([r, g, b]: number[]) => {
+          const c = [r, g, b].map((v) => {
+            const s = v / 255;
+            return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+          });
+          return 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+        };
+        const l1 = lum(parseRgb(btnStyle.color));
+        const l2 = lum(parseRgb(inputStyle.backgroundColor));
+        const contrast = (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+        return {
+          paddingInlineEnd: parseFloat(inputStyle.paddingInlineEnd),
+          btnColor: btnStyle.color,
+          inputColor: inputStyle.color,
+          btnFontSize: parseFloat(btnStyle.fontSize),
+          btnFontWeight: Number(btnStyle.fontWeight),
+          btnOpacity: Number(btnStyle.opacity),
+          contrast,
+          hitIsClear: hit === btn,
+        };
+      });
+
+      expect(metrics.paddingInlineEnd).toBeGreaterThan(clearBox!.width);
+      expect(metrics.btnColor).toBe(metrics.inputColor);
+      expect(metrics.btnFontSize).toBeGreaterThanOrEqual(18);
+      expect(metrics.btnFontWeight).toBeGreaterThanOrEqual(700);
+      expect(metrics.btnOpacity).toBe(1);
+      expect(metrics.contrast).toBeGreaterThanOrEqual(7);
+      expect(metrics.hitIsClear).toBe(true);
+
+      await clear.click();
+      expect(await search.inputValue()).toBe('');
+      expect(await search.evaluate((el) => el === document.activeElement)).toBe(true);
+      expect(await page.evaluate(() => (window as any).__siblingClicks)).toBe(0);
+
+      await sibling.click();
+      expect(await page.evaluate(() => (window as any).__siblingClicks)).toBe(1);
+
+      // When hidden, the input releases the extra clear-button padding.
+      const emptyPadding = await search.evaluate((input) => parseFloat(getComputedStyle(input).paddingInlineEnd));
+      expect(emptyPadding).toBeLessThan(metrics.paddingInlineEnd);
+    } finally {
+      await page.evaluate(() => {
+        document.querySelector('.tab-rail-search-sibling-probe')?.remove();
+        document.documentElement.removeAttribute('data-skin');
+        document.documentElement.style.removeProperty('--tab-rail-width');
+      });
+    }
+  });
+
   it('says so when nothing matches, and Escape in the box clears it', async () => {
     const search = page.getByRole('searchbox', { name: 'Search sessions' });
     await search.fill('zzz');
