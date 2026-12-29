@@ -482,4 +482,31 @@ describe('CJK input module', () => {
     expect(sent).toEqual(['你好\r']);
     expect(textarea.value).toBe(PHANTOM);
   });
+
+  it('auto-clears cjkActive after 800ms when focus moves to body while overlay stays visible', () => {
+    const { textarea, windowObj, documentObj } = loadCjkHarness();
+    const doc = documentObj as { activeElement: unknown; body?: unknown };
+    doc.body = { id: '' };
+    doc.activeElement = doc.body;
+
+    expect(windowObj.cjkActive).toBe(true);
+    textarea.fire('blur');
+    expect(windowObj.cjkActive).toBe(true);
+
+    vi.advanceTimersByTime(799);
+    expect(windowObj.cjkActive).toBe(true);
+    vi.advanceTimersByTime(1);
+    expect(windowObj.cjkActive).toBe(false);
+  });
+
+  it('keeps cjkActive when focus moves to a named input such as search or rename', () => {
+    const { textarea, windowObj, documentObj } = loadCjkHarness();
+    const doc = documentObj as { activeElement: unknown; body?: unknown };
+    doc.body = { id: '' };
+    doc.activeElement = { id: 'sessionSearchInput' };
+
+    textarea.fire('blur');
+    vi.advanceTimersByTime(1000);
+    expect(windowObj.cjkActive).toBe(true);
+  });
 });
