@@ -88,9 +88,47 @@ function sendAuthRateLimit(reply: FastifyReply, failures: StaleExpirationMap<str
   reply.code(429).send('Too Many Requests — try again later');
 }
 
-/** 401 with a Basic challenge, so a browser shows its login dialog. */
-function challengeBasicAuth(reply: FastifyReply): void {
-  reply.header('WWW-Authenticate', 'Basic realm="Codeman"');
+function headerValues(value: string | string[] | undefined): string[] {
+  if (typeof value === 'string') return [value];
+  if (Array.isArray(value)) return value.filter((item): item is string => typeof item === 'string');
+  return [];
+}
+
+/**
+ * Whether a 401 should include `WWW-Authenticate: Basic realm="Codeman"`.
+ *
+ * Suppresses the native Basic Auth dialog challenge on browser background requests
+ * (fetch / EventSource / XHR) so an expired cookie does not trigger repeated browser
+ * credential prompts. Top-level document navigations (`Sec-Fetch-Mode: navigate`) and
+ * non-browser clients (curl, CLI, scripts without those headers) still receive the
+ * Basic challenge.
+ */
+export function shouldSendBasicChallenge(req: Pick<FastifyRequest, 'headers'>): boolean {
+  const secFetchModes = headerValues(req.headers['sec-fetch-mode']);
+  if (
+    secFetchModes.some((value) => {
+      const mode = value.trim().toLowerCase();
+      return mode !== '' && mode !== 'navigate';
+    })
+  ) {
+    return false;
+  }
+  const xRequestedWith = headerValues(req.headers['x-requested-with']);
+  if (xRequestedWith.some((value) => value.trim() !== '')) {
+    return false;
+  }
+  const accepts = headerValues(req.headers.accept);
+  if (accepts.some((value) => value.toLowerCase().includes('text/event-stream'))) {
+    return false;
+  }
+  return true;
+}
+
+/** 401 with a Basic challenge for navigations/CLI clients, plain 401 for browser background calls. */
+function challengeBasicAuth(req: FastifyRequest, reply: FastifyReply): void {
+  if (shouldSendBasicChallenge(req)) {
+    reply.header('WWW-Authenticate', 'Basic realm="Codeman"');
+  }
   reply.code(401).send('Unauthorized');
 }
 
@@ -716,7 +754,7 @@ export function registerAuthMiddleware(app: FastifyInstance, https: boolean, bas
     // filled the bucket within seconds, and the 429 that followed never re-prompted the
     // browser for a password, so reloading could not recover until the window expired.
     if (!auth) {
-      challengeBasicAuth(reply);
+      challengeBasicAuth(req, reply);
       return;
     }
 
@@ -730,7 +768,7 @@ export function registerAuthMiddleware(app: FastifyInstance, https: boolean, bas
     // Auth failed — track failure count
     authFailures.set(clientIp, failures + 1);
 
-    challengeBasicAuth(reply);
+    challengeBasicAuth(req, reply);
   });
 
   return state;
@@ -861,7 +899,7 @@ function registerMultiUserAuthHook(
       sendAuthRateLimit(reply, userFailures, normUser);
       return 'replied';
     }
-    challengeBasicAuth(reply);
+    challengeBasicAuth(req, reply);
     return 'replied';
   };
 
@@ -967,7 +1005,7 @@ function registerMultiUserAuthHook(
     // requests after a restart (cookie sessions live in memory) fill the per-IP bucket,
     // which then refused even the correct password, and a 429 never re-prompts a browser.
     if (!req.headers.authorization) {
-      challengeBasicAuth(reply);
+      challengeBasicAuth(req, reply);
       return 'replied';
     }
     const creds = parseBasicAuth(req.headers.authorization);
@@ -1013,7 +1051,7 @@ function registerMultiUserAuthHook(
 
     // A malformed Authorization header: count against the per-IP bucket and challenge.
     authFailures.set(clientIp, ipFail + 1);
-    challengeBasicAuth(reply);
+    challengeBasicAuth(req, reply);
     return 'replied';
   };
 

@@ -139,7 +139,10 @@ loopback bind matters. The auth pipeline (`src/web/middleware/auth.ts`,
 3. **HTTP Basic** check — correct credentials short‑circuit to allow and clear
    that IP's failure counter.
 4. **No `Authorization` header** — return `401` with the `WWW-Authenticate`
-   challenge, **without counting it** and even while the IP is locked out (both
+   challenge for top-level navigations and non-browser clients (plain `401`
+   without `WWW-Authenticate` when `Sec-Fetch-Mode` is present and not
+   `navigate`, `X-Requested-With` is non-empty, or `Accept` includes
+   `text/event-stream`), **without counting it** and even while the IP is locked out (both
    modes; in multi-user mode this comes before the pre-verify gates and the
    verify, which a missing header could never pass). Such a request is no guess
    and runs no password check. Counting it let an open tab's background requests

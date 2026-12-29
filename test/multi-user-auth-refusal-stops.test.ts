@@ -15,6 +15,7 @@
 
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import http from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { FastifyInstance } from 'fastify';
@@ -143,11 +144,25 @@ describe('multi-user auth refusal stops before route handlers', () => {
 
   it('over live HTTP with no credentials runs no route', async () => {
     reached.length = 0;
+    // Node fetch() sends Sec-Fetch-Mode: cors, so the Basic challenge is suppressed.
     const res = await fetch(`http://127.0.0.1:${server.boundPort}/api/sessions`);
     await new Promise((resolve) => setTimeout(resolve, 25));
     expect(reached).toEqual([]);
     expect(res.status).toBe(401);
-    expect(res.headers.get('www-authenticate')).toMatch(/Basic/);
+    expect(res.headers.get('www-authenticate')).toBeNull();
+
+    // A live HTTP client without Sec-Fetch-Mode (curl/CLI) still gets the Basic challenge.
+    const cli = await new Promise<{ status: number; headers: http.IncomingHttpHeaders }>((resolve, reject) => {
+      const req = http.get(`http://127.0.0.1:${server.boundPort}/api/sessions`, (r) => {
+        r.resume();
+        r.on('end', () => resolve({ status: r.statusCode ?? 0, headers: r.headers }));
+      });
+      req.on('error', reject);
+    });
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    expect(reached).toEqual([]);
+    expect(cli.status).toBe(401);
+    expect(cli.headers['www-authenticate']).toMatch(/Basic/);
   });
 
   it('with a wrong password runs no route', async () => {
