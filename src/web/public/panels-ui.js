@@ -5761,7 +5761,8 @@ Object.assign(CodemanApp.prototype, {
       }
       return parts.join('/');
     };
-    const isUnderHostDir = (candidate, base) => !!base && base.startsWith('/') && candidate.startsWith(`${base}/`);
+    const isUnderHostDir = (candidate, base) =>
+      !!base && base.startsWith('/') && (candidate === base || candidate.startsWith(`${base}/`));
     const resolveHostAbsoluteRef = (ref) => {
       const decoded = stripAndDecode(ref);
       if (!decoded.startsWith('/')) return null;
@@ -5805,18 +5806,40 @@ Object.assign(CodemanApp.prototype, {
         a.replaceWith(...a.childNodes);
         continue;
       }
+      // `#L42`, `?plain=1` and a `:42:7` suffix name a spot in the file, not the
+      // file. Cut before decoding, as `_linkifyFilePaths` does, so an encoded `%3A` stays.
+      const ref = href.split('#')[0].split('?')[0].replace(/:\d+(?::\d+)?$/, '');
+      const decoded = stripAndDecode(ref);
+      // A bare `?query` or `:42` names no path (same guard as `_linkifyFilePaths`).
+      if (!decoded) {
+        a.replaceWith(...a.childNodes);
+        continue;
+      }
       a.className = 'rv-path';
       // A Markdown destination such as `/docs/guide.md` follows GitHub's
       // workspace-root convention. A host path such as `/mnt/c/.../clip.wav`
       // (or a path under this session's workspace or followed worktree) keeps
       // its leading slash so openFilePreview routes it through workspace reads
       // or the guarded external attachment flow.
-      const hostPath = resolveHostAbsoluteRef(href);
-      const workspacePath = resolveRef(href);
-      a.dataset.path = hostPath || workspacePath;
+      const hostPath = resolveHostAbsoluteRef(ref);
+      const workspacePath = resolveRef(ref);
+      const isFolder = decoded.endsWith('/');
+      let folderPath = '';
+      if (isFolder) {
+        // The folder grid accepts absolute paths only (listFolder requires it).
+        const candidate = hostPath || workspacePath;
+        if (candidate.startsWith('/')) folderPath = candidate;
+        else if (workingDir.startsWith('/')) {
+          folderPath = candidate ? resolveLinkedFilePath(candidate, workingDir) : workingDir;
+        }
+        if (folderPath) a.dataset.folder = '1';
+      }
+      a.dataset.path = folderPath || hostPath || workspacePath;
       // `/data/schema.md` may just as well be the repository's own `data/` folder: keep that
       // reading for openFilePreview to try when the host has no such file.
-      if (hostPath && this._isExternalPreviewPath(hostPath, sessionId)) a.dataset.fallbackPath = workspacePath;
+      if (!isFolder && hostPath && this._isExternalPreviewPath(hostPath, sessionId)) {
+        a.dataset.fallbackPath = workspacePath;
+      }
       a.dataset.sessionId = sessionId;
       a.setAttribute('href', '#');
       a.removeAttribute('target');
