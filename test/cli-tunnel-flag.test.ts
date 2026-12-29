@@ -7,6 +7,7 @@ const launches = vi.hoisted(() => ({
   startDaemon: vi.fn(),
   startWebServer: vi.fn(),
   installService: vi.fn(),
+  acquireServerLock: vi.fn(),
   stop: vi.fn(),
 }));
 
@@ -17,6 +18,10 @@ vi.mock('../src/daemon-control.js', async (importOriginal) => ({
 vi.mock('../src/service-installer.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../src/service-installer.js')>()),
   installService: launches.installService,
+}));
+vi.mock('../src/server-lock.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../src/server-lock.js')>()),
+  acquireServerLock: launches.acquireServerLock,
 }));
 vi.mock('../src/web/server.js', () => ({ startWebServer: launches.startWebServer }));
 
@@ -33,6 +38,7 @@ beforeEach(() => {
     throw new Error(`Unexpected process.exit(${code})`);
   });
   launches.startDaemon.mockResolvedValue({ ok: true, url: 'http://127.0.0.1:8080', pid: 123, logPath: 'web.log' });
+  launches.acquireServerLock.mockResolvedValue({ ok: true });
   launches.stop.mockResolvedValue(undefined);
   launches.startWebServer.mockResolvedValue({ stop: launches.stop });
   launches.installService.mockResolvedValue({ ok: true, message: 'Installed', unitPath: 'codeman-web.service' });
@@ -98,5 +104,20 @@ describe('tunnel flag CLI plumbing', () => {
     expect(launches.installService.mock.calls).toEqual([[expectedOptions(enabled)]]);
     expect(launches.startDaemon.mock.calls).toEqual([]);
     expect(launches.startWebServer.mock.calls).toEqual([]);
+  });
+
+  it('foreground web never loads the server when another one holds the data folder', async () => {
+    launches.acquireServerLock.mockResolvedValue({ ok: false, holder: { pid: 42, url: 'http://127.0.0.1:3000' } });
+    const loaded = vi.fn();
+    vi.doMock('../src/web/server.js', () => {
+      loaded();
+      return { startWebServer: launches.startWebServer };
+    });
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+    await expect(parse(['web'], false)).rejects.toThrow('Unexpected process.exit(1)');
+    expect(launches.acquireServerLock.mock.calls[0][0]).toBe('http://127.0.0.1:8080');
+    expect(loaded).not.toHaveBeenCalled();
+    expect(launches.startWebServer).not.toHaveBeenCalled();
+    expect(errors.mock.calls.flat().join('\n')).toContain('pid 42');
   });
 });

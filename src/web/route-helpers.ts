@@ -17,6 +17,7 @@ import { MAX_CONCURRENT_SESSIONS } from '../config/map-limits.js';
 import { parseRalphLoopConfig, extractCompletionPhrase } from '../ralph-config.js';
 import { SseEvent } from './sse-events.js';
 import { isSensitivePath } from './sensitive-path.js';
+import { isServerLockFile } from '../server-lock.js';
 import type { SessionPort } from './ports/session-port.js';
 import type { EventPort } from './ports/event-port.js';
 
@@ -103,6 +104,8 @@ export function validateSessionFilePath(
   } catch {
     return null;
   }
+  // Reading it would drop this server's lock on its data folder.
+  if (isServerLockFile(resolvedPath)) return null;
   const confined = confineToRoot(resolvedWorkingDir, resolvedPath);
   if (confined || !isWslDriveCaseVariant(resolvedWorkingDir, resolvedPath)) return confined;
   return confineToCaseAlias(resolvedWorkingDir, resolvedPath);

@@ -38,7 +38,8 @@ import { getRalphLoop } from './ralph-loop.js';
 import { getStore } from './state-store.js';
 import { getErrorMessage, type SessionState } from './types.js';
 import { DOCUMENT_ATTACHMENT_EXTENSIONS, isSupportedAttachmentExtension } from './attachment-registry.js';
-import { daemonStatus, startDaemon, stopDaemon, type WebLaunchOptions } from './daemon-control.js';
+import { buildBaseUrl, daemonStatus, startDaemon, stopDaemon, type WebLaunchOptions } from './daemon-control.js';
+import { acquireServerLock, serverLockRefusal } from './server-lock.js';
 import { installService, serviceStatus, uninstallService } from './service-installer.js';
 import { isLoopbackBindHost, isUnauthenticatedNetworkAcknowledged } from './web/network-auth-policy.js';
 import { confirm, heading, isInteractive, kv, palette, rule, tint, withSpinner, type Tone } from './cli-style.js';
@@ -1113,6 +1114,16 @@ webCmd.action(async (options) => {
     console.error(palette.err(`\n✗ ${result.message ?? 'Failed to start'}`));
     process.exit(1);
   }
+
+  // Before the server module loads: nothing may touch state or tmux beside a live server.
+  const lock = await acquireServerLock(buildBaseUrl(launch), undefined, () =>
+    console.log(palette.muted('Another Codeman server holds this data folder, waiting for it to stop...'))
+  );
+  if (!lock.ok) {
+    console.error(palette.err(`✗ ${serverLockRefusal(lock.holder)}`));
+    process.exit(1);
+  }
+  if (lock.warning) console.log(palette.warn(`⚠ ${lock.warning}`));
 
   const { startWebServer } = await import('./web/server.js');
   const host = launch.host;
