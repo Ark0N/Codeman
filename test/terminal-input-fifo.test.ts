@@ -1154,4 +1154,64 @@ describe('native main transactions and boundaries', () => {
     expect(context.window.cjkActive).toBe(true);
     expect(wire).toEqual([['old', 'h']]);
   });
+
+  it('forwards every op of a multi-part native transaction into a held Send-on-Enter draft', () => {
+    const { app, wire, context } = harness();
+    const { cjk, field, fire } = attachCjk(app, context);
+    const cjkFocus = vi.fn(() => {
+      context.document.activeElement = field;
+    });
+    const xtermTextarea = { id: '' };
+    Object.assign(field, {
+      focus: cjkFocus,
+      classList: { contains: (name: string) => name === 'cjk-input-visible' },
+    });
+    app.terminal.textarea = xtermTextarea;
+    app._cjkInput = cjk;
+    app._prepareExternalInput = vi.fn();
+    app._localEchoEnabled = false;
+
+    cjk.setHoldUntilEnter(true);
+    fire('focus');
+    field.value = '\u200Bdraft XY';
+    fire('input', { inputType: 'insertText', isComposing: false });
+    fire('blur');
+    context.document.activeElement = xtermTextarea;
+
+    app._sendNativeInputTransaction(['\x7f', '\x7f', 'ab']);
+
+    expect(cjkFocus).toHaveBeenCalledTimes(1);
+    expect(field.value).toBe('\u200Bdraft ab');
+    expect(wire).toEqual([]);
+  });
+
+  it('forwards every op of a multi-part native transaction in live mode without dropping ops after focus moves', () => {
+    const { app, wire, context } = harness();
+    const { cjk, field, fire } = attachCjk(app, context);
+    const cjkFocus = vi.fn(() => {
+      context.document.activeElement = field;
+    });
+    const xtermTextarea = { id: '' };
+    Object.assign(field, {
+      focus: cjkFocus,
+      classList: { contains: (name: string) => name === 'cjk-input-visible' },
+    });
+    app.terminal.textarea = xtermTextarea;
+    app._cjkInput = cjk;
+    app._prepareExternalInput = vi.fn();
+    app._localEchoEnabled = false;
+
+    fire('focus');
+    fire('blur');
+    context.document.activeElement = xtermTextarea;
+
+    app._sendNativeInputTransaction(['\x7f', '\x7f', 'ab']);
+
+    expect(cjkFocus).toHaveBeenCalledTimes(1);
+    expect(wire).toEqual([
+      ['old', '\x7f'],
+      ['old', '\x7f'],
+      ['old', 'ab'],
+    ]);
+  });
 });

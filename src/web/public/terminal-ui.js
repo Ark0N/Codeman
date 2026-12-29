@@ -971,6 +971,33 @@ Object.assign(CodemanApp.prototype, {
     const sessionId = this.activeSessionId;
     if (!sessionId) return;
     this._sealPendingInput(sessionId);
+    // Decide the CJK self-heal once for the whole transaction: calling
+    // _handleTerminalData() per op would let the first op move focus to
+    // #cjkInput and cause the remaining ops in the edit to be dropped.
+    if (window.cjkActive || document.activeElement?.id === 'cjkInput') {
+      const input = window.CodemanTerminalInput;
+      const cjkEl = document.getElementById('cjkInput');
+      const shouldHeal =
+        !!cjkEl?.classList.contains('cjk-input-visible') &&
+        document.activeElement === this.terminal?.textarea;
+      if (shouldHeal) {
+        const forwardable = ops.filter(
+          (data) =>
+            typeof data === 'string' &&
+            data &&
+            !input?.shouldSuppressTerminalQueryResponse?.(data) &&
+            !input?.isTerminalFocusOrMouseReport?.(data)
+        );
+        if (forwardable.length > 0) {
+          _crashDiag.log('CJK native-tx regain-focus (swallowed input)');
+          cjkEl.focus();
+          for (const data of forwardable) {
+            this._cjkInput?.receiveSwallowed?.(data);
+          }
+        }
+      }
+      return;
+    }
     // A replacement can contain several DELs followed by an insertion. Decide
     // the one-shot modifier once for the insertion, never once per DEL; each
     // deletion still needs its own pending/flushed local-echo classification.
@@ -1309,6 +1336,21 @@ Object.assign(CodemanApp.prototype, {
     // Focus coming back to the primary terminal ends a second pane's claim on
     // the keyboard (see _focusedPane).
     this.terminal.textarea?.addEventListener('focus', () => this._noteFocusedTile(null));
+    // xterm's paste handler does not call preventDefault(). While the CJK field
+    // is visible, the onData self-heal moves focus to #cjkInput synchronously
+    // during paste after receiveSwallowed() delivers the text; without
+    // preventDefault(), the browser's default paste action inserts it a second
+    // time (Shift+Insert and context-menu Paste).
+    this.terminal.textarea?.addEventListener(
+      'paste',
+      (ev) => {
+        const cjkEl = document.getElementById('cjkInput');
+        if (cjkEl?.classList.contains('cjk-input-visible')) {
+          ev.preventDefault();
+        }
+      },
+      true
+    );
 
     // Let xterm's CompositionHelper own IME key events. In particular, a
     // non-composing keyCode 229 is how an active IME commits numbers and

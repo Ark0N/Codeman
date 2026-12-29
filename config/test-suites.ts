@@ -72,6 +72,7 @@ export const BROWSER_TEST_GLOBS = [
   'test/log-viewer-reconnect.browser.test.ts',
   'test/terminal-osc8-links.browser.test.ts',
   'test/file-preview-tab.browser.test.ts',
+  'test/cjk-terminal-paste.browser.test.ts',
 ];
 
 /**

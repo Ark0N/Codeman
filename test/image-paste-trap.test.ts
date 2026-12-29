@@ -90,13 +90,28 @@ interface PasteHarnessOptions {
   execCommandDelivers?: PastePayload;
   /** Call _handleImagePaste() without the keydown, as an older caller would. */
   omitKeyEvent?: boolean;
+  /** Simulate #cjkInput being visible with a receiveSwallowed hook. */
+  cjkVisible?: boolean;
 }
 
-function loadPasteHarness(options: PasteHarnessOptions = {}): Harness {
+function loadPasteHarness(options: PasteHarnessOptions = {}): Harness & {
+  cjkFocused: () => number;
+  cjkSwallowed: string[];
+} {
   const traps: FakeTrap[] = [];
   const listeners: TrapListener[] = [];
   const attached = new Set<FakeTrap>();
   const timers: Array<() => void> = [];
+  let cjkFocused = 0;
+  const cjkSwallowed: string[] = [];
+  const cjkEl = options.cjkVisible
+    ? {
+        classList: { contains: (c: string) => c === 'cjk-input-visible' },
+        focus: () => {
+          cjkFocused += 1;
+        },
+      }
+    : null;
 
   const firePaste = ({ text = '', images = [] }: PastePayload) => {
     const items = images.map((type) => ({ type, getAsFile: () => ({ type }) }));
@@ -142,7 +157,7 @@ function loadPasteHarness(options: PasteHarnessOptions = {}): Harness {
       if (options.execCommandDelivers) firePaste(options.execCommandDelivers);
       return false;
     },
-    getElementById: () => null,
+    getElementById: (id: string) => (id === 'cjkInput' ? cjkEl : null),
   };
 
   const context = vm.createContext({
@@ -188,6 +203,14 @@ function loadPasteHarness(options: PasteHarnessOptions = {}): Harness {
   app._uploadAndInsertImages = (files: Array<{ type: string }>) => {
     uploadedBatches.push(Array.from(files));
   };
+  if (options.cjkVisible) {
+    app._cjkInput = {
+      receiveSwallowed: (data: string) => {
+        cjkSwallowed.push(data);
+        return true;
+      },
+    };
+  }
   if (options.localEchoPending !== undefined) {
     pendingEcho = options.localEchoPending;
     app._localEchoEnabled = true;
@@ -240,6 +263,8 @@ function loadPasteHarness(options: PasteHarnessOptions = {}): Harness {
       for (const fn of pending) fn();
     },
     keydownCancels: () => keydownCancels,
+    cjkFocused: () => cjkFocused,
+    cjkSwallowed,
   };
 }
 
@@ -460,6 +485,31 @@ describe('Ctrl+V paste trap', () => {
     const branch = terminalUi.slice(start, end);
     expect(branch).toContain('this._handleImagePaste({ keyEvent: ev });');
     expect(branch).not.toContain('this._handleImagePaste()');
+  });
+
+  it('forwards main-terminal Ctrl+V plain text to #cjkInput when the CJK field is visible', () => {
+    const h = loadPasteHarness({ cjkVisible: true });
+    h.firePaste({ text: 'PASTE' });
+
+    expect(h.cjkFocused()).toBe(1);
+    expect(h.cjkSwallowed).toEqual(['\x1b[200~PASTE\x1b[201~']);
+    expect(h.inputted).toEqual([]);
+  });
+
+  it('keeps split-pane Ctrl+V on the target terminal even when the CJK field is visible', () => {
+    const paneInputs: string[] = [];
+    const pane: TargetTerminal = {
+      paste: () => {},
+      input: (data: string) => paneInputs.push(data),
+      focus: () => {},
+      modes: { bracketedPasteMode: true },
+    };
+    const h = loadPasteHarness({ cjkVisible: true, sessionId: 'pane-b', terminal: pane });
+    h.firePaste({ text: 'into pane b' });
+
+    expect(h.cjkFocused()).toBe(0);
+    expect(h.cjkSwallowed).toEqual([]);
+    expect(paneInputs).toEqual(['\x1b[200~into pane b\x1b[201~']);
   });
 });
 
