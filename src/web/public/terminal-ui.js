@@ -1005,22 +1005,24 @@ Object.assign(CodemanApp.prototype, {
     if (!isMouseReport && (window.cjkActive || document.activeElement?.id === 'cjkInput')) {
       // Self-heal: if the CJK field is visible but focus drifted to xterm's
       // hidden textarea (e.g. something called terminal.focus()), everything
-      // typed lands HERE and is swallowed — keyboard shows the IME composing
-      // while both the CJK field and the terminal stay empty. Route focus
-      // back so the very next keystroke lands in the CJK field again.
+      // typed lands HERE and would be swallowed. Route focus back and forward
+      // the swallowed input so the first keystroke is not lost and any held
+      // Send on Enter draft stays intact.
       // Only GENUINE typed input qualifies: onData also fires for xterm's
-      // self-generated query replies (DA/DSR/CPR/OSC during Ink redraws),
-      // which arrive no matter what has focus — so require focus to be on
-      // xterm's own textarea and bail on query replies, or this would steal
-      // focus from the rename/search/settings inputs while output streams.
+      // self-generated query replies (DA/DSR/CPR/OSC during Ink redraws) and
+      // focus/mouse reports, which arrive no matter what has focus, so require
+      // focus to be on xterm's own textarea and bail on those reports, or this
+      // would steal focus from the rename/search/settings inputs while output streams.
       const cjkEl = document.getElementById('cjkInput');
       if (
         cjkEl?.classList.contains('cjk-input-visible') &&
         document.activeElement === this.terminal.textarea &&
-        !input?.shouldSuppressTerminalQueryResponse(data)
+        !input?.shouldSuppressTerminalQueryResponse(data) &&
+        !input?.isTerminalFocusOrMouseReport?.(data)
       ) {
         _crashDiag.log('CJK regain-focus (onData swallowed input)');
         cjkEl.focus();
+        this._cjkInput?.receiveSwallowed?.(data);
       }
       return;
     }

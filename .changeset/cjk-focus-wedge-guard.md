@@ -2,4 +2,4 @@
 "aicodeman": patch
 ---
 
-Auto-clear the CJK input gate when the CJK overlay stays visible after focus returns to the terminal or document body, preventing subsequent keystrokes from being swallowed indefinitely.
+When the CJK input field (or Send on Enter) is visible and focus lands on xterm's hidden textarea, the focus self-heal now forwards the swallowed keystroke or paste into the CJK field instead of dropping it, while keeping the CJK gate active so held Send-on-Enter drafts stay intact. Focus and mouse reports are ignored by the self-heal.

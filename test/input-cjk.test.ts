@@ -17,9 +17,11 @@ const PHANTOM = '​';
 interface FakeTextarea {
   value: string;
   valueWrites: number;
+  style: Record<string, string>;
   blur: () => void;
   focus: () => void;
   classList: { contains: (c: string) => boolean };
+  setAttribute: (name: string, val: string) => void;
   setSelectionRange: () => void;
   addEventListener: (ev: string, fn: (e?: unknown) => void) => void;
   removeEventListener: (ev: string, fn: (e?: unknown) => void) => void;
@@ -38,9 +40,11 @@ function makeTextarea(): FakeTextarea {
       val = v;
     },
     valueWrites: 0,
+    style: {},
     blur: () => {},
     focus: () => {},
     classList: { contains: (c: string) => c === 'cjk-input-visible' },
+    setAttribute: () => {},
     setSelectionRange: () => {},
     addEventListener: (ev, fn) => {
       const list = listeners.get(ev) ?? [];
@@ -483,30 +487,66 @@ describe('CJK input module', () => {
     expect(textarea.value).toBe(PHANTOM);
   });
 
-  it('auto-clears cjkActive after 800ms when focus moves to body while overlay stays visible', () => {
+  it('keeps cjkActive on after blur while the CJK field stays visible', () => {
     const { textarea, windowObj, documentObj } = loadCjkHarness();
     const doc = documentObj as { activeElement: unknown; body?: unknown };
     doc.body = { id: '' };
-    doc.activeElement = doc.body;
+    // Even with focus on an unnamed element (xterm's textarea or tab rename),
+    // the gate stays on while cjk-input-visible so held drafts are protected.
+    doc.activeElement = { id: '' };
 
     expect(windowObj.cjkActive).toBe(true);
     textarea.fire('blur');
+    vi.advanceTimersByTime(2500);
     expect(windowObj.cjkActive).toBe(true);
-
-    vi.advanceTimersByTime(799);
-    expect(windowObj.cjkActive).toBe(true);
-    vi.advanceTimersByTime(1);
-    expect(windowObj.cjkActive).toBe(false);
   });
 
-  it('keeps cjkActive when focus moves to a named input such as search or rename', () => {
-    const { textarea, windowObj, documentObj } = loadCjkHarness();
-    const doc = documentObj as { activeElement: unknown; body?: unknown };
-    doc.body = { id: '' };
-    doc.activeElement = { id: 'sessionSearchInput' };
+  it('forwards swallowed text, paste, and backspace into a held Send-on-Enter draft', () => {
+    const { CjkInput, textarea, sent } = loadCjkHarness();
+    const prompts: string[] = [];
+    CjkInput.init({
+      send: (text: string) => sent.push(text),
+      sendPrompt: (text: string) => {
+        prompts.push(text);
+        return true;
+      },
+    });
+    CjkInput.setHoldUntilEnter(true);
+    textarea.value = PHANTOM + 'draft ';
+    textarea.fire('input', { inputType: 'insertText', isComposing: false });
 
-    textarea.fire('blur');
-    vi.advanceTimersByTime(1000);
-    expect(windowObj.cjkActive).toBe(true);
+    expect(CjkInput.receiveSwallowed('h')).toBe(true);
+    expect(textarea.value).toBe(PHANTOM + 'draft h');
+
+    // Bracketed paste unwraps markers and normalizes CRLF.
+    expect(CjkInput.receiveSwallowed('\x1b[200~ello\r\n!\x1b[201~')).toBe(true);
+    expect(textarea.value).toBe(PHANTOM + 'draft hello\n!');
+
+    // Arrow escapes must not be injected into a held draft.
+    expect(CjkInput.receiveSwallowed('\x1b[A')).toBe(false);
+    expect(textarea.value).toBe(PHANTOM + 'draft hello\n!');
+
+    // Backspace removes the last character from the held draft, not the PTY.
+    expect(CjkInput.receiveSwallowed('\x7f')).toBe(true);
+    expect(textarea.value).toBe(PHANTOM + 'draft hello\n');
+    expect(sent).toEqual([]);
+
+    // Submitting sends the complete held draft.
+    expect(CjkInput.receiveSwallowed('\r')).toBe(true);
+    expect(prompts).toEqual(['draft hello\n']);
+    expect(textarea.value).toBe(PHANTOM);
+
+    // Backspace on an empty field forwards to the PTY.
+    expect(CjkInput.receiveSwallowed('\x7f')).toBe(true);
+    expect(sent).toEqual(['\x7f']);
+  });
+
+  it('forwards swallowed text immediately in live mode without dropping buffered chars', () => {
+    const { CjkInput, textarea, sent } = loadCjkHarness();
+    textarea.value = PHANTOM + 'ab';
+
+    expect(CjkInput.receiveSwallowed('h')).toBe(true);
+    expect(sent).toEqual(['abh']);
+    expect(textarea.value).toBe(PHANTOM);
   });
 });

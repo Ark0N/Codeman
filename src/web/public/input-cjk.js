@@ -473,25 +473,6 @@ const CjkInput = (() => {
         // window lets xterm's onData process duplicated input.
         if (!_textarea.classList.contains('cjk-input-visible')) {
           window.cjkActive = false;
-        } else {
-          // Wedge guard: if CJK is visible but nothing has focus (body/terminal),
-          // the next keystroke will be swallowed by the CJK gate forever.
-          // Auto-clear after a short grace so normal typing resumes.
-          setTimeout(() => {
-            if (
-              window.cjkActive &&
-              _textarea.classList.contains('cjk-input-visible') &&
-              document.activeElement !== _textarea &&
-              !_composing
-            ) {
-              const activeId = document.activeElement?.id || '';
-              // Only auto-clear if focus is on body/terminal, not on search/rename inputs.
-              if (activeId === '' || activeId === 'terminalContainer' || document.activeElement === document.body) {
-                _t('auto-clear cjkActive wedge');
-                window.cjkActive = false;
-              }
-            }
-          }, 800);
         }
         // Reset composing state — some IMEs fire compositionstart without a
         // matching compositionend, leaving _composing stuck true and blocking
@@ -685,6 +666,87 @@ const CjkInput = (() => {
 
       _initialized = true;
       return this;
+    },
+
+    /**
+     * Accept input that landed on xterm's hidden textarea while the CJK field
+     * was visible and the self-heal returned focus here, so the first keystroke
+     * or paste is not dropped and a held Send-on-Enter draft stays intact.
+     */
+    receiveSwallowed(data) {
+      if (!_initialized || !_textarea || typeof data !== 'string' || !data) return false;
+      _t(`swallowed len=${data.length} hold=${_hold}`);
+      let pasted = false;
+      let text = data;
+      if (text.startsWith('\x1b[200~')) {
+        pasted = true;
+        text = text.slice(6);
+        if (text.endsWith('\x1b[201~')) text = text.slice(0, -6);
+        if (!text) return false;
+      }
+      if (!pasted) {
+        if (text === '\r' || text === '\n') return _submit();
+        if (text === '\x1b') {
+          _composing = false;
+          _cancelDebouncedFlush();
+          _resetToPhantom();
+          if (_hold) _autoGrow();
+          return true;
+        }
+        if (text === '\x7f' || text === '\x08') {
+          if (_isEffectivelyEmpty()) {
+            _send('\x7f', _targetForSend());
+            _resetToPhantom();
+            return true;
+          }
+          const chars = Array.from(_strip(_textarea.value));
+          chars.pop();
+          const next = chars.join('');
+          if (!next) {
+            _resetToPhantom();
+          } else {
+            _textarea.value = PHANTOM + next;
+            _textarea.setSelectionRange(_textarea.value.length, _textarea.value.length);
+            _heldBase = next;
+          }
+          if (_hold) _autoGrow();
+          return true;
+        }
+        if (text.includes('\x1b')) {
+          if (/^\x1b\[1;\d+[A-DFH]$/.test(text) || _isEffectivelyEmpty()) {
+            _send(text, _targetForSend());
+            return true;
+          }
+          return false;
+        }
+        if (/^[\x00-\x1f]$/.test(text)) {
+          if (!_hold || _isEffectivelyEmpty()) {
+            _send(text, _targetForSend());
+            return true;
+          }
+          return false;
+        }
+      }
+      text = text.replace(/\r\n?/g, '\n');
+      if (_hold) {
+        _holdTarget();
+        const next = _strip(_textarea.value) + text;
+        _textarea.value = PHANTOM + next;
+        _textarea.setSelectionRange(_textarea.value.length, _textarea.value.length);
+        _holdSettle();
+        _autoGrow();
+        return true;
+      }
+      _holdTarget();
+      _cancelDebouncedFlush();
+      clearTimeout(_compositionFlushTimer);
+      _compositionFlushTimer = null;
+      _composing = false;
+      const existing = _strip(_textarea.value);
+      const target = _targetForSend();
+      _resetToPhantom();
+      _send(existing + text, target);
+      return true;
     },
 
     /** Commit settled text before pane ownership changes; never send composition. */
