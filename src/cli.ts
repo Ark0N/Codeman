@@ -39,7 +39,7 @@ import { getStore } from './state-store.js';
 import { getErrorMessage, type SessionState } from './types.js';
 import { DOCUMENT_ATTACHMENT_EXTENSIONS, isSupportedAttachmentExtension } from './attachment-registry.js';
 import { daemonStatus, startDaemon, stopDaemon, type WebLaunchOptions } from './daemon-control.js';
-import { installService, serviceStatus, uninstallService } from './service-installer.js';
+import { installService, readExistingServiceSettings, serviceStatus, uninstallService } from './service-installer.js';
 import { isLoopbackBindHost, isUnauthenticatedNetworkAcknowledged } from './web/network-auth-policy.js';
 import { confirm, heading, isInteractive, kv, palette, rule, tint, withSpinner, type Tone } from './cli-style.js';
 import type { ToolResult } from './utils/dependency-checker.js';
@@ -1190,7 +1190,13 @@ addWebLaunchOptions(
   serviceCmd.command('install').description('Install and start the service, then verify it answers')
 ).action(async (options) => {
   const launch = toWebLaunchOptions(options);
-  warnIfUnauthenticatedNetwork(launch);
+  let keepsPassword = false;
+  try {
+    keepsPassword = readExistingServiceSettings(launch)?.hasPassword ?? false;
+  } catch {
+    // installService() reads the file again and reports why it cannot.
+  }
+  if (!keepsPassword) warnIfUnauthenticatedNetwork(launch);
 
   // Install polls the new unit's /api/status for up to 30s before it can honestly
   // report success, so the wait needs a visible heartbeat.
@@ -1205,7 +1211,10 @@ addWebLaunchOptions(
   }
   console.log(palette.ok(`✓ ${result.message}`));
   console.log(palette.muted(`  Unit: ${result.unitPath}`));
-  if (process.env.CODEMAN_PASSWORD) {
+  if (result.keptSettings?.length) {
+    console.log(palette.muted(`  Kept from the previous service file: ${result.keptSettings.join(', ')}`));
+  }
+  if (process.env.CODEMAN_PASSWORD && !keepsPassword) {
     console.log(
       palette.warn(
         '  Note: CODEMAN_PASSWORD was NOT copied into the unit file. Add it there yourself if the service needs auth.'
