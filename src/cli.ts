@@ -14,7 +14,7 @@ import https from 'node:https';
 import { existsSync, readFileSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
 import { homedir } from 'node:os';
-import { dataPath } from './config/instance.js';
+import { dataPath, foreignSocketRefusal, resolveTmuxSocketName } from './config/instance.js';
 import { readCodemanCredentials } from './codeman-credentials.js';
 import { runNotify } from './cli-notify.js';
 import { casePath } from './config/cases-dir.js';
@@ -1096,6 +1096,15 @@ webCmd.action(async (options) => {
     }
     return;
   }
+
+  // Before anything touches tmux: a shell inside another Codeman's session carries its socket.
+  const socketRefusal = foreignSocketRefusal();
+  if (socketRefusal) {
+    console.error(palette.err(`✗ ${socketRefusal}`));
+    process.exit(1);
+  }
+  // Pass on the socket decided here: a `-d` child can no longer tell that it was only inherited.
+  if (process.env.CODEMAN_TMUX_SOCKET) process.env.CODEMAN_TMUX_SOCKET = resolveTmuxSocketName();
 
   if (options.daemon) {
     warnIfUnauthenticatedNetwork(launch);

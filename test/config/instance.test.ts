@@ -18,7 +18,14 @@ vi.mock('node:fs', async (orig) => {
   return { ...actual, mkdirSync: vi.fn() };
 });
 
-const ENV_KEYS = ['CODEMAN_INSTANCE', 'CODEMAN_DATA_DIR', 'CODEMAN_TMUX_SOCKET'] as const;
+const ENV_KEYS = [
+  'CODEMAN_INSTANCE',
+  'CODEMAN_DATA_DIR',
+  'CODEMAN_TMUX_SOCKET',
+  'CODEMAN_MUX',
+  'CODEMAN_HOOK_SECRET_FILE',
+  'TMUX',
+] as const;
 const ORIG: Record<string, string | undefined> = Object.fromEntries(ENV_KEYS.map((k) => [k, process.env[k]]));
 
 async function load(env: Partial<Record<(typeof ENV_KEYS)[number], string | undefined>> = {}) {
@@ -94,5 +101,70 @@ describe('resolveTmuxSocketName', () => {
     // falls back to the instance default rather than being escaped.
     const m = await load({ CODEMAN_INSTANCE: undefined, CODEMAN_TMUX_SOCKET: 'bad; rm -rf /' });
     expect(m.resolveTmuxSocketName()).toBe('codeman');
+  });
+});
+
+// Every managed pane exports CODEMAN_TMUX_SOCKET, so a server started inside one
+// inherits the socket of the server that owns the pane.
+describe('a process started inside a managed pane of another Codeman', () => {
+  const prodPane = {
+    CODEMAN_MUX: '1',
+    CODEMAN_TMUX_SOCKET: 'codeman',
+    CODEMAN_HOOK_SECRET_FILE: join(homedir(), '.codeman', 'hook-secret'),
+    TMUX: '/tmp/tmux-1000/codeman,123,0',
+  };
+
+  it('gives a named instance its own socket, not the inherited one', async () => {
+    const m = await load({ ...prodPane, CODEMAN_INSTANCE: 'beta' });
+    expect(m.resolveTmuxSocketName()).toBe('codeman-beta');
+    expect(m.foreignSocketRefusal()).toBeNull();
+  });
+
+  it('does so with TMUX removed from the environment too', async () => {
+    const m = await load({ ...prodPane, TMUX: undefined, CODEMAN_INSTANCE: 'beta' });
+    expect(m.resolveTmuxSocketName()).toBe('codeman-beta');
+  });
+
+  it('recognises a pane whose server runs on a migrated or renamed socket', async () => {
+    const pane = { ...prodPane, CODEMAN_TMUX_SOCKET: 'codeman-v38', TMUX: '/tmp/tmux-1000/codeman-v38,123,0' };
+    const m = await load({ ...pane, CODEMAN_INSTANCE: 'beta' });
+    expect(m.resolveTmuxSocketName()).toBe('codeman-beta');
+  });
+
+  it('keeps a socket that was chosen explicitly', async () => {
+    const m = await load({ ...prodPane, CODEMAN_INSTANCE: 'beta', CODEMAN_TMUX_SOCKET: 'my-socket' });
+    expect(m.resolveTmuxSocketName()).toBe('my-socket');
+    expect(m.foreignSocketRefusal()).toBeNull();
+  });
+
+  it('keeps the socket inside the instance that owns the pane', async () => {
+    const own = {
+      ...prodPane,
+      CODEMAN_INSTANCE: 'beta',
+      CODEMAN_TMUX_SOCKET: 'custom',
+      CODEMAN_HOOK_SECRET_FILE: join(homedir(), '.codeman-beta', 'hook-secret'),
+      TMUX: '/tmp/tmux-1000/custom,123,0',
+    };
+    const m = await load(own);
+    expect(m.resolveTmuxSocketName()).toBe('custom');
+    expect(m.foreignSocketRefusal()).toBeNull();
+  });
+
+  it('refuses a server with its own data folder but no name of its own', async () => {
+    const m = await load({ ...prodPane, CODEMAN_DATA_DIR: '/tmp/codeman-test-xyz' });
+    expect(m.resolveTmuxSocketName()).toBe('codeman');
+    expect(m.foreignSocketRefusal()).toContain('CODEMAN_INSTANCE=');
+  });
+
+  it('lets the owning server itself be started from one of its panes', async () => {
+    const m = await load(prodPane);
+    expect(m.resolveTmuxSocketName()).toBe('codeman');
+    expect(m.foreignSocketRefusal()).toBeNull();
+  });
+
+  it('judges nothing outside a managed pane', async () => {
+    const m = await load({ CODEMAN_DATA_DIR: '/tmp/codeman-test-xyz', CODEMAN_TMUX_SOCKET: 'codeman' });
+    expect(m.resolveTmuxSocketName()).toBe('codeman');
+    expect(m.foreignSocketRefusal()).toBeNull();
   });
 });

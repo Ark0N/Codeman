@@ -194,6 +194,11 @@ do it. `CODEMAN_DATA_DIR` and `CODEMAN_TMUX_SOCKET` can be set individually if y
 them apart, but setting only one of the two reproduces exactly the problem you were trying
 to avoid.
 
+If you start `codeman web` from inside a managed pane of another Codeman instance, that
+pane inherits the owning server's `CODEMAN_TMUX_SOCKET`. A named instance ignores that
+inherited socket and uses its own; an unnamed server with its own `CODEMAN_DATA_DIR` is
+refused with guidance to set `CODEMAN_INSTANCE`.
+
 ## Hooks
 
 For Claude sessions, Codeman writes a hooks configuration into the case so Claude Code can
