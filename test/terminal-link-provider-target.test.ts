@@ -20,10 +20,15 @@ type Link = { text: string; activate: (ev: unknown, text: string) => void; hover
 type Provider = { provideLinks: (line: number, cb: (links: Link[] | undefined) => void) => void };
 
 function loadHarness(fetchResponse = vi.fn()) {
+  return loadHarnessWithWindow(fetchResponse).app;
+}
+
+function loadHarnessWithWindow(fetchResponse = vi.fn()) {
   const CodemanApp = function CodemanApp(this: unknown) {};
   const windowRef: Record<string, unknown> = {};
   const context = vm.createContext({
     window: windowRef,
+    URL,
     AbortSignal,
     fetch: fetchResponse,
     document: {
@@ -46,7 +51,7 @@ function loadHarness(fetchResponse = vi.fn()) {
   const read = (f: string) => readFileSync(resolve(import.meta.dirname, `../src/web/public/${f}`), 'utf8');
   vm.runInContext(read('constants.js'), context, { filename: 'constants.js' });
   vm.runInContext(read('terminal-ui.js'), context, { filename: 'terminal-ui.js' });
-  return new (CodemanApp as unknown as new () => Record<string, any>)();
+  return { app: new (CodemanApp as unknown as new () => Record<string, any>)(), windowRef };
 }
 
 /** A one-screen xterm stand-in holding `lines`, recording every provider registered on it. */
@@ -256,4 +261,224 @@ describe('Codex response click fallback', () => {
       if (outcome === 'superseded click') expect(match).not.toHaveBeenCalled();
     }
   );
+});
+
+describe('Codex response URL labels', () => {
+  const clicked = { label: 'Live Protect working deck, slide 9', row: 1, start: 2, end: 36 };
+  const url = 'https://docs.example.com/Doc.aspx?sourcedoc=%7B123%7D&action=edit';
+
+  it('confirms and opens a resolved Codex URL label without forwarding a terminal click', async () => {
+    const { app, windowRef } = loadHarnessWithWindow();
+    const confirm = vi.fn().mockReturnValue(true);
+    windowRef.confirm = confirm;
+    const forward = vi.fn();
+    app._codexResponseMessages = vi.fn().mockResolvedValue([]);
+    app._findCodexResponseUrl = vi.fn().mockReturnValue(url);
+    app._findCodexResponseFile = vi.fn();
+    app._codexTerminalLinkLabel = vi.fn().mockReturnValue(clicked);
+    app._openTerminalUrl = vi.fn();
+
+    await app._openCodexTerminalResponseFile(
+      fakeTerminal([]),
+      'pane',
+      { clientX: 40, clientY: 10 },
+      clicked,
+      () => true,
+      forward
+    );
+
+    expect(confirm).toHaveBeenCalledWith(`Open this link?\n\n${url}`);
+    expect(app._openTerminalUrl).toHaveBeenCalledWith(url);
+    expect(app._findCodexResponseFile).not.toHaveBeenCalled();
+    expect(forward).not.toHaveBeenCalled();
+  });
+
+  it('does not open or forward when the user cancels the URL confirmation', async () => {
+    const { app, windowRef } = loadHarnessWithWindow();
+    windowRef.confirm = vi.fn().mockReturnValue(false);
+    const forward = vi.fn();
+    app._codexResponseMessages = vi.fn().mockResolvedValue([]);
+    app._findCodexResponseUrl = vi.fn().mockReturnValue(url);
+    app._codexTerminalLinkLabel = vi.fn().mockReturnValue(clicked);
+    app._openTerminalUrl = vi.fn();
+
+    await app._openCodexTerminalResponseFile(
+      fakeTerminal([]),
+      'pane',
+      { clientX: 40, clientY: 10 },
+      clicked,
+      () => true,
+      forward
+    );
+
+    expect(windowRef.confirm).toHaveBeenCalledWith(`Open this link?\n\n${url}`);
+    expect(app._openTerminalUrl).not.toHaveBeenCalled();
+    expect(forward).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    'javascript:alert(1)',
+    'data:text/html,<script>alert(1)</script>',
+    'file:///etc/passwd',
+    'https://user:pass@example.com/deck',
+  ])('refuses %s at the open layer even if a resolver returns it', async (unsafe) => {
+    const { app, windowRef } = loadHarnessWithWindow();
+    windowRef.confirm = vi.fn().mockReturnValue(true);
+    const forward = vi.fn();
+    app._codexResponseMessages = vi.fn().mockResolvedValue([]);
+    app._findCodexResponseUrl = vi.fn().mockReturnValue(unsafe);
+    app._codexTerminalLinkLabel = vi.fn().mockReturnValue(clicked);
+    app._openTerminalUrl = vi.fn();
+
+    await app._openCodexTerminalResponseFile(
+      fakeTerminal([]),
+      'pane',
+      { clientX: 40, clientY: 10 },
+      clicked,
+      () => true,
+      forward
+    );
+
+    expect(windowRef.confirm).not.toHaveBeenCalled();
+    expect(app._openTerminalUrl).not.toHaveBeenCalled();
+    expect(forward).toHaveBeenCalledTimes(1);
+  });
+
+  it('never consults the URL resolver for sidebar file tabs', async () => {
+    const app = loadHarness();
+    const sidebarClicked = { label: 'Word draft.docx', row: 1, start: 42, end: 57, sidebar: true };
+    app._codexResponseMessages = vi.fn().mockResolvedValue([]);
+    app._findCodexResponseUrl = vi.fn();
+    app._findCodexResponseFile = vi.fn().mockReturnValue('/work/Word draft.docx');
+    app._codexTerminalLinkLabel = vi.fn().mockReturnValue(sidebarClicked);
+    app._openResponseFile = vi.fn();
+
+    await app._openCodexTerminalResponseFile(
+      fakeTerminal([]),
+      'pane',
+      { clientX: 40, clientY: 10 },
+      sidebarClicked,
+      () => true,
+      vi.fn()
+    );
+
+    expect(app._findCodexResponseUrl).not.toHaveBeenCalled();
+    expect(app._openResponseFile).toHaveBeenCalledWith('/work/Word draft.docx', 'pane');
+  });
+
+  it('reads a soft-wrapped underlined label across rows and guards cols and cap', () => {
+    const app = loadHarness();
+    const cols = 12;
+    const rows = ['• Live Prote', 'ct deck     ', 'Next line   '];
+    const wrapped = new Set([1]);
+    const underlined = (r: number, c: number) => (r === 0 && c >= 2) || (r === 1 && c < 7);
+    const terminal = {
+      cols,
+      buffer: {
+        active: {
+          viewportY: 0,
+          length: rows.length,
+          getLine: (r: number) =>
+            rows[r] === undefined
+              ? undefined
+              : {
+                  isWrapped: wrapped.has(r),
+                  getCell: (c: number) => ({
+                    getChars: () => rows[r][c] ?? ' ',
+                    getWidth: () => 1,
+                    isUnderline: () => underlined(r, c),
+                  }),
+                  translateToString: (_trim?: boolean, start = 0, end = cols) => rows[r].slice(start, end),
+                },
+        },
+      },
+    };
+    app._clientPointToCell = (col: number, row: number) => ({ col, row });
+    expect(app._codexTerminalLinkLabel(terminal, 4, 1)).toMatchObject({ label: 'Live Protect deck', row: 1 });
+    expect(app._codexTerminalLinkLabel(terminal, 2, 2)).toMatchObject({ label: 'Live Protect deck', row: 2 });
+    // Stopping at a non-wrapped row boundary
+    wrapped.delete(1);
+    expect(app._codexTerminalLinkLabel(terminal, 4, 1)).toMatchObject({ label: 'Live Prote', row: 1 });
+    // Guard cols = 0
+    expect(app._codexTerminalLinkLabel({ ...terminal, cols: 0 }, 4, 1)).toBeNull();
+    // Respect 240-cell cap
+    const longCols = 250;
+    const longLine = 'x'.repeat(longCols);
+    const longTerminal = {
+      cols: longCols,
+      buffer: {
+        active: {
+          viewportY: 0,
+          length: 1,
+          getLine: () => ({
+            isWrapped: false,
+            getCell: () => ({ getChars: () => 'x', getWidth: () => 1, isUnderline: () => true }),
+            translateToString: (_trim?: boolean, start = 0, end = longCols) => longLine.slice(start, end),
+          }),
+        },
+      },
+    };
+    expect(app._codexTerminalLinkLabel(longTerminal, 4, 1)).toBeNull();
+  });
+
+  it('gates _tryCodexTerminalLabel behind codexFilePreviewsEnabled and transcript capability', () => {
+    const app = loadHarness();
+    const terminal = fakeTerminal([]);
+    app._codexTerminalLinkLabel = vi.fn().mockReturnValue(clicked);
+    app._openCodexTerminalResponseFile = vi.fn().mockResolvedValue(undefined);
+
+    app._codexFilePreviewsEnabled = () => false;
+    app._supportsCodexResponseFiles = () => true;
+    expect(app._tryCodexTerminalLabel(terminal, 'pane', { clientX: 4, clientY: 1 }, () => true, vi.fn())).toBe(false);
+
+    app._codexFilePreviewsEnabled = () => true;
+    app._supportsCodexResponseFiles = () => false;
+    expect(app._tryCodexTerminalLabel(terminal, 'pane', { clientX: 4, clientY: 1 }, () => true, vi.fn())).toBe(false);
+
+    expect(app._openCodexTerminalResponseFile).not.toHaveBeenCalled();
+  });
+
+  it('supersedes an in-flight label lookup when clicking plain text', () => {
+    const app = loadHarness();
+    const terminal = { ...fakeTerminal([]), hasSelection: () => false };
+    app._codexFilePreviewsEnabled = () => true;
+    app._supportsCodexResponseFiles = () => true;
+    app._openCodexTerminalResponseFile = vi.fn().mockResolvedValue(undefined);
+
+    app._codexTerminalLinkLabel = () => clicked;
+    expect(app._tryCodexTerminalLabel(terminal, 'pane', { clientX: 4, clientY: 1 }, () => true, vi.fn())).toBe(true);
+    const stillCurrent = app._openCodexTerminalResponseFile.mock.calls[0][4];
+    expect(stillCurrent()).toBe(true);
+
+    app._codexTerminalLinkLabel = () => null;
+    expect(app._tryCodexTerminalLabel(terminal, 'pane', { clientX: 40, clientY: 2 }, () => true, vi.fn())).toBe(false);
+    expect(stillCurrent()).toBe(false);
+  });
+
+  it('does not forward an unresolved mobile label from local scrollback', () => {
+    const app = loadHarness();
+    app.terminal = fakeTerminal(['Old response']);
+    app.terminal.buffer.active.baseY = 3;
+    app.activeSessionId = 'pane';
+    app._viewMode = 'live';
+    app._clientPointToCell = () => ({ col: 1, row: 1 });
+    app._terminalLinkProvider = { provideLinks: (_row: number, callback: (links: Link[]) => void) => callback([]) };
+    app._codexFilePreviewsEnabled = () => true;
+    app._supportsCodexResponseFiles = () => true;
+    app._shouldReportMouseToCli = () => true;
+    app._tryCodexTerminalLabel = (
+      _terminal: unknown,
+      _session: string,
+      _point: unknown,
+      _isCurrent: unknown,
+      fallback: () => void
+    ) => {
+      fallback();
+      return true;
+    };
+    app._sendSyntheticSgrTap = vi.fn();
+
+    expect(app._activateTerminalLinkAtPoint(10, 10)).toBe(true);
+    expect(app._sendSyntheticSgrTap).not.toHaveBeenCalled();
+  });
 });

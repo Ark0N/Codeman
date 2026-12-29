@@ -2792,14 +2792,27 @@ Object.assign(CodemanApp.prototype, {
       }
     }
     const link = this._terminalLinkAtPoint(clientX, clientY);
-    if (!link || typeof link.activate !== 'function') return false;
-    try {
-      link.activate(null, link.text);
-    } catch (err) {
-      console.warn('[LinkProvider] tap activation failed:', err);
-      return false;
+    if (link && typeof link.activate === 'function') {
+      try {
+        link.activate(null, link.text);
+      } catch (err) {
+        console.warn('[LinkProvider] tap activation failed:', err);
+        return false;
+      }
+      return true;
     }
-    return true;
+    if (this._codexFilePreviewsEnabled?.() && this._supportsCodexResponseFiles?.(this.activeSessionId)) {
+      const { terminal, activeSessionId } = this;
+      const isCurrent = () => this.terminal === terminal && this.activeSessionId === activeSessionId;
+      const forward = () => {
+        const { baseY, viewportY } = terminal.buffer.active;
+        if (this._viewMode === 'live' && viewportY >= baseY && this._shouldReportMouseToCli(activeSessionId)) {
+          this._sendSyntheticSgrTap(clientX, clientY);
+        }
+      };
+      return this._tryCodexTerminalLabel(terminal, activeSessionId, { clientX, clientY }, isCurrent, forward);
+    }
+    return false;
   },
 
   // ═══════════════════════════════════════════════════════════════
@@ -6795,18 +6808,45 @@ Object.assign(CodemanApp.prototype, {
       const entry = sidebar.entries.find(({ start, end }) => col >= start && col < end);
       return entry ? { ...entry, row, sidebar: true } : null;
     }
-    if (line.isWrapped || buffer.getLine(row)?.isWrapped) return null;
+    const cols = terminal.cols;
+    if (!cols || cols < 1) return null;
     const underlined = (index) => {
-      const cell = line.getCell(index);
+      const cell = buffer.getLine(Math.floor(index / cols))?.getCell(index % cols);
       return cell?.getWidth() === 0 || Boolean(cell?.isUnderline?.());
     };
-    if (!underlined(col)) return null;
-    let start = col;
-    let end = col + 1;
-    while (start > 0 && underlined(start - 1)) start--;
-    while (end < terminal.cols && underlined(end)) end++;
-    const label = line.translateToString(false, start, end).trim();
-    return label && label.length <= 240 ? { label, row, start, end } : null;
+    const clicked = (row - 1) * cols + col;
+    if (!underlined(clicked)) return null;
+    let start = clicked;
+    let end = clicked + 1;
+    while (
+      start > 0 &&
+      clicked - start < 240 &&
+      (start % cols !== 0 || buffer.getLine(start / cols)?.isWrapped) &&
+      underlined(start - 1)
+    ) {
+      start--;
+    }
+    while (
+      end - start <= 240 &&
+      (buffer.length === undefined || end < buffer.length * cols) &&
+      (end % cols !== 0 || buffer.getLine(end / cols)?.isWrapped) &&
+      underlined(end)
+    ) {
+      end++;
+    }
+    if (end - start > 240) return null;
+
+    let label = '';
+    for (let index = start; index < end; ) {
+      const bufferRow = Math.floor(index / cols);
+      const bufLine = buffer.getLine(bufferRow);
+      if (!bufLine) break;
+      const next = Math.min(end, (bufferRow + 1) * cols);
+      label += bufLine.translateToString(false, index % cols, next - bufferRow * cols);
+      index = next;
+    }
+    label = label.trim();
+    return label ? { label, row, start: start - (row - 1) * cols, end: end - (row - 1) * cols } : null;
   },
 
   /**
@@ -6831,11 +6871,15 @@ Object.assign(CodemanApp.prototype, {
   },
 
   async _openCodexTerminalResponseFile(terminal, sessionId, point, clicked, stillCurrent, forward) {
+    let url;
     let path;
     try {
       const messages = await this._codexResponseMessages(sessionId);
       if (!stillCurrent()) return;
-      if (messages) path = this._findCodexResponseFile(messages, clicked.label, sessionId, clicked.sidebar);
+      if (messages) {
+        if (!clicked.sidebar) url = this._findCodexResponseUrl?.(messages, clicked.label);
+        if (!url) path = this._findCodexResponseFile(messages, clicked.label, sessionId, clicked.sidebar);
+      }
     } catch {
       // Preserve the native click if the transcript cannot be resolved.
     }
@@ -6844,8 +6888,44 @@ Object.assign(CodemanApp.prototype, {
     if (!current || current.label !== clicked.label || current.row !== clicked.row ||
         current.start !== clicked.start || current.end !== clicked.end || current.sidebar !== clicked.sidebar) return;
 
-    if (path) await this._openResponseFile(path, sessionId);
-    else forward();
+    let safeUrl = null;
+    if (typeof url === 'string' && /^https?:\/\/[^\s/\\]/i.test(url) && !/[\x00-\x1f\x7f]/.test(url)) {
+      try {
+        const parsed = new URL(url);
+        if ((parsed.protocol === 'https:' || parsed.protocol === 'http:') && !parsed.username && !parsed.password) {
+          safeUrl = parsed.href;
+        }
+      } catch {
+        safeUrl = null;
+      }
+    }
+    if (safeUrl) {
+      if (window.confirm?.(`Open this link?\n\n${safeUrl}`)) this._openTerminalUrl(safeUrl);
+    } else if (path) {
+      await this._openResponseFile(path, sessionId);
+    } else {
+      forward();
+    }
+  },
+
+  _tryCodexTerminalLabel(terminal, sessionId, point, isCurrent, forward) {
+    // Behind the Codex files setting (per device, default OFF) and the
+    // transcript capability (codex-rollout): off, every click goes on to
+    // the CLI as before.
+    if (!this._codexFilePreviewsEnabled?.() || !this._supportsCodexResponseFiles?.(sessionId)) return false;
+    this._codexTerminalLinkClicks ??= new WeakMap();
+    const click = Symbol();
+    this._codexTerminalLinkClicks.set(terminal, click);
+    const link = this._codexTerminalLinkLabel(terminal, point.clientX, point.clientY);
+    if (!link) return false;
+
+    // A second click (a double-click selecting the word) supersedes this one through the
+    // selection it leaves: it returns at `ev.detail !== 1` before it can replace `click`.
+    const stillCurrent = () =>
+      this._codexTerminalLinkClicks.get(terminal) === click && !terminal.hasSelection?.() && isCurrent();
+    void this._openCodexTerminalResponseFile(terminal, sessionId, point, link, stillCurrent, forward)
+      .catch((error) => console.error('Unable to open Codex terminal link:', error));
+    return true;
   },
 
   // Desktop counterpart of the touchend tap branch: hand-encode an SGR report
@@ -6853,7 +6933,8 @@ Object.assign(CodemanApp.prototype, {
   // _shouldReportMouseToCli). With the Codex files setting on, in a session whose
   // CLI publishes a Codex rollout transcript, a plain click on an underlined label
   // or on a sidebar file tab is first resolved against the
-  // conversation (_openCodexTerminalResponseFile): a single previewable file
+  // conversation (_openCodexTerminalResponseFile): a single HTTP(S) web link
+  // confirms and opens in the browser, a single previewable file
   // opens in the preview, anything else is forwarded as the SGR report below
   // once the lookup settles. Every skip below is a click that already has
   // a meaning elsewhere: synthetic/compat clicks after a touch tap (touchend
@@ -6891,28 +6972,9 @@ Object.assign(CodemanApp.prototype, {
     const forward = () => {
       if (this._shouldReportMouseToCli(sessionId)) this._sendSyntheticSgrTap(clientX, clientY, target);
     };
-    this._codexTerminalLinkClicks ??= new WeakMap();
-    const click = Symbol();
-    this._codexTerminalLinkClicks.set(terminal, click);
-    // Behind the Codex files setting (owner decision for 1.52.1): off, every click goes on to
-    // Codex as before, an underlined label in the pane included.
-    const link =
-      this._codexFilePreviewsEnabled?.() &&
-      this._supportsCodexResponseFiles?.(sessionId) &&
-      this._codexTerminalLinkLabel(terminal, clientX, clientY);
-    if (!link) {
-      forward();
-      return;
-    }
-
-    // A second click (a double-click selecting the word) supersedes this one through the
-    // selection it leaves: it returns at `ev.detail !== 1` before it can replace `click`.
-    const stillCurrent = () =>
-      this._codexTerminalLinkClicks.get(terminal) === click &&
-      !terminal.hasSelection?.() &&
-      (target.sessionId ? terminal.element?.isConnected : this.activeSessionId === sessionId && this.terminal === terminal);
-    void this._openCodexTerminalResponseFile(terminal, sessionId, { clientX, clientY }, link, stillCurrent, forward)
-      .catch((error) => console.error('Unable to open Codex terminal response file:', error));
+    const isCurrent = () =>
+      target.sessionId ? terminal.element?.isConnected : this.activeSessionId === sessionId && this.terminal === terminal;
+    if (!this._tryCodexTerminalLabel(terminal, sessionId, { clientX, clientY }, isCurrent, forward)) forward();
   },
 
   /**

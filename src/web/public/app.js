@@ -3395,6 +3395,36 @@ class CodemanApp {
     button.hidden = !this._supportsCodexResponseFiles(this.activeSessionId);
   }
 
+  _findCodexResponseUrl(messages, label) {
+    // A terminal label has no message ID. Only use it when all matching
+    // assistant anchors agree on a single absolute HTTP(S) destination.
+    const target = typeof label === 'string' ? label.trim() : '';
+    if (!target || !Array.isArray(messages)) return null;
+    let match = null;
+    const rendered = document.createElement('template');
+    for (const message of messages) {
+      if (!message || message.role !== 'assistant' || typeof message.text !== 'string') continue;
+      // Skip link-free assistant text before running the Markdown parser.
+      if (!/\]\(|\]:|<a\s|https?:\/\/|www\./i.test(message.text)) continue;
+      rendered.innerHTML = this._renderMarkdown(message.text);
+      for (const link of rendered.content.querySelectorAll('a')) {
+        if (link.textContent.trim() !== target) continue;
+        const href = link.getAttribute('href') || '';
+        if (!/^https?:\/\/[^\s/\\]/i.test(href) || /[\x00-\x1f\x7f]/.test(href)) return null;
+        let url;
+        try {
+          url = new URL(href);
+        } catch {
+          return null;
+        }
+        if (url.protocol !== 'https:' && url.protocol !== 'http:') return null;
+        if (url.username || url.password || (match && match !== url.href)) return null;
+        match = url.href;
+      }
+    }
+    return match;
+  }
+
   _findCodexResponseFile(messages, label, sessionId, sidebar = false) {
     const [prefix, suffix, ...extra] = sidebar ? label.split('…') : [];
     const abbreviated = Boolean(prefix && suffix && extra.length === 0);
