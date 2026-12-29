@@ -7522,6 +7522,18 @@ Object.assign(CodemanApp.prototype, {
     // setting rather than another device — hence the comparison, not `>`.
     const wanted = this.getTerminalDimensions();
     this._paneWidthRefused = !!wanted && Number.isFinite(cols) && cols !== wanted.cols;
+    // Our own width, already on screen: nothing was adopted, but an earlier report may have
+    // left another width in the record (a new pane reports 120 columns first, and a refit can
+    // take the terminal back before this confirmation). Left stale, the next layout tick reads
+    // as a size change and clears a screen that no redraw will fill.
+    if (
+      !this._paneWidthRefused &&
+      this._lastResizeDims &&
+      this._lastResizeDims.cols !== cols &&
+      this.terminal.cols === cols
+    ) {
+      this._lastResizeDims = { cols, rows: this._lastResizeDims.rows };
+    }
     this._scheduleOverflowAffordanceSync();
   },
 

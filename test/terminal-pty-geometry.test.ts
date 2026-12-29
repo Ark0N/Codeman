@@ -522,6 +522,8 @@ describe('while another device holds the width', () => {
       sendResize: (id: string) => Promise<boolean>;
       _onPtyGeometryReport: (id: string, cols: number, rows: number) => void;
       _paneWidthRefused?: boolean;
+      _lastResizeDims: Dims | null;
+      syncTerminalGeometry: () => Dims | null;
     };
     return { app, terminal, resizes, sent, proposal };
   }
@@ -550,6 +552,25 @@ describe('while another device holds the width', () => {
     app._onPtyGeometryReport(SESSION, 57, 13);
     expect(terminal.cols).toBe(57);
     expect(app._paneWidthRefused).toBe(false);
+  });
+
+  // A new pane starts at 120 columns, the page adopts that, and a second fit takes the
+  // terminal back before the server confirms the page's own width. The confirmation then
+  // finds nothing to adopt, but the recorded size must still follow it: the resize handler
+  // clears the screen on a "change", and no redraw follows a size the PTY already has.
+  it('does not call a confirmed width a change after a stale report and a refit', async () => {
+    const { app, terminal } = makeApp();
+    await app.sendResize(SESSION);
+    app._onPtyGeometryReport(SESSION, 120, 40);
+    expect(terminal.cols).toBe(120);
+    app.syncTerminalGeometry();
+    expect(terminal.cols).toBe(57);
+
+    app._onPtyGeometryReport(SESSION, 57, 13);
+
+    expect(app._lastResizeDims).toEqual({ cols: 57, rows: 13 });
+    // `false`: nothing changed since the last size sent.
+    expect(await app.sendResize(SESSION)).toBe(false);
   });
 
   it('still follows the container\u2019s rows while the width is held elsewhere', async () => {
