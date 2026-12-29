@@ -37,7 +37,7 @@ import { fileURLToPath } from 'node:url';
 import type { HookEventType } from './types.js';
 import type { AgentSkillDir, CliCapabilities } from './config/cli-registry/types.js';
 import { HOOK_TIMEOUT_SECONDS } from './config/auth-config.js';
-import { dataPath } from './config/instance.js';
+import { dataPath, ownsSharedConfig } from './config/instance.js';
 import { readJsonConfig, SETTINGS_PATH } from './web/route-helpers.js';
 import { isNearStalledPath, probePath } from './utils/index.js';
 import { DEFAULT_KEEP_WARM_MAX_HOURS, type KeepWarmSettings } from './prompt-cache-keepwarm.js';
@@ -1587,8 +1587,10 @@ export async function pruneAgentSessionPreambles(
  *
  * Refresh-ONLY: an absent copy is not installed (the user never asked for a global
  * copy), and foreign/symlink copies are refused by installAgentSkillInto itself.
+ * A named instance leaves the copy alone (`ownsSharedConfig`).
  */
-export async function refreshUserAgentSkill(): Promise<AgentSkillApplyResult | 'absent'> {
+export async function refreshUserAgentSkill(): Promise<AgentSkillApplyResult | 'absent' | 'not-owner'> {
+  if (!ownsSharedConfig()) return 'not-owner';
   const skillDir = join(homedir(), '.claude', 'skills', 'codeman');
   try {
     const existing = await readFile(join(skillDir, 'SKILL.md'), 'utf-8');

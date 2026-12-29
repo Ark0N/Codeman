@@ -194,6 +194,9 @@ do it. `CODEMAN_DATA_DIR` and `CODEMAN_TMUX_SOCKET` can be set individually if y
 them apart, but setting only one of the two reproduces exactly the problem you were trying
 to avoid.
 
+Named instances leave shared user-level config files (such as `~/.claude/skills/codeman`)
+alone unless `CODEMAN_SHARED_CONFIG=1` is set.
+
 ## Hooks
 
 For Claude sessions, Codeman writes a hooks configuration into the case so Claude Code can
