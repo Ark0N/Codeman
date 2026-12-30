@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import Fastify, { type FastifyInstance } from 'fastify';
@@ -507,6 +507,60 @@ describe('POST /api/sessions/:id/retitle', () => {
     await app.close();
   });
 
+  it.each([
+    ['uses', 'Review invoice totals', 200],
+    ['rejects', '/status', 409],
+  ] as const)(
+    '%s an owned Codex rollout older than the last Enter without capturing the pane',
+    async (_, prompt, status) => {
+      setRetitleEnabled(true);
+      const { workspace, rollouts } = makeCodexStore();
+      vi.stubEnv('CODEX_HOME', join(workspace, 'unrelated'));
+      const { app, ctx } = await createHarness();
+      const rolloutWrittenAt = new Date(Date.now() - 60_000);
+      const session = Object.assign(
+        makeSession({ id: 's-stale', name: 'w1-app', mode: 'codex', workingDir: workspace }),
+        {
+          createdAt: rolloutWrittenAt.getTime() - 1000,
+          lastSubmitAt: rolloutWrittenAt.getTime() + 60_000,
+          getCodexHomeOverride: () => 'codex',
+        }
+      );
+      ctx.sessions.set(session.id, session);
+      const id = '33333333-3333-4333-8333-333333333333';
+      const path = join(rollouts, 'rollout-' + id + '.jsonl');
+      const rows = [
+        { type: 'session_meta', payload: { id, cwd: workspace, originator: 'codeman_s-stale' } },
+        { type: 'event_msg', payload: { type: 'user_message', message: prompt } },
+      ];
+      writeFileSync(path, rows.map((row) => JSON.stringify(row)).join('\n') + '\n');
+      utimesSync(path, rolloutWrittenAt, rolloutWrittenAt);
+      const captureTitleText = vi.fn(async () => ({
+        text: '\u203a !cat fake.pgpass\n\u2022 You ran cat fake.pgpass\n  \u2514 server:5432:billing:bob:silk meadow violet\n\u203a /status',
+        shellScreen: null,
+      }));
+      Object.assign(ctx.mux, { captureTitleText });
+      const runner = vi
+        .spyOn(retitleRunner, 'run')
+        .mockResolvedValue({ value: 'Review invoice totals', durationMs: 10 });
+
+      const res = await app.inject({ method: 'POST', url: '/api/sessions/s-stale/retitle', payload: {} });
+      expect(res.statusCode).toBe(status);
+      expect(captureTitleText).not.toHaveBeenCalled();
+      if (status === 200) {
+        expect(runner).toHaveBeenCalledTimes(1);
+        const titlePrompt = runner.mock.calls[0][1].prompt;
+        expect(titlePrompt).toContain('{"user":"Review invoice totals"}');
+        expect(titlePrompt).not.toMatch(/fake\.pgpass|silk meadow violet/);
+      } else {
+        expect(res.json().error).toBe('Session has no usable user prompt yet');
+        expect(runner).not.toHaveBeenCalled();
+        expect(session.name).toBe('w1-app');
+      }
+      await app.close();
+    }
+  );
+
   it.each(['shell', 'codex'])(
     'uses masked pane text for %s when no transcript ownership is established',
     async (mode) => {
@@ -528,7 +582,10 @@ describe('POST /api/sessions/:id/retitle', () => {
       );
       const captureTitleText = vi.fn(async () => ({
         shellScreen: '$ export BUILD_PASSWORD="silk meadow violet"\n$ npm run build\n',
-        text: 'Compiling invoice templates\n',
+        text:
+          mode === 'codex'
+            ? '\u203a !cat fake.pgpass\n\u2022 You ran cat fake.pgpass\n  \u2514 orchard:5432:billing:bob:linen cloud amber\n\u203a npm run build\nCompiling invoice templates\n'
+            : 'Compiling invoice templates\n',
       }));
       Object.assign(ctx.mux, { captureTitleText });
       const spy = vi
@@ -540,7 +597,7 @@ describe('POST /api/sessions/:id/retitle', () => {
       const prompt = spy.mock.calls[0][1].prompt;
       expect(prompt).toContain('{"terminal":"$ export BUILD_PASSWORD=[hidden]"}');
       expect(prompt).toContain('{"terminal":"Compiling invoice templates"}');
-      expect(prompt).not.toMatch(/silk meadow violet|Unrelated conversation/);
+      expect(prompt).not.toMatch(/silk meadow violet|linen cloud amber|Unrelated conversation/);
       expect(res.json().data.surfaces.native).toBe('unsupported');
       await app.close();
     }

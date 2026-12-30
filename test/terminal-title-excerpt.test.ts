@@ -67,6 +67,53 @@ describe('terminal title excerpt', () => {
   });
 
   it.each([
+    ['attached -u', '-ubob:password'],
+    ['attached double-quoted -u', '-u"bob:password"'],
+    ['attached single-quoted -u', "-u'bob:password'"],
+    ['space after -u', '-u bob:password'],
+    ['space after --user', '--user bob:password'],
+    ['equals after --user', '--user=bob:password'],
+    ['quoted value after --user=', '--user="bob:password with spaces"'],
+  ])('masks curl basic auth with %s', (_, auth) => {
+    const masked = maskSecrets('$ curl ' + auth + ' https://example.com');
+    expect(masked).toContain('bob:[hidden]');
+    expect(masked).not.toMatch(/password|with spaces/);
+  });
+
+  it.each([
+    ['bullet and tree branch', '\u2022 You ran cat fake.pgpass', '  \u2514 ', '\u203a Check the build'],
+    ['indented bullet', '  \u2022 You ran cat fake.pgpass', '', '\u2022 Build finished'],
+    ['plain header', 'You ran cat fake.pgpass', '', '\u203a Check the build'],
+  ])('masks multiline You ran output with %s', (_, header, margin, next) => {
+    const text = [
+      header,
+      margin + 'server:5432:billing:bob:silk meadow violet',
+      '    linen cloud amber',
+      '  \u2514 \u2022 printed data',
+      next,
+      'Compiling invoice templates',
+    ].join('\n');
+    const masked = maskSecrets(text);
+    expect(masked).toContain('[hidden]');
+    expect(masked).not.toMatch(/silk meadow violet|linen cloud amber|printed data/);
+    expect(masked).toContain(next + '\nCompiling invoice templates');
+  });
+
+  it.each([
+    ['chevron', '\u203a', ' '],
+    ['heavy chevron', '\u276f', '\t'],
+    ['greater-than sign', '>', ' '],
+    ['chevron without a space', '\u203a', ''],
+  ])('masks agent bang command output after a %s', (_, glyph, space) => {
+    const next = glyph + ' Check the build\nCompiling invoice templates';
+    const text = glyph + space + '!cat fake.pgpass\n  \u2514 server:5432:billing:bob:silk meadow violet\n' + next;
+    const masked = maskSecrets(text);
+    expect(masked).toContain('[hidden]');
+    expect(masked).not.toContain('silk meadow violet');
+    expect(masked).toContain(next);
+  });
+
+  it.each([
     ['(venv) dev@host:~/app$', '(venv) dev@host:~/app$'],
     ['[dev@host repo]#', '[dev@host repo]#'],
     ['~/repo %', '~/repo %'],
@@ -117,6 +164,27 @@ describe('terminal title excerpt', () => {
 
   it('drops all clipped output when no prompt is recognizable', () => {
     expect(dropUnanchoredRows('orphan secret row\nmore secret output > remaining rows')).toBe('');
+  });
+
+  it('keeps clipped output discarded through Codex bullets until a prompt', () => {
+    const prompt = '\u203a!ls -la\ninvoice.csv';
+    const clipped = 'orphan secret row\n\u2022 You ran npm test\n\u2022 Finished\nremaining output';
+    expect(dropUnanchoredRows(clipped)).toBe('');
+    expect(dropUnanchoredRows(clipped + '\n' + prompt)).toBe(prompt);
+  });
+
+  it('keeps benign You ran and bang command output and basic auth lookalikes', () => {
+    const text = [
+      '\u2022 You ran npm test',
+      '  \u2514 All invoice tests passed',
+      '\u203a !ls -la',
+      'invoice.csv',
+      '$ curl -u bob --url https://example.com',
+      '$ curl -ubob https://example.com',
+      '$ curl --user=bob https://example.com',
+      '$ command -unit: test -use: sample',
+    ].join('\n');
+    expect(maskSecrets(text)).toBe(text);
   });
 
   it('keeps normal prose, commands, paths, and log lines', () => {

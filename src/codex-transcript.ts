@@ -595,7 +595,7 @@ async function sameDirectory(a: string, b: string): Promise<boolean> {
 async function resolveCodexPaneRollouts(
   requests: readonly CodexPaneThreadRequest[],
   budget: CodexPaneThreadBudget = DEFAULT_CODEX_PANE_THREAD_BUDGET,
-  options: { signal?: AbortSignal; sessionsRoot?: string } = {}
+  options: { signal?: AbortSignal; sessionsRoot?: string; allowStaleSubmit?: boolean } = {}
 ) {
   type Rollout = { path: string; size: number; threadId: string };
   const allNull = () => new Map<string, Rollout | null>(requests.map((r) => [r.sessionId, null]));
@@ -704,7 +704,7 @@ async function resolveCodexPaneRollouts(
 
     // A pane that switched threads with `/resume` inside the TUI submitted after the
     // last write to the thread it left: that thread is not the one it was on.
-    const submitAt = p.req.lastSubmitAt ?? 0;
+    const submitAt = options.allowStaleSubmit ? 0 : (p.req.lastSubmitAt ?? 0);
     if (submitAt > chosen.mtimeMs + SUBMIT_WRITE_TOLERANCE_MS) continue;
 
     if (aborted()) return allNull();
@@ -734,25 +734,27 @@ export async function resolveCodexPaneThreads(
   return new Map(Array.from(rollouts, ([sessionId, rollout]) => [sessionId, rollout?.threadId ?? null]));
 }
 
-/** A bounded sample from the owned rollout, or `null` when ownership could not be established. */
+/** A bounded sample from a verified rollout, even if the last Enter wrote nothing. */
 export async function readCodexPaneConversation(
   request: CodexPaneThreadRequest,
   codexHome?: string
-): Promise<Array<{ role: 'user' | 'assistant'; text: string }> | null> {
+): Promise<{ owned: true; messages: Array<{ role: 'user' | 'assistant'; text: string }> } | { owned: false }> {
   const sessionsRoot = join(resolveEffectiveCodexHome(codexHome, request.workingDir), 'sessions');
-  const rollouts = await resolveCodexPaneRollouts([request], undefined, { sessionsRoot }).catch(() => null);
+  const rollouts = await resolveCodexPaneRollouts([request], undefined, { sessionsRoot, allowStaleSubmit: true }).catch(
+    () => null
+  );
   const rollout = rollouts?.get(request.sessionId);
-  if (!rollout) return null;
+  if (!rollout) return { owned: false };
   const whole = rollout.size <= HEAD_BYTES + TAIL_BYTES;
   const head = await readHead(rollout.path, whole ? rollout.size : HEAD_BYTES);
   const windows = whole
     ? [head]
     : [head.slice(0, head.lastIndexOf('\n') + 1), await readTail(rollout.path, rollout.size, TAIL_BYTES)];
-  return windows.flatMap((window) => {
+  const conversation = windows.flatMap((window) => {
     const messages = window.split('\n').flatMap((line) => {
       try {
         const message = codexMessageFromLine(JSON.parse(line));
-        if (message && !isInjectedContext(message.text)) return [message];
+        if (message && (!message.injectionProne || !isInjectedContext(message.text))) return [message];
       } catch {
         // A partial or malformed rollout row.
       }
@@ -765,6 +767,7 @@ export async function readCodexPaneConversation(
       .filter((m) => m.shape !== 'response' || !mirrors.has(`${m.role}:${m.text.trim()}`))
       .map(({ role, text }) => ({ role, text }));
   });
+  return { owned: true, messages: conversation };
 }
 
 /** Test seam: drop the per-path identity cache. */

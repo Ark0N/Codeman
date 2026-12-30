@@ -1836,7 +1836,7 @@ export function registerSessionRoutes(
           );
         }
         const format = getCli(session.mode)?.capabilities.transcript;
-        const codexMessages =
+        const codexConversation =
           format === 'codex-rollout'
             ? await readCodexPaneConversation(
                 {
@@ -1851,11 +1851,13 @@ export function registerSessionRoutes(
             : undefined;
         const messages = transcript
           ? (await claudeTranscripts.read(transcript.path).catch(() => null))?.messages
-          : codexMessages;
+          : codexConversation?.owned
+            ? codexConversation.messages
+            : undefined;
         const excerpt = retitleExcerpt(messages ?? []);
         const hasUserPrompt = excerpt.some((m) => m.role === 'user');
         // Filtered transcript turns can have unsafe echoes in the pane. A known transcript needs a real prompt.
-        const canUseTerminal = format !== 'claude-jsonl' && (format !== 'codex-rollout' || codexMessages === null);
+        const canUseTerminal = format !== 'claude-jsonl' && !codexConversation?.owned;
         let terminal: string[] | undefined;
         if (canUseTerminal && session.muxName) {
           const capture = await ctx.mux.captureTitleText?.(session.muxName);

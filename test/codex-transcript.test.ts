@@ -105,9 +105,31 @@ describe('readCodexPaneConversation', () => {
     const override = source === 'session override' ? '..' : undefined;
     process.env.CODEX_HOME = override ? join(home, 'unrelated') : '..';
 
-    expect(await readCodexPaneConversation(request, override)).toEqual([
-      { role: 'user', text: 'Review invoice totals' },
+    expect(await readCodexPaneConversation(request, override)).toEqual({
+      owned: true,
+      messages: [{ role: 'user', text: 'Review invoice totals' }],
+    });
+  });
+
+  it('keeps heading and XML user prompts and an assistant heading while filtering injected user context', async () => {
+    const id = '11111111-1111-4111-8111-111111111111';
+    await writeRollout(id, [
+      sessionMeta({ id, cwd: home, originator: 'codeman_owned-pane' }),
+      responseItemUser('<environment_context>Injected workspace context</environment_context>'),
+      legacyUserMessage('# Task\nImplement the change'),
+      itemCompletedUser('<task>Fix the bug</task>'),
+      JSON.stringify({ type: 'response_item', payload: { role: 'assistant', content: '# Summary\nDone' } }),
     ]);
+
+    const request = { sessionId: 'owned-pane', workingDir: home, createdAt: Date.now() - 1000 };
+    expect(await readCodexPaneConversation(request)).toEqual({
+      owned: true,
+      messages: [
+        { role: 'user', text: '# Task\nImplement the change' },
+        { role: 'user', text: '<task>Fix the bug</task>' },
+        { role: 'assistant', text: '# Summary\nDone' },
+      ],
+    });
   });
 });
 
