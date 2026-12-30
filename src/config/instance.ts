@@ -54,11 +54,15 @@ const STARTED_IN_SOCKET = process.env.TMUX ? basename(process.env.TMUX.split(','
  * The tmux sockets of the pane this process was started in, when that pane belongs to
  * ANOTHER Codeman; empty otherwise.
  *
- * Every managed pane exports `CODEMAN_TMUX_SOCKET`, so a server started inside one
- * inherits the socket of the server that owns the pane, and would attach to its live
- * sessions. The owner is told by the data folder its hook secret lives in. A socket is
- * the pane's own when `TMUX` names it or when it is that data folder's default; anything
- * else was chosen explicitly.
+ * A pane does not export `CODEMAN_TMUX_SOCKET`, but it inherits the variable when the
+ * server that owns it had it set, and a server started there would then attach to that
+ * server's live sessions. The owner is told by the data folder its hook secret lives in. A
+ * socket is the pane's own when `TMUX` names it or when it is that data folder's default;
+ * anything else was chosen explicitly.
+ *
+ * Known limit: an owner that runs with `CODEMAN_DATA_DIR` as well can pass that on too. A
+ * named instance started in its pane then resolves to the owner's data folder and reads as
+ * the owner; the environment alone cannot tell the two apart.
  */
 function foreignPaneSockets(): string[] {
   const secretFile = process.env.CODEMAN_HOOK_SECRET_FILE;

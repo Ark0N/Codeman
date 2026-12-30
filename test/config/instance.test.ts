@@ -104,8 +104,8 @@ describe('resolveTmuxSocketName', () => {
   });
 });
 
-// Every managed pane exports CODEMAN_TMUX_SOCKET, so a server started inside one
-// inherits the socket of the server that owns the pane.
+// A pane inherits CODEMAN_TMUX_SOCKET when the server that owns it had it set, and so
+// does a server started inside that pane.
 describe('a process started inside a managed pane of another Codeman', () => {
   const prodPane = {
     CODEMAN_MUX: '1',

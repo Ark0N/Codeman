@@ -3,7 +3,8 @@
  * `src/index.ts` deletes TMUX in web mode, so a check that reads it late passes in a
  * unit test and does nothing in the real command.
  *
- * Port: 3298 is only passed on; the refusal comes before anything listens.
+ * Port: 3298 is only passed on; the refusal comes before anything listens. The bind address
+ * belongs to no machine (TEST-NET-1), so a server that got past the refusal cannot stay up.
  */
 import { spawnSync } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -26,7 +27,7 @@ describe('codeman web in a pane of another Codeman', () => {
   it.each([[[]], [['-d']]])("refuses to share that pane's renamed socket (%j)", (flags) => {
     const result = spawnSync(
       process.execPath,
-      ['--import', 'tsx', resolve('src/index.ts'), 'web', '--host', '127.0.0.1', '--port', String(PORT), ...flags],
+      ['--import', 'tsx', resolve('src/index.ts'), 'web', '--host', '192.0.2.1', '--port', String(PORT), ...flags],
       {
         encoding: 'utf8',
         timeout: 20_000,
