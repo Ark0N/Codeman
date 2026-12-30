@@ -47,6 +47,8 @@ export interface WebLaunchOptions {
   https: boolean;
   /** Reverse-proxy sub-path prefix (normalized: '' for root, or '/foo'). */
   basePath?: string;
+  /** `--base-url` was given on the command line, so '' means the root, not "nothing said". */
+  basePathExplicit?: boolean;
   titleHostname?: string;
   allowUnauthenticatedNetwork?: boolean;
   allowUnauthenticatedTunnel?: boolean;
@@ -90,7 +92,8 @@ export interface DaemonStatus {
 export function buildWebArgs(options: WebLaunchOptions): string[] {
   const args = ['web', '--host', options.host, '--port', String(options.port)];
   if (options.https) args.push('--https');
-  if (options.basePath) args.push('--base-url', options.basePath);
+  // An explicit root is passed on too: CODEMAN_BASE_URL in the child's environment would win otherwise.
+  if (options.basePath || options.basePathExplicit) args.push('--base-url', options.basePath || '/');
   if (options.titleHostname) args.push('--title-hostname', options.titleHostname);
   if (options.allowUnauthenticatedNetwork) args.push('--allow-unauthenticated-network');
   if (options.allowUnauthenticatedTunnel) args.push('--allow-unauthenticated-tunnel');
@@ -439,7 +442,7 @@ export async function stopDaemon(options: WebLaunchOptions): Promise<StopResult>
         ok: false,
         reason: 'no-pidfile-but-responding',
         message:
-          'a server is responding but there is no pidfile, so it was not started with `-d`. If it is a service use `codeman service uninstall` (or stop the unit); otherwise `pkill -f "index.js web"`.',
+          'a server is responding but there is no pidfile, so it was not started with `-d`. If it is a service, stop it there (`systemctl --user stop`, or `launchctl bootout` on macOS); otherwise `pkill -f "index.js web"`.',
       };
     }
     return { ok: true, reason: 'not-running', message: 'no daemon is running; nothing to stop' };

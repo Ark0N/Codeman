@@ -24,6 +24,7 @@ import {
   parseBody,
 } from '../route-helpers.js';
 import { mutateSettingsFile } from '../settings-writer.js';
+import { leadsToServerLockFile } from '../../server-lock.js';
 import { resolveClaudeModeForUsername } from '../../user-store.js';
 import { writeHooksConfig, stripCaseEnvKeys } from '../../hooks-config.js';
 import { generateClaudeMd } from '../../templates/claude-md.js';
@@ -236,6 +237,10 @@ export function registerRalphRoutes(
     const content = session.ralphTracker.generateFixPlanMarkdown();
     const filePath = join(workingDir, '@fix_plan.md');
 
+    if (!session.remote && (await leadsToServerLockFile(filePath))) {
+      return createErrorResponse(ApiErrorCode.INVALID_INPUT, '@fix_plan.md is a link to a protected file');
+    }
+
     try {
       await fs.writeFile(filePath, content, 'utf-8');
       return {
@@ -262,6 +267,10 @@ export function registerRalphRoutes(
     }
 
     const filePath = join(workingDir, '@fix_plan.md');
+
+    if (!session.remote && (await leadsToServerLockFile(filePath))) {
+      return createErrorResponse(ApiErrorCode.INVALID_INPUT, '@fix_plan.md is a link to a protected file');
+    }
 
     try {
       // A remote session's workingDir is a path on the remote host: read the file there, over the
@@ -317,6 +326,10 @@ export function registerRalphRoutes(
     }
 
     const filePath = join(workingDir, '@ralph_prompt.md');
+
+    if (await leadsToServerLockFile(filePath)) {
+      return createErrorResponse(ApiErrorCode.INVALID_INPUT, '@ralph_prompt.md is a link to a protected file');
+    }
 
     try {
       await fs.writeFile(filePath, content, 'utf-8');
@@ -374,6 +387,13 @@ export function registerRalphRoutes(
         ctx.broadcast(SseEvent.CaseCreated, { name: caseName, path: casePath });
       } catch (err) {
         return createErrorResponse(ApiErrorCode.OPERATION_FAILED, `Failed to create case: ${getErrorMessage(err)}`);
+      }
+    }
+
+    // Both are written below. Before anything is created, so a refusal leaves nothing behind.
+    for (const name of ['@fix_plan.md', '@ralph_prompt.md']) {
+      if (await leadsToServerLockFile(join(casePath, name))) {
+        return createErrorResponse(ApiErrorCode.INVALID_INPUT, `${name} is a link to a protected file`);
       }
     }
 

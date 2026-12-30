@@ -222,8 +222,26 @@ one discovers and attaches the first one's sessions. Give each instance its own 
 CODEMAN_INSTANCE=beta CODEMAN_PORT=5000 codeman web
 ```
 
-`codeman web -d` and `codeman service install` both refuse to start a second server on one
-data directory for exactly this reason.
+Codeman refuses to start a second server on one data directory for exactly this reason, however
+it is started and on whatever port. If you see this anyway, the two servers have different data
+directories but one tmux socket, or the lock could not be taken (the next section).
+
+### `Codeman is already running on ...`
+
+Another server holds this data directory; the message names its process id and address. Stop
+that one, or give the new one its own scope with `CODEMAN_INSTANCE` as above. A server that is
+still shutting down is waited for, up to 12 seconds.
+
+### `could not check for another server ...`
+
+The server started, but without the lock that keeps a second one off its data directory:
+
+- `server-lock.sqlite is damaged`: stop Codeman, delete the file the message names, and start it
+  again.
+- `No such built-in module: node:sqlite`: Node.js 22.0 to 22.12 does not offer it. Update to
+  22.13 or newer.
+- `does not support file locks`: the data directory is on a filesystem without them, such as some
+  network mounts. Codeman runs, but make sure yourself that only one server uses the directory.
 
 ### `Context size has been exceeded` from a local llama.cpp model
 

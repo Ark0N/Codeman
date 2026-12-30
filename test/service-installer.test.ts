@@ -83,6 +83,17 @@ describe('buildServiceEnv', () => {
     expect(buildServiceEnv('/usr/bin', '/usr/bin', '/home/u', 'de_DE.UTF-8').LANG).toBe('de_DE.UTF-8');
   });
 
+  it('carries the shared-config opt-in, and only when it is switched on', () => {
+    try {
+      process.env.CODEMAN_SHARED_CONFIG = '1';
+      expect(buildServiceEnv('/usr/bin', '/usr/bin', '/home/u').CODEMAN_SHARED_CONFIG).toBe('1');
+      process.env.CODEMAN_SHARED_CONFIG = '0';
+      expect(buildServiceEnv('/usr/bin', '/usr/bin', '/home/u')).not.toHaveProperty('CODEMAN_SHARED_CONFIG');
+    } finally {
+      delete process.env.CODEMAN_SHARED_CONFIG;
+    }
+  });
+
   it('does not carry a password into the unit file', () => {
     const env = buildServiceEnv('/usr/bin', '/usr/bin', '/home/u');
     expect(Object.keys(env)).not.toContain('CODEMAN_PASSWORD');

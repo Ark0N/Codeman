@@ -23,6 +23,7 @@ import type {
   SessionMode,
 } from '../../types.js';
 import { ApiErrorCode, createErrorResponse, getErrorMessage } from '../../types.js';
+import { isServerLockFile, leadsToServerLockFile } from '../../server-lock.js';
 import {
   CreateCaseSchema,
   CloneCaseSchema,
@@ -2247,6 +2248,9 @@ export function registerCaseRoutes(
     if (fixPlanState === 'absent') {
       return { exists: false, content: null, todos: [] };
     }
+    if (await leadsToServerLockFile(fixPlanPath)) {
+      return createErrorResponse(ApiErrorCode.INVALID_INPUT, '@fix_plan.md is a link to a protected file');
+    }
 
     try {
       const content = await fs.readFile(fixPlanPath, 'utf-8');
@@ -2403,13 +2407,20 @@ export function registerCaseRoutes(
     // Security: ensure path is within wizard directory
     const resolvedPath = resolve(fullPath);
     const resolvedWizard = resolve(wizardDir);
-    if (!resolvedPath.startsWith(resolvedWizard)) {
+    if (!resolvedPath.startsWith(resolvedWizard + sep)) {
       return createErrorResponse(ApiErrorCode.INVALID_INPUT, 'Invalid file path');
     }
 
     let content: string;
     try {
-      content = await fs.readFile(fullPath, 'utf-8');
+      // Again on the real path, anchored to the case: neither a link in there nor a linked
+      // `ralph-wizard` may lead out, nor to the server's own lock file.
+      const realFile = await fs.realpath(fullPath);
+      const realWizard = join(await fs.realpath(casePath), 'ralph-wizard');
+      if (!realFile.startsWith(realWizard + sep) || isServerLockFile(realFile)) {
+        return createErrorResponse(ApiErrorCode.INVALID_INPUT, 'Invalid file path');
+      }
+      content = await fs.readFile(realFile, 'utf-8');
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
         return createErrorResponse(ApiErrorCode.NOT_FOUND, 'File not found');

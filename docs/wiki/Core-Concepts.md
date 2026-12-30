@@ -194,6 +194,18 @@ do it. `CODEMAN_DATA_DIR` and `CODEMAN_TMUX_SOCKET` can be set individually if y
 them apart, but setting only one of the two reproduces exactly the problem you were trying
 to avoid.
 
+A named instance does not refresh the shared agent skill at `~/.claude/skills/codeman` on its
+own; the default instance does that when it creates a session. Set `CODEMAN_SHARED_CONFIG=1` to
+let a named instance do it. What you run yourself (`codeman skill install`, MCP server sync)
+still writes to your user-level files from any instance.
+
+If you start `codeman web` from inside a managed pane of another Codeman instance, that
+pane has the owning server's `CODEMAN_TMUX_SOCKET` if that server was started with one. A
+named instance ignores that inherited socket and uses its own; an unnamed server with its own
+`CODEMAN_DATA_DIR` is refused with guidance to set `CODEMAN_INSTANCE`. If the owning server
+also sets `CODEMAN_DATA_DIR`, clear both variables before you start another instance there:
+Codeman cannot tell that they were inherited.
+
 ## Hooks
 
 For Claude sessions, Codeman writes a hooks configuration into the case so Claude Code can

@@ -35,7 +35,11 @@ Two implementation details that explain the behaviour:
   because process ids get recycled.
 
 **It refuses to start a second server on the same data directory.** Two servers sharing a
-tmux socket attach to each other's live sessions.
+tmux socket attach to each other's live sessions. The same goes for a plain `codeman web`, on
+any port: a running server holds a lock on its data directory (`server-lock.sqlite`), and the
+system releases it when the process ends, after a crash too. A start that finds the lock taken
+waits up to 12 seconds for the other server to finish stopping, so a restart is not refused.
+Node.js 22.0 to 22.12 cannot take this lock; there Codeman starts with a warning and without it.
 
 ## Installing as a service
 
@@ -55,8 +59,19 @@ Notable behaviours:
   immediately dies.
 - **`CODEMAN_PASSWORD` is never written into the unit file.** Add it yourself if the service
   needs authentication.
-- **It refuses when a server is already running** on that data directory, for the same reason
-  detached mode does.
+- **It refuses when a server is already running** on that data directory, checking the supervisor directly, the daemon pidfile, `/api/status` on the requested address and the lock on the data directory.
+- **Re-running it keeps the settings you added.** On Linux those are the environment variables
+  (such as `CODEMAN_PASSWORD` or `CODEMAN_ALLOWED_HOSTS`) and extra directives in the
+  `[Service]` section, on macOS the entries of `EnvironmentVariables`. The new file has mode
+  `0600`.
+- **Some things are not kept.** The start options come from the command you run, so repeat the
+  ones you use: `--host`, `--port`, `--https`, `--multiuser` and the others. A sub-path set as
+  `CODEMAN_BASE_URL` stays until you give another one; `--base-url /` goes back to the root.
+  Other plist keys (such as `Nice` or `SoftResourceLimits`) and the unit's other sections are
+  written new. The previous file is copied to `service-backup/` under the data directory first,
+  and the command prints where.
+- **A binary plist is refused**, and nothing is changed. Convert it with
+  `plutil -convert xml1 ~/Library/LaunchAgents/com.codeman.web.plist`, then run the command again.
 - **It verifies rather than assumes.** `launchctl load` and a clean spawn are both silent
   about a server that starts and immediately exits, so the parent polls until the child
   answers or dies.

@@ -34,6 +34,7 @@
 
 import { homedir } from 'node:os';
 import { join } from 'node:path';
+import { isServerLockFile } from '../server-lock.js';
 import { trustedProxySecretFilePath, trustedProxySecretFileRealPath } from '../config/trusted-proxy.js';
 
 const SENSITIVE_PATTERNS: RegExp[] = [
@@ -176,6 +177,8 @@ function isTrustedProxySecretFile(absPath: string): boolean {
  * (`.ssh/.env`, a config backup) still matches its tree's pattern.
  */
 export function isSensitivePath(absPath: string, opts: { allowDotenv?: boolean } = {}): boolean {
+  // Not a secret: opening it inside the server would drop the server's own lock.
+  if (isServerLockFile(absPath)) return true;
   if (!opts.allowDotenv && DOTENV_PATTERNS.some((pattern) => pattern.test(absPath))) return true;
   if (SENSITIVE_PATTERNS.some((pattern) => pattern.test(absPath))) return true;
   if (isTrustedProxySecretFile(absPath)) return true;

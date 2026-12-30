@@ -218,11 +218,11 @@ Save the drop-in and restart Codeman:
 systemctl --user restart codeman-web.service
 ```
 
-Re-running `install.sh` carries `CODEMAN_ALLOWED_HOSTS` over, but `codeman service install`
-rewrites `codeman-web.service` itself and does not, so keep the setting in the
-drop-in (`~/.config/systemd/user/codeman-web.service.d/override.conf`), not in the unit
-file. Installs, updates and `install.sh uninstall` leave that folder alone, so delete it
-by hand if you remove Codeman. Open the proxy URL and attach to a terminal to check both
+Re-running `install.sh` or `codeman service install` rewrites `codeman-web.service` and
+carries `CODEMAN_ALLOWED_HOSTS` over, so the setting survives in the unit file as well as in
+the drop-in (`~/.config/systemd/user/codeman-web.service.d/override.conf`). Installs, updates
+and `install.sh uninstall` leave the drop-in folder alone, so delete it by hand if you remove
+Codeman. Open the proxy URL and attach to a terminal to check both
 the page and the WebSocket connection.
 
 ### Mounting under a sub-path

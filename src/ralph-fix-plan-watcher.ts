@@ -13,6 +13,7 @@ import { EventEmitter } from 'node:events';
 import { readFile } from 'node:fs/promises';
 import { existsSync, FSWatcher, watch as fsWatch } from 'node:fs';
 import { join } from 'node:path';
+import { leadsToServerLockFile } from './server-lock.js';
 import type { RalphTodoStatus, RalphTodoPriority, RalphTodoItem } from './types.js';
 
 // ========== @fix_plan.md Generation & Import Utility Functions ==========
@@ -279,6 +280,7 @@ export class RalphFixPlanWatcher extends EventEmitter {
       if (!existsSync(this._fixPlanPath)) {
         return 0;
       }
+      if (await leadsToServerLockFile(this._fixPlanPath)) return 0;
 
       const content = await readFile(this._fixPlanPath, 'utf-8');
       const todos = importFixPlanMarkdown(content, this._parsePriority, this._generateTodoId);

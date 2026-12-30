@@ -99,6 +99,11 @@ describe('buildWebArgs', () => {
     expect(args[args.indexOf('--base-url') + 1]).toBe('/codeman');
   });
 
+  it('passes an explicit root on, so CODEMAN_BASE_URL cannot override it', () => {
+    const args = buildWebArgs({ host: '127.0.0.1', port: 3000, https: false, basePath: '', basePathExplicit: true });
+    expect(args[args.indexOf('--base-url') + 1]).toBe('/');
+  });
+
   it('omits --base-url at root (empty basePath)', () => {
     expect(buildWebArgs({ host: '127.0.0.1', port: 3000, https: false, basePath: '' })).not.toContain('--base-url');
   });

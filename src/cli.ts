@@ -14,7 +14,7 @@ import https from 'node:https';
 import { existsSync, readFileSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
 import { homedir } from 'node:os';
-import { dataPath } from './config/instance.js';
+import { dataPath, foreignSocketRefusal, resolveTmuxSocketName } from './config/instance.js';
 import { readCodemanCredentials } from './codeman-credentials.js';
 import { runNotify } from './cli-notify.js';
 import { casePath } from './config/cases-dir.js';
@@ -38,8 +38,9 @@ import { getRalphLoop } from './ralph-loop.js';
 import { getStore } from './state-store.js';
 import { getErrorMessage, type SessionState } from './types.js';
 import { DOCUMENT_ATTACHMENT_EXTENSIONS, isSupportedAttachmentExtension } from './attachment-registry.js';
-import { daemonStatus, startDaemon, stopDaemon, type WebLaunchOptions } from './daemon-control.js';
-import { installService, serviceStatus, uninstallService } from './service-installer.js';
+import { buildBaseUrl, daemonStatus, startDaemon, stopDaemon, type WebLaunchOptions } from './daemon-control.js';
+import { acquireServerLock, serverLockRefusal } from './server-lock.js';
+import { installService, readExistingServiceSettings, serviceStatus, uninstallService } from './service-installer.js';
 import { isLoopbackBindHost, isUnauthenticatedNetworkAcknowledged } from './web/network-auth-policy.js';
 import { confirm, heading, isInteractive, kv, palette, rule, tint, withSpinner, type Tone } from './cli-style.js';
 import type { ToolResult } from './utils/dependency-checker.js';
@@ -1003,16 +1004,19 @@ function addWebLaunchOptions(cmd: Command): Command {
 }
 
 /** Normalize commander's strings into the shape daemon-control/service-installer take. */
-function toWebLaunchOptions(options: {
-  host: string;
-  port: string;
-  https?: boolean;
-  baseUrl?: string;
-  titleHostname?: string;
-  allowUnauthenticatedNetwork?: boolean;
-  allowUnauthenticatedTunnel?: boolean;
-  multiuser?: boolean;
-}): WebLaunchOptions {
+function toWebLaunchOptions(
+  options: {
+    host: string;
+    port: string;
+    https?: boolean;
+    baseUrl?: string;
+    titleHostname?: string;
+    allowUnauthenticatedNetwork?: boolean;
+    allowUnauthenticatedTunnel?: boolean;
+    multiuser?: boolean;
+  },
+  command: Command
+): WebLaunchOptions {
   const port = parseInt(options.port, 10);
   if (!Number.isInteger(port) || port <= 0 || port > 65535) {
     console.error(palette.err(`✗ Invalid port: ${options.port}`));
@@ -1030,6 +1034,7 @@ function toWebLaunchOptions(options: {
     port,
     https: !!options.https,
     basePath,
+    basePathExplicit: command.getOptionValueSource('baseUrl') === 'cli',
     titleHostname: options.titleHostname,
     allowUnauthenticatedNetwork: !!options.allowUnauthenticatedNetwork,
     allowUnauthenticatedTunnel: !!options.allowUnauthenticatedTunnel,
@@ -1058,11 +1063,11 @@ const webCmd = addWebLaunchOptions(program.command('web').description('Start the
   .option('--stop', 'Stop a server started with --daemon')
   .option('--status', 'Report whether a detached server is running');
 
-webCmd.action(async (options) => {
+webCmd.action(async (options, command: Command) => {
   // The flag is surfaced to the rest of the process via the env var so
   // isMultiUserMode() has a single source of truth (see config/multiuser.ts).
   if (options.multiuser) process.env.CODEMAN_MULTIUSER = '1';
-  const launch = toWebLaunchOptions(options);
+  const launch = toWebLaunchOptions(options, command);
 
   if (options.stop) {
     // stopDaemon waits for the process to actually exit (up to 15s).
@@ -1097,6 +1102,15 @@ webCmd.action(async (options) => {
     return;
   }
 
+  // Before anything touches tmux: a shell inside another Codeman's session carries its socket.
+  const socketRefusal = foreignSocketRefusal();
+  if (socketRefusal) {
+    console.error(palette.err(`✗ ${socketRefusal}`));
+    process.exit(1);
+  }
+  // Pass on the socket decided here: a `-d` child can no longer tell that it was only inherited.
+  if (process.env.CODEMAN_TMUX_SOCKET) process.env.CODEMAN_TMUX_SOCKET = resolveTmuxSocketName();
+
   if (options.daemon) {
     warnIfUnauthenticatedNetwork(launch);
     // The start polls /api/status for up to 30s; without this the shell just sits there.
@@ -1114,6 +1128,16 @@ webCmd.action(async (options) => {
     process.exit(1);
   }
 
+  // Before the server module loads: nothing may touch state or tmux beside a live server.
+  const lock = await acquireServerLock(buildBaseUrl(launch), undefined, () =>
+    console.log(palette.muted('Another Codeman server holds this data folder, waiting for it to stop...'))
+  );
+  if (!lock.ok) {
+    console.error(palette.err(`✗ ${serverLockRefusal(lock.holder)}`));
+    process.exit(1);
+  }
+  if (lock.warning) console.log(palette.warn(`⚠ ${lock.warning}`));
+
   const { startWebServer } = await import('./web/server.js');
   const host = launch.host;
   const port = launch.port;
@@ -1123,7 +1147,9 @@ webCmd.action(async (options) => {
   const allowUnauthenticatedTunnel = launch.allowUnauthenticatedTunnel ?? false;
   const basePath = launch.basePath ?? '';
   // Single source of truth for subsystems that read it directly (e.g. renderers).
+  // The server falls back to the variable, so an explicit `--base-url /` has to remove it.
   if (basePath) process.env.CODEMAN_BASE_URL = basePath;
+  else delete process.env.CODEMAN_BASE_URL;
   const displayHost = host === '0.0.0.0' ? 'localhost' : host;
 
   console.log(
@@ -1188,9 +1214,15 @@ const serviceCmd = program
 
 addWebLaunchOptions(
   serviceCmd.command('install').description('Install and start the service, then verify it answers')
-).action(async (options) => {
-  const launch = toWebLaunchOptions(options);
-  warnIfUnauthenticatedNetwork(launch);
+).action(async (options, command: Command) => {
+  const launch = toWebLaunchOptions(options, command);
+  let keepsPassword = false;
+  try {
+    keepsPassword = readExistingServiceSettings(launch)?.hasPassword ?? false;
+  } catch {
+    // installService() reads the file again and reports why it cannot.
+  }
+  if (!keepsPassword) warnIfUnauthenticatedNetwork(launch);
 
   // Install polls the new unit's /api/status for up to 30s before it can honestly
   // report success, so the wait needs a visible heartbeat.
@@ -1199,13 +1231,18 @@ addWebLaunchOptions(
   );
   for (const warning of result.warnings ?? []) console.log(palette.warn(`⚠ ${warning}`));
 
-  if (!result.ok) {
-    console.error(palette.err(`✗ ${result.message}`));
-    process.exit(1);
+  if (result.ok) console.log(palette.ok(`✓ ${result.message}`));
+  else console.error(palette.err(`✗ ${result.message}`));
+  if (result.ok) console.log(palette.muted(`  Unit: ${result.unitPath}`));
+  if (result.keptSettings?.length) {
+    console.log(palette.muted(`  Kept from the previous service file: ${result.keptSettings.join(', ')}`));
   }
-  console.log(palette.ok(`✓ ${result.message}`));
-  console.log(palette.muted(`  Unit: ${result.unitPath}`));
-  if (process.env.CODEMAN_PASSWORD) {
+  if (result.backupPath) {
+    console.log(palette.muted(`  Previous service file saved to ${result.backupPath}`));
+    console.log(palette.muted('  Anything else you had changed in it is only there now.'));
+  }
+  if (!result.ok) process.exit(1);
+  if (process.env.CODEMAN_PASSWORD && !keepsPassword) {
     console.log(
       palette.warn(
         '  Note: CODEMAN_PASSWORD was NOT copied into the unit file. Add it there yourself if the service needs auth.'
@@ -1228,8 +1265,8 @@ serviceCmd
 
 addWebLaunchOptions(
   serviceCmd.command('status').description('Show whether the service is installed and running')
-).action(async (options) => {
-  const status = await serviceStatus(toWebLaunchOptions(options));
+).action(async (options, command: Command) => {
+  const status = await serviceStatus(toWebLaunchOptions(options, command));
   if (!status.kind) {
     console.log(palette.warn(`No supported supervisor on ${process.platform}. Use \`codeman web -d\` instead.`));
     return;

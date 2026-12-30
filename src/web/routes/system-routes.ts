@@ -20,6 +20,7 @@ import { isExplicitlyEnabled, isUnauthenticatedTunnelAcknowledged } from '../net
 import { isMultiUserMode } from '../../config/multiuser.js';
 import { findUser, canUsernameRunPrivilegedCommands } from '../../user-store.js';
 import { getAuthUser, isAdmin, requireAdmin, canAccessOwned, revokeUserSessions, ownerFor } from '../route-helpers.js';
+import { leadsToServerLockFile } from '../../server-lock.js';
 import {
   ConfigUpdateSchema,
   SettingsUpdateSchema,
@@ -1624,6 +1625,10 @@ export function registerSystemRoutes(
     if (!existsSync(filepath)) {
       reply.code(404);
       return createErrorResponse(ApiErrorCode.NOT_FOUND, 'Screenshot not found');
+    }
+    if (await leadsToServerLockFile(filepath)) {
+      reply.code(400);
+      return createErrorResponse(ApiErrorCode.INVALID_INPUT, 'Invalid filename');
     }
     const ext = name.match(/\.(png|jpg|jpeg|webp|gif)$/i)?.[1]?.toLowerCase() ?? 'png';
     const mimeMap: Record<string, string> = {
