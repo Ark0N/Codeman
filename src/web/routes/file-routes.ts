@@ -24,7 +24,7 @@ import {
   resolve,
   sep,
 } from 'node:path';
-import { createReadStream, realpathSync, type Dirent } from 'node:fs';
+import { constants, createReadStream, realpathSync, type Dirent, type Stats } from 'node:fs';
 import type { Readable } from 'node:stream';
 import fs from 'node:fs/promises';
 import { createHash, randomBytes } from 'node:crypto';
@@ -44,6 +44,9 @@ import { ApiErrorCode, createErrorResponse, getErrorMessage } from '../../types.
 import { compileFileQuery } from '../../utils/file-query.js';
 import { describeUnknownPath, probePathKind } from '../../utils/bounded-path-probe.js';
 import { fileStreamManager } from '../../file-stream-manager.js';
+import { documentVersionStore } from '../../document-version-store.js';
+import { wordDiff } from '../../utils/word-diff.js';
+import type { Session } from '../../session.js';
 import {
   AUDIO_ATTACHMENT_EXTENSIONS,
   AttachmentRegistrationError,
@@ -123,6 +126,9 @@ import {
   FilesystemMkdirSchema,
   FilesystemPreviewQuerySchema,
   FileWriteSchema,
+  DocumentVersionsQuerySchema,
+  DocumentDiffQuerySchema,
+  DocumentRollbackSchema,
   LazyFileListingQuerySchema,
   FileListingCursorSchema,
 } from '../schemas.js';
@@ -1735,6 +1741,57 @@ function sniffsBinary(buf: Buffer): boolean {
   return false;
 }
 
+async function replaceWorkspaceFile(
+  resolvedPath: string,
+  stat: Stats,
+  outBuf: Buffer,
+  beforeRename?: () => Promise<void>
+): Promise<void> {
+  // Atomic replace: O_EXCL temp in the same directory, then rename.
+  // 'wx' cannot follow a pre-existing symlink and rename() replaces (not
+  // follows) a symlink in the final component, which closes the
+  // validate-then-write TOCTOU window. fchmod because open()'s mode is
+  // masked by the process umask; fsync so the rename never publishes a
+  // partially-durable file. Trade-off (same as vim's default): the inode
+  // changes, so hardlinks keep the old content.
+  //
+  // The new file would also take this process's own user and group, so a
+  // `.env` shared by group (you:www-data, 0640) came back you:you and the
+  // web server lost it. fchown puts both back where the account may: the
+  // owner can give a file to a group they belong to, and only root can set
+  // the user. Best effort, since a save that cannot keep the group is still
+  // the save the user asked for.
+  const fileMode = stat.mode & 0o777;
+  const tmpPath = join(
+    dirname(resolvedPath),
+    `.${pathBasename(resolvedPath)}.codeman-tmp-${randomBytes(6).toString('hex')}`
+  );
+  let handle;
+  let created = false;
+  try {
+    handle = await fs.open(tmpPath, 'wx', fileMode);
+    created = true;
+    const tmpHandle = handle;
+    await tmpHandle
+      .chown(stat.uid, stat.gid)
+      .catch(() => tmpHandle.chown(-1, stat.gid))
+      .catch(() => {});
+    // After the chown: changing the owner can clear mode bits.
+    await handle.chmod(fileMode);
+    await handle.writeFile(outBuf);
+    await handle.sync();
+    await handle.close();
+    handle = undefined;
+    if (beforeRename) await beforeRename();
+    await fs.rename(tmpPath, resolvedPath);
+  } catch (err) {
+    if (handle) await handle.close().catch(() => {});
+    if (created) await fs.unlink(tmpPath).catch(() => {});
+    if (err instanceof Error && 'statusCode' in err) throw err;
+    throwFileEditError(500, ApiErrorCode.OPERATION_FAILED, `Failed to save file: ${getErrorMessage(err)}`);
+  }
+}
+
 /**
  * Structured-throw variant for the edit read/write paths. Identical mechanics to
  * throwFilesystemPickerError (rendered by the central route error handler both
@@ -2030,6 +2087,125 @@ function inheritedHeaders(reply: {
     if (value !== undefined) out[name] = value;
   }
   return out;
+}
+
+const DOCUMENT_HISTORY_DISABLED_MESSAGE =
+  'Document history is off. Turn on "Document history" in Settings (documentHistoryEnabled) and save first.';
+const DOCUMENT_ROLLBACK_DISABLED_MESSAGE =
+  'Restoring versions requires "Rename and new folder in the Files panel" in Settings (filesPanelManageEnabled).';
+const DOCUMENT_CHANGED_MESSAGE = 'The file changed while preparing the restore. Reload history and try again.';
+const activeDocumentRollbacks = new Set<string>();
+
+async function readDocumentHistorySettings(): Promise<Record<string, unknown>> {
+  return (await readJsonConfig<Record<string, unknown> | null>(SETTINGS_PATH, 'settings.json', {})) ?? {};
+}
+
+async function requireDocumentHistory(): Promise<Record<string, unknown>> {
+  const settings = await readDocumentHistorySettings();
+  if (settings.documentHistoryEnabled !== true) {
+    throwRouteError(403, ApiErrorCode.FORBIDDEN, DOCUMENT_HISTORY_DISABLED_MESSAGE);
+  }
+  return settings;
+}
+
+function isHistoryFileName(filePath: string): boolean {
+  return isEditableFileName(pathBasename(filePath)) || extname(filePath).toLowerCase() === '.markdown';
+}
+
+interface DocumentHistoryTarget {
+  resolvedPath: string;
+  stat: Stats;
+}
+
+async function resolveDocumentHistoryTarget(
+  ctx: SessionPort,
+  req: FastifyRequest,
+  session: Session,
+  filePath: string
+): Promise<DocumentHistoryTarget> {
+  refuseNonLocalFileWrite(session, 'Document history');
+  if (filePath.split(/[\\/]/).includes('..')) {
+    throwRouteError(404, ApiErrorCode.NOT_FOUND, 'File not found');
+  }
+  const scope = await probedFileWriteScope(session, filePath);
+  const validated = validateLocalSessionFilePath(scope, filePath);
+  if (!validated) throwRouteError(404, ApiErrorCode.NOT_FOUND, 'File not found');
+
+  const { resolvedPath, relativePath } = validated;
+  const namedPath = resolve(scope.workingDir, filePath);
+  const workspaceRoots = await realWorkspaceRoots(scope);
+  refuseProtectedFilePath(
+    scope.workingDir,
+    { resolvedPath, namedPath, relativePath },
+    await loadAttachmentGuardConfig(),
+    { blocked: 'Document history is blocked for this file', git: 'Document history is blocked under .git' },
+    { foldCase: foldRoots(scope, workspaceRoots) }
+  );
+  await refuseOccupiedFileTarget(
+    ctx,
+    req,
+    { paths: [resolvedPath, namedPath], workspaceRoots },
+    { verb: 'Document history' }
+  );
+
+  const stat = await lstatNamedEntry(namedPath, resolvedPath, {
+    symlink: 'Document history is unavailable for symbolic links',
+    type: 'Document history is available for regular files only',
+    conflict: DOCUMENT_CHANGED_MESSAGE,
+  });
+  const lexicalRoots = [scope.workingDir, ...(scope.liveWorktree?.outside ? [scope.liveWorktree.path] : [])];
+  const namedRealPaths = lexicalRoots.flatMap((root, index) => {
+    const lexical = validateSessionFilePathLexical(root, namedPath);
+    return lexical ? [join(workspaceRoots[index], lexical.relativePath)] : [];
+  });
+  if (!namedRealPaths.includes(resolvedPath)) {
+    throwRouteError(400, ApiErrorCode.INVALID_INPUT, 'Document history is unavailable through symbolic links');
+  }
+  if (!isHistoryFileName(resolvedPath)) {
+    throwRouteError(400, ApiErrorCode.INVALID_INPUT, 'This file type does not support document history');
+  }
+  if (stat.size > documentVersionStore.maxVersionBytes) {
+    throwRouteError(413, ApiErrorCode.INVALID_INPUT, 'File is too large for document history');
+  }
+  return { resolvedPath, stat };
+}
+
+function sameDocumentFile(a: Stats, b: Stats): boolean {
+  return a.dev === b.dev && a.ino === b.ino && a.size === b.size && a.mtimeMs === b.mtimeMs && a.ctimeMs === b.ctimeMs;
+}
+
+async function readDocumentSnapshot({ resolvedPath, stat }: DocumentHistoryTarget) {
+  const flags = constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK;
+  const file = await fs.open(resolvedPath, flags).catch(() => undefined);
+  if (!file) throwRouteError(409, ApiErrorCode.CONFLICT, DOCUMENT_CHANGED_MESSAGE);
+  try {
+    if (!sameDocumentFile(stat, await file.stat())) {
+      throwRouteError(409, ApiErrorCode.CONFLICT, DOCUMENT_CHANGED_MESSAGE);
+    }
+    const buffer = Buffer.alloc(stat.size);
+    const { bytesRead } = await file.read({ buffer });
+    if (bytesRead !== buffer.length || !sameDocumentFile(stat, await file.stat())) {
+      throwRouteError(409, ApiErrorCode.CONFLICT, DOCUMENT_CHANGED_MESSAGE);
+    }
+    if (buffer.includes(0)) {
+      throwRouteError(400, ApiErrorCode.INVALID_INPUT, 'Document history is available for UTF-8 text files only');
+    }
+    return { content: decodeEditableText(buffer), mtimeMs: stat.mtimeMs, stat };
+  } finally {
+    await file.close();
+  }
+}
+
+function recordDocumentSnapshot(
+  ctx: SessionPort,
+  session: Session,
+  filePath: string,
+  snapshot: { content: string; mtimeMs: number }
+): void {
+  // A request that finished reading after session cleanup must not recreate history.
+  if (ctx.sessions.get(session.id) === session) {
+    documentVersionStore.record(session.id, filePath, snapshot.content, snapshot.mtimeMs);
+  }
 }
 
 export function registerFileRoutes(app: FastifyInstance, ctx: SessionPort & EventPort & ConfigPort): void {
@@ -3065,6 +3241,98 @@ export function registerFileRoutes(app: FastifyInstance, ctx: SessionPort & Even
   });
 
   // Get file content for preview (File Browser)
+  // Experimental File Preview history routes. The setting gates reads and writes.
+  app.get('/api/sessions/:id/documents/versions', async (req, reply) => {
+    reply.header('Cache-Control', 'no-store');
+    const settings = await requireDocumentHistory();
+    const { id } = req.params as { id: string };
+    const session = findSessionOrFail(ctx, id, req);
+    const { path } = parseBody(DocumentVersionsQuerySchema, req.query);
+    const target = await resolveDocumentHistoryTarget(ctx, req, session, path);
+    const snapshot = await readDocumentSnapshot(target);
+    recordDocumentSnapshot(ctx, session, target.resolvedPath, snapshot);
+    return {
+      success: true,
+      data: {
+        versions: documentVersionStore.list(id, target.resolvedPath),
+        canRollback: settings.filesPanelManageEnabled !== false,
+      },
+    };
+  });
+
+  app.get('/api/sessions/:id/documents/diff', async (req, reply) => {
+    reply.header('Cache-Control', 'no-store');
+    await requireDocumentHistory();
+    const { id } = req.params as { id: string };
+    const session = findSessionOrFail(ctx, id, req);
+    const { path, from, to } = parseBody(DocumentDiffQuerySchema, req.query);
+    const target = await resolveDocumentHistoryTarget(ctx, req, session, path);
+    const snapshot = await readDocumentSnapshot(target);
+    recordDocumentSnapshot(ctx, session, target.resolvedPath, snapshot);
+    const versions = documentVersionStore.list(id, target.resolvedPath);
+    const fromVersion = documentVersionStore.get(
+      id,
+      target.resolvedPath,
+      from ?? versions.at(-2)?.id ?? versions.at(-1)?.id ?? ''
+    );
+    const toVersion = documentVersionStore.get(id, target.resolvedPath, to ?? versions.at(-1)?.id ?? '');
+    if (!fromVersion || !toVersion) {
+      throwRouteError(404, ApiErrorCode.NOT_FOUND, 'Requested version not found');
+    }
+    return {
+      success: true,
+      data: {
+        from: fromVersion.id,
+        to: toVersion.id,
+        ops: wordDiff(fromVersion.content, toVersion.content),
+      },
+    };
+  });
+
+  app.post('/api/sessions/:id/documents/rollback', async (req) => {
+    const settings = await requireDocumentHistory();
+    const { id } = req.params as { id: string };
+    const session = findSessionOrFail(ctx, id, req);
+    if (settings.filesPanelManageEnabled === false) {
+      throwRouteError(403, ApiErrorCode.FORBIDDEN, DOCUMENT_ROLLBACK_DISABLED_MESSAGE);
+    }
+    const { path, versionId, currentVersionId } = parseBody(DocumentRollbackSchema, req.body);
+    const target = await resolveDocumentHistoryTarget(ctx, req, session, path);
+    const { resolvedPath } = target;
+    if (activeDocumentRollbacks.has(resolvedPath)) {
+      throwRouteError(409, ApiErrorCode.CONFLICT, 'A restore is already in progress for this file');
+    }
+    activeDocumentRollbacks.add(resolvedPath);
+    try {
+      const version = documentVersionStore.get(id, resolvedPath, versionId);
+      if (!version) throwRouteError(404, ApiErrorCode.NOT_FOUND, 'Requested version not found');
+
+      const snapshot = await readDocumentSnapshot(target);
+      recordDocumentSnapshot(ctx, session, resolvedPath, snapshot);
+      const current = documentVersionStore.list(id, resolvedPath).at(-1);
+      if (currentVersionId && current?.id !== currentVersionId) {
+        throwRouteError(409, ApiErrorCode.CONFLICT, DOCUMENT_CHANGED_MESSAGE);
+      }
+      if (snapshot.content !== version.content) {
+        await replaceWorkspaceFile(resolvedPath, snapshot.stat, Buffer.from(version.content, 'utf8'), async () => {
+          const saved = await requireDocumentHistory();
+          if (saved.filesPanelManageEnabled === false) {
+            throwRouteError(403, ApiErrorCode.FORBIDDEN, DOCUMENT_ROLLBACK_DISABLED_MESSAGE);
+          }
+          const checked = await resolveDocumentHistoryTarget(ctx, req, session, path);
+          if (checked.resolvedPath !== resolvedPath || !sameDocumentFile(checked.stat, snapshot.stat)) {
+            throwRouteError(409, ApiErrorCode.CONFLICT, DOCUMENT_CHANGED_MESSAGE);
+          }
+          if (ctx.sessions.get(id) !== session) throwRouteError(404, ApiErrorCode.NOT_FOUND, 'Session not found');
+        });
+        recordDocumentSnapshot(ctx, session, resolvedPath, { content: version.content, mtimeMs: Date.now() });
+      }
+      return { success: true, data: { path, versionId } };
+    } finally {
+      activeDocumentRollbacks.delete(resolvedPath);
+    }
+  });
+
   app.get('/api/sessions/:id/file-content', async (req) => {
     const { id } = req.params as { id: string };
     const {
@@ -3153,10 +3421,8 @@ export function registerFileRoutes(app: FastifyInstance, ctx: SessionPort & Even
     try {
       // Local: one stat. Remote: the resolution's probe already carries the size and
       // mtime, so the read path adds no second ssh round trip.
-      const stat =
-        target.kind === 'local'
-          ? await fs.stat(target.resolvedPath)
-          : { size: target.probe.size, mtimeMs: target.probe.mtimeMs };
+      const localStat = target.kind === 'local' ? await fs.stat(target.resolvedPath) : undefined;
+      const stat = target.kind === 'local' ? localStat! : target.probe;
 
       // Classify by extension. Known media types render with a dedicated player;
       // other known-binary types are flagged so the client offers a download
@@ -3301,6 +3567,27 @@ export function registerFileRoutes(app: FastifyInstance, ctx: SessionPort & Even
           Buffer.from(content, 'utf8').equals(buf);
       }
 
+      let documentHistory: true | undefined;
+      if (
+        localStat &&
+        !session.isAdopted &&
+        isHistoryFileName(target.resolvedPath) &&
+        buf.length <= documentVersionStore.maxVersionBytes &&
+        (await readDocumentHistorySettings()).documentHistoryEnabled === true &&
+        !buf.includes(0) &&
+        Buffer.from(content, 'utf8').equals(buf)
+      ) {
+        try {
+          const checked = await resolveDocumentHistoryTarget(ctx, req, session, filePath);
+          if (checked.resolvedPath === target.resolvedPath && sameDocumentFile(checked.stat, localStat)) {
+            recordDocumentSnapshot(ctx, session, checked.resolvedPath, { content, mtimeMs: checked.stat.mtimeMs });
+            documentHistory = true;
+          }
+        } catch {
+          // A file refused for history can still use the ordinary preview.
+        }
+      }
+
       return {
         success: true,
         data: {
@@ -3311,6 +3598,7 @@ export function registerFileRoutes(app: FastifyInstance, ctx: SessionPort & Even
           truncated: truncatedContent,
           extension: ext,
           editable,
+          ...(documentHistory && { documentHistory }),
         },
       };
     } catch (err) {
@@ -3408,45 +3696,7 @@ export function registerFileRoutes(app: FastifyInstance, ctx: SessionPort & Even
         throwFileEditError(413, ApiErrorCode.INVALID_INPUT, `Content too large (${MAX_EDITABLE_BYTES / 1024}KB limit)`);
       }
 
-      // Atomic replace: O_EXCL temp in the same directory, then rename.
-      // 'wx' cannot follow a pre-existing symlink and rename() replaces (not
-      // follows) a symlink in the final component, which closes the
-      // validate-then-write TOCTOU window. fchmod because open()'s mode is
-      // masked by the process umask; fsync so the rename never publishes a
-      // partially-durable file. Trade-off (same as vim's default): the inode
-      // changes, so hardlinks keep the old content.
-      //
-      // The new file would also take this process's own user and group, so a
-      // `.env` shared by group (you:www-data, 0640) came back you:you and the
-      // web server lost it. fchown puts both back where the account may: the
-      // owner can give a file to a group they belong to, and only root can set
-      // the user. Best effort, since a save that cannot keep the group is still
-      // the save the user asked for.
-      const fileMode = stat.mode & 0o777;
-      const tmpPath = join(
-        dirname(resolvedPath),
-        `.${pathBasename(resolvedPath)}.codeman-tmp-${randomBytes(6).toString('hex')}`
-      );
-      let handle;
-      try {
-        handle = await fs.open(tmpPath, 'wx', fileMode);
-        const tmpHandle = handle;
-        await tmpHandle
-          .chown(stat.uid, stat.gid)
-          .catch(() => tmpHandle.chown(-1, stat.gid))
-          .catch(() => {});
-        // After the chown: changing the owner can clear mode bits.
-        await handle.chmod(fileMode);
-        await handle.writeFile(outBuf);
-        await handle.sync();
-        await handle.close();
-        handle = undefined;
-        await fs.rename(tmpPath, resolvedPath);
-      } catch (err) {
-        if (handle) await handle.close().catch(() => {});
-        await fs.unlink(tmpPath).catch(() => {});
-        throwFileEditError(500, ApiErrorCode.OPERATION_FAILED, `Failed to save file: ${getErrorMessage(err)}`);
-      }
+      await replaceWorkspaceFile(resolvedPath, stat, outBuf);
 
       const newStat = await fs.stat(resolvedPath).catch(() => undefined);
       return {

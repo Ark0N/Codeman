@@ -12565,6 +12565,47 @@ html.file-preview-page :is(#filePreviewCloseBtn, #filePreviewExpandBtn, #filePre
   display: none;
 }
 
+.file-preview-document-history {
+  max-height: 55%;
+  overflow: auto;
+  padding: 0.5rem 0.75rem;
+  border-top: 1px solid var(--border);
+}
+
+.file-preview-document-history-controls {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.file-preview-document-history-controls select {
+  max-width: 100%;
+  padding: 0.2rem;
+  color: var(--text);
+  background: var(--bg-dark);
+  border: 1px solid var(--border);
+}
+
+.file-preview-document-history [role='status'] {
+  color: var(--text-muted);
+  font-size: 0.8rem;
+}
+
+.file-preview-diff {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.file-preview-diff ins {
+  color: var(--green);
+  text-decoration: underline;
+}
+
+.file-preview-diff del {
+  color: var(--red);
+}
+
 /* ---- File Viewer edit mode (issue #212) ---- */
 
 .file-preview-body textarea.file-preview-editor {

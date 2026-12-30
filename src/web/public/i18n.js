@@ -903,6 +903,17 @@
     'Experimental agent coordination': '实验性智能体协作',
     "Lets agents read another session's output in bounded pages and type a prompt into a local Codex composer, then press Enter once after checking it is unchanged (the inspect, stage and submit commands). Experimental: the commands and their HTTP routes may change in any release. Off by default; while off those routes refuse every request.":
       '允许智能体分页读取另一个会话的输出（每页有上限），并把提示词输入本地 Codex 输入框，确认未被改动后只按一次 Enter（即 inspect、stage 和 submit 命令）。实验性功能：这些命令及其 HTTP 路由可能在任何版本中变化。默认关闭；关闭时这些路由拒绝所有请求。',
+    Version: '\u7248\u672c',
+    'Document history': '\u6587\u6863\u5386\u53f2',
+    'Experimental. Keep temporary versions of text files opened in File Preview. Compare versions and restore earlier text. Off by default.':
+      '\u5b9e\u9a8c\u6027\u529f\u80fd\u3002\u6682\u65f6\u4fdd\u7559\u5728\u6587\u4ef6\u9884\u89c8\u4e2d\u6253\u5f00\u7684\u6587\u672c\u6587\u4ef6\u7248\u672c\u3002\u53ef\u6bd4\u8f83\u7248\u672c\u5e76\u6062\u590d\u65e9\u671f\u6587\u672c\u3002\u9ed8\u8ba4\u5173\u95ed\u3002',
+    'Compare with current': '\u4e0e\u5f53\u524d\u7248\u672c\u6bd4\u8f83',
+    'Restore version': '\u6062\u590d\u7248\u672c',
+    'Waiting for another version.': '\u6b63\u5728\u7b49\u5f85\u53e6\u4e00\u4e2a\u7248\u672c\u3002',
+    'Loading document history...': '\u6b63\u5728\u52a0\u8f7d\u6587\u6863\u5386\u53f2\u2026',
+    'Could not load document history.': '\u65e0\u6cd5\u52a0\u8f7d\u6587\u6863\u5386\u53f2\u3002',
+    'Restore this version of the file?': '\u8981\u6062\u590d\u6587\u4ef6\u7684\u6b64\u7248\u672c\u5417\uff1f',
+    'Restored version.': '\u5df2\u6062\u590d\u7248\u672c\u3002',
     'Files panel': '文件面板',
     'Rename and new folder in the Files panel': '在文件面板中重命名和新建文件夹',
     'Adds a pencil that renames a file or folder to each row of the Files panel, and a + that makes a new folder to each folder row and the panel header. Nothing existing is ever replaced. On by default; while off both are refused for every request.':

@@ -169,3 +169,9 @@ export function exceedsDownloadLimit(size: number): boolean {
 export function downloadTooLargeMessage(size: number): string {
   return `File too large (${Math.round(size / 1024 / 1024)}MB > ${Math.round(MAX_FILE_DOWNLOAD_BYTES / 1024 / 1024)}MB limit). Raise or remove it with CODEMAN_MAX_DOWNLOAD_BYTES (0 = unlimited).`;
 }
+
+/** Retained UTF-8 content bytes per document and across all document histories. */
+export const DOCUMENT_VERSION_MAX_FILE_BYTES = 16 * 1024 * 1024;
+export const DOCUMENT_VERSION_MAX_TOTAL_BYTES = 64 * 1024 * 1024;
+/** Also bound metadata for many tiny or empty files. */
+export const DOCUMENT_VERSION_MAX_TOTAL_COUNT = 1_000;

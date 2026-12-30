@@ -1849,6 +1849,29 @@ Lists are capped (300 files and 50 commits per repository) while the counts stay
 The interval is two **synced** settings in `PUT /api/settings` (`src/git-fetch-scheduler.ts`): `gitFetchEnabled` (default `false`) and `gitFetchIntervalSeconds` (30 to 3600, default 300, the gap between runs timed from the start of a run so a slow repository does not push the next one out). Synced, not per-device, because the server is what acts on them; the scheduler reads them fresh on each 15 s tick, so a change works without a restart. A session can override both, and the override wins even while the app-wide switch is off: `POST /api/sessions/:id/git-fetch-settings` takes `{ "enabled": true | false | null, "intervalSeconds": number | null }` (`null` on a field clears that half so the app value applies again, a field left out of the body leaves the other half as it was), is `400 INVALID_INPUT` for a remote, Docker or adopted session, and answers `200` with `{ gitFetchSettings: { enabled, intervalSeconds } }` where `null` means the session follows the app. What the last run did rides the session state as `gitFetch` (`{ ranAt, trigger, state, repos, failed, firstFailure? }`, `trigger` is `click` or `interval`), on the existing `SessionUpdated` event: no new event. Sessions on the same folder share one run and both see its result, the schedule is keyed by folder, and a folder is fetched by at most one run at a time; a folder is due when ANY session open on it is due, so the order the sessions were read cannot decide which interval wins, and the folder is probed once for the whole group rather than once per session on it; every session open on a folder is remembered, so closing the one that holds the override does not stop that folder's fetching while another session is still open on it. The tick skips anything its bounded probe does not confirm is a directory, stamps each folder's schedule when it picks it, and does not run a second tick over a selection still going. Remote, Docker and adopted sessions are never fetched on a timer, and the Docker rule is re-checked against the CURRENT Docker roots every tick. Both fetch paths fail closed on a Docker case list (`docker-cases.json`) that exists but cannot be read or parsed: a click answers `200` with `state: 'error'` and publishes that as its `gitFetch`, and a tick fetches nothing and leaves its folders due for the next tick, since without the list nothing tells which folders a container can write to (the read-only status and diff routes keep reading such a list as no Docker workspaces).
 
 
+## File Preview document history (experimental)
+
+These opt-in routes are experimental under [the versioning policy](versioning-policy.md).
+They are also served under `/api/v1`. With the synced
+`documentHistoryEnabled` setting off (the default), all three answer
+`403 FORBIDDEN` with a message naming the setting. In multi-user mode an unknown
+or inaccessible session answers `404` when the setting is on.
+
+| Method and path | Input | Success data |
+| --- | --- | --- |
+| `GET /api/sessions/:id/documents/versions` | Query `path` | `{ versions, canRollback }`, with metadata in capture order. Each version has `id`, `seq`, `timestamp`, `size` (UTF-8 bytes) and `mtimeMs`. |
+| `GET /api/sessions/:id/documents/diff` | Query `path`, optional `from` and `to` version IDs | `{ from, to, ops }`, where each op is `{ type, value }` and the type is `equal`, `insert` or `delete`. Defaults to the previous and latest versions, or the sole version on both sides. |
+| `POST /api/sessions/:id/documents/rollback` | JSON `{ path, versionId, currentVersionId? }` | `{ path, versionId }`. If supplied, `currentVersionId` must still be the latest version after the current disk contents are captured, or the request answers `409 CONFLICT`. |
+
+The path is relative to the local session workspace or an absolute path inside an
+allowed session root. The routes accept regular UTF-8 text, Markdown and code files
+up to 512 KiB. The versions and diff routes sample the current file and send
+`Cache-Control: no-store`. Unknown version IDs answer `404`.
+Rollback also requires `filesPanelManageEnabled` and uses the guarded workspace
+write path. It saves the current contents as a snapshot before replacing them
+and records the restored contents. History lives in memory and expires on
+session close, eviction or server restart.
+
 ## Edit history
 
 What the Edit history panel reads (Settings → Header & Panels → Header, per-device, default off): the edits a **claude session** made (local or remote SSH), main agent and subagents, read from its transcripts. Read-only. Every route resolves the session through `findSessionOrFail` (another user's session is `404`). A remote session is read over ssh and never woken: a sleeping host answers `unavailable`. Docker, non-claude and adopted sessions answer `state: 'unsupported'` and are never read.

@@ -4753,6 +4753,7 @@ Object.assign(CodemanApp.prototype, {
         this.filePreviewContent = data.content;
         this.filePreviewText = { ext, sessionId, filePath, truncated: !!data.truncated };
         this._renderFilePreviewText();
+        if (data.documentHistory === true) this._startFilePreviewDocumentHistory(sessionId, filePath);
         const truncNote = data.truncated ? ` (showing ${lineCap}/${data.totalLines} lines)` : '';
         footerEl.textContent = `${data.totalLines} lines \u2022 ${this.formatFileSize(data.size)}${truncNote}`;
         // Edit affordance only when the server says an edit=1 re-fetch would
@@ -5206,6 +5207,7 @@ Object.assign(CodemanApp.prototype, {
 
   closeFilePreview() {
     if (this.filePreviewEdit?.dirty && !confirm('Discard unsaved changes?')) return;
+    this._filePreviewLoad = (this._filePreviewLoad || 0) + 1;
     this._resetFilePreviewEdit();
     // Back on the grid (if one is open underneath): its current tile stays marked.
     if (this.folderGrid) this.folderGrid.index = null;
@@ -5893,6 +5895,7 @@ Object.assign(CodemanApp.prototype, {
    * PDF, edit mode) hides them all.
    */
   _updateFilePreviewToolbar(view) {
+    if (view === 'none') this._stopFilePreviewDocumentHistory();
     const set = (id, shown, pressed) => {
       const btn = this.$(id);
       if (!btn) return;
@@ -5927,6 +5930,189 @@ Object.assign(CodemanApp.prototype, {
     if (view === 'none' || view === 'page') {
       const stats = this._filePreviewStatsEl();
       if (stats) stats.hidden = true;
+    }
+  },
+
+  // ===== File Preview document history =====
+
+  _startFilePreviewDocumentHistory(sessionId, path) {
+    const button = this.$('filePreviewDocumentHistoryBtn');
+    if (!button) return;
+    const state = {
+      sessionId,
+      path,
+      versions: [],
+      canRollback: false,
+      controller: new AbortController(),
+    };
+    this._filePreviewDocumentHistory = state;
+    button.hidden = false;
+    state.timer = setInterval(() => {
+      if (!document.hidden && !state.writing) void this._refreshFilePreviewVersions();
+    }, 3000);
+  },
+
+  _stopFilePreviewDocumentHistory() {
+    const state = this._filePreviewDocumentHistory;
+    if (!state) return;
+    this._filePreviewDocumentHistory = null;
+    clearInterval(state.timer);
+    state.controller.abort();
+    const button = this.$('filePreviewDocumentHistoryBtn');
+    button.hidden = true;
+    button.setAttribute('aria-expanded', 'false');
+    this.$('filePreviewDocumentHistory').hidden = true;
+    this.$('filePreviewVersion').replaceChildren();
+    this.$('filePreviewRestoreBtn').hidden = true;
+    this.$('filePreviewDocumentHistoryStatus').textContent = '';
+    this._clearFilePreviewDiff();
+  },
+
+  _applyFilePreviewHistorySettings(settings) {
+    if (settings.documentHistoryEnabled !== true) {
+      this._stopFilePreviewDocumentHistory();
+    } else if (settings.filesPanelManageEnabled === false && this._filePreviewDocumentHistory) {
+      this._filePreviewDocumentHistory.canRollback = false;
+      this._syncFilePreviewVersionControls();
+    }
+  },
+
+  toggleFilePreviewDocumentHistory() {
+    const state = this._filePreviewDocumentHistory;
+    if (!state || this.filePreviewEdit) return;
+    const panel = this.$('filePreviewDocumentHistory');
+    panel.hidden = !panel.hidden;
+    this.$('filePreviewDocumentHistoryBtn').setAttribute('aria-expanded', String(!panel.hidden));
+    if (panel.hidden) {
+      this._clearFilePreviewDiff();
+      return;
+    }
+    if (!state.versions.length) {
+      this.$('filePreviewDocumentHistoryStatus').textContent = 'Loading document history...';
+    }
+    this._syncFilePreviewVersionControls();
+    return this._refreshFilePreviewVersions();
+  },
+
+  async _requestFilePreviewVersion(state, action, parameters, body) {
+    const base = `/api/sessions/${encodeURIComponent(state.sessionId)}/documents/${action}`;
+    const query = new URLSearchParams({ path: state.path, ...parameters });
+    const response = body
+      ? await this._apiPost(base, { path: state.path, ...body })
+      : await this._api(`${base}?${query}`, { signal: state.controller.signal });
+    const result = await response?.json().catch(() => null);
+    if (!response?.ok || result?.success !== true) {
+      if (response?.status === 403 && result?.error?.includes('documentHistoryEnabled') &&
+          this._filePreviewDocumentHistory === state) {
+        this._stopFilePreviewDocumentHistory();
+      }
+      throw new Error(result?.error || 'Could not load document history.');
+    }
+    return result.data;
+  },
+
+  async _refreshFilePreviewVersions() {
+    const state = this._filePreviewDocumentHistory;
+    if (!state || state.loading) return;
+    state.loading = true;
+    try {
+      const { versions, canRollback } = await this._requestFilePreviewVersion(state, 'versions');
+      if (this._filePreviewDocumentHistory !== state || state.writing) return;
+      const latest = versions.at(-1)?.id;
+      const changed = latest !== state.versions.at(-1)?.id || versions.length !== state.versions.length;
+      state.canRollback = canRollback;
+      if (changed) {
+        const select = this.$('filePreviewVersion');
+        const picked = select.value;
+        select.replaceChildren(...versions.slice(0, -1).reverse().map((version) => {
+          const option = document.createElement('option');
+          option.value = version.id;
+          option.textContent = `#${version.seq} - ${new Date(version.timestamp).toLocaleString()}`;
+          return option;
+        }));
+        if (versions.slice(0, -1).some((version) => version.id === picked)) select.value = picked;
+        this._clearFilePreviewDiff();
+      }
+      state.versions = versions;
+      this.$('filePreviewDocumentHistoryStatus').textContent = versions.length < 2 ? 'Waiting for another version.' : '';
+      this._syncFilePreviewVersionControls();
+    } catch (err) {
+      if (this._filePreviewDocumentHistory === state) {
+        this.$('filePreviewDocumentHistoryStatus').textContent = err.message;
+      }
+    } finally {
+      state.loading = false;
+    }
+  },
+
+  _syncFilePreviewVersionControls() {
+    const state = this._filePreviewDocumentHistory;
+    const select = this.$('filePreviewVersion');
+    const restore = this.$('filePreviewRestoreBtn');
+    select.disabled = state.writing || state.versions.length < 2;
+    this.$('filePreviewDiffBtn').disabled = select.disabled;
+    restore.hidden = !state.canRollback;
+    restore.disabled = select.disabled;
+  },
+
+  selectFilePreviewVersion() {
+    this._clearFilePreviewDiff();
+  },
+
+  _clearFilePreviewDiff() {
+    const diff = this.$('filePreviewDiff');
+    diff.hidden = true;
+    diff.replaceChildren();
+  },
+
+  _renderFilePreviewDiff(ops) {
+    const diff = this.$('filePreviewDiff');
+    const fragment = document.createDocumentFragment();
+    for (const { type, value } of ops) {
+      const tag = type === 'insert' ? 'ins' : type === 'delete' ? 'del' : 'span';
+      const part = document.createElement(tag);
+      part.textContent = value;
+      fragment.appendChild(part);
+    }
+    diff.replaceChildren(fragment);
+    diff.hidden = false;
+  },
+
+  async compareFilePreviewVersion() {
+    const state = this._filePreviewDocumentHistory;
+    const from = this.$('filePreviewVersion').value;
+    const to = state?.versions.at(-1)?.id;
+    if (!from || !to || state.writing || this.filePreviewEdit) return;
+    try {
+      const { ops } = await this._requestFilePreviewVersion(state, 'diff', { from, to });
+      if (this._filePreviewDocumentHistory === state &&
+          this.$('filePreviewVersion').value === from && state.versions.at(-1)?.id === to &&
+          !this.$('filePreviewDocumentHistory').hidden && !state.writing) {
+        this._renderFilePreviewDiff(ops);
+      }
+    } catch (err) {
+      if (this._filePreviewDocumentHistory === state) this.showToast(err.message, 'error');
+    }
+  },
+
+  async restoreFilePreviewVersion() {
+    const state = this._filePreviewDocumentHistory;
+    const versionId = this.$('filePreviewVersion').value;
+    const currentVersionId = state?.versions.at(-1)?.id;
+    if (!state?.canRollback || state.writing || !versionId || !currentVersionId || this.filePreviewEdit) return;
+    if (!confirm('Restore this version of the file?')) return;
+    state.writing = true;
+    this._syncFilePreviewVersionControls();
+    try {
+      await this._requestFilePreviewVersion(state, 'rollback', null, { versionId, currentVersionId });
+      if (this._filePreviewDocumentHistory !== state || this.filePreviewEdit) return;
+      await this.openFilePreview(state.path, state.sessionId);
+      this.showToast('Restored version.');
+    } catch (err) {
+      if (this._filePreviewDocumentHistory === state) this.showToast(err.message, 'error');
+    } finally {
+      state.writing = false;
+      if (this._filePreviewDocumentHistory === state) this._syncFilePreviewVersionControls();
     }
   },
 
@@ -6025,7 +6211,7 @@ Object.assign(CodemanApp.prototype, {
 
   async enterFilePreviewEdit() {
     const target = this.filePreviewEditTarget;
-    if (!target || this.filePreviewEdit) return;
+    if (!target || this.filePreviewEdit || this._filePreviewDocumentHistory?.writing) return;
     const bodyEl = this.$('filePreviewBody');
     const footerEl = this.$('filePreviewFooter');
     if (!bodyEl) return;
