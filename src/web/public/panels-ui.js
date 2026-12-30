@@ -772,17 +772,27 @@ Object.assign(CodemanApp.prototype, {
     this.commandPaletteItems = items;
     this.commandPaletteActiveIndex = Math.max(0, Math.min(this.commandPaletteActiveIndex || 0, items.length - 1));
 
+    const badges = this._projectBadgeApi?.();
     list.innerHTML = items
       .map((item, index) => {
         const active = index === this.commandPaletteActiveIndex ? ' active' : '';
         const icon = item.type === 'new-session' ? '+' : item.type === 'browse-sessions' ? '≡' : '›';
         const browse = item.type === 'browse-sessions' ? ' command-palette-item--browse' : '';
         const agent = item.type === 'new-session' ? this._renderCommandPaletteAgentPicker(item.mode, item.caseName) : '';
+        const session = item.type === 'session' ? this.sessions?.get(item.sessionId) : null;
+        const badge = badges && session ? this._resolveSessionProjectBadge(badges, session, item.sessionId) : null;
+        const iconHtml = badge
+          ? badges.createBadgeEl(document, badge).outerHTML
+          : `<span class="command-palette-icon" aria-hidden="true">${icon}</span>`;
+        const titleHtml = badge
+          ? badges.renderSessionNameHtml(document, badges.formatSessionDisplayName(item.title, badge.caseName, badge.code))
+          : escapeHtml(item.title);
+        const label = badge ? ` aria-label="${escapeHtml([item.title, item.subtitle].filter(Boolean).join(', '))}"` : '';
         return `
-          <button class="command-palette-item${active}${browse}${agent ? ' command-palette-item--agent' : ''}" type="button" data-command-index="${index}">
-            <span class="command-palette-icon" aria-hidden="true">${icon}</span>
+          <button class="command-palette-item${active}${browse}${agent ? ' command-palette-item--agent' : ''}" type="button" data-command-index="${index}"${label}>
+            ${iconHtml}
             <span class="command-palette-text">
-              <span class="command-palette-title">${escapeHtml(item.title)}</span>
+              <span class="command-palette-title">${titleHtml}</span>
               <span class="command-palette-subtitle">${escapeHtml(item.subtitle || '')}</span>
             </span>${agent}
           </button>

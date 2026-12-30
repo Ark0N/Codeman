@@ -355,9 +355,11 @@ Object.assign(CodemanApp.prototype, {
       if (!res.ok) return;
       const cases = (await res.json()).data;
       if (!Array.isArray(cases) || !this._casePickerOpen) return;
-      const signature = list => JSON.stringify((list || []).map(c => [c.name, c.path, c.location]));
+      const badges = this._projectBadgeApi?.();
+      const signature = list => JSON.stringify((list || []).map(c => [c.name, c.path, c.location, badges && c.badge]));
       if (signature(cases) === signature(this.cases)) return;
       this.cases = cases;
+      if (badges) this._refreshProjectBadgeViews?.();
 
       const select = document.getElementById('quickStartCase');
       if (select) {
@@ -578,6 +580,7 @@ Object.assign(CodemanApp.prototype, {
       const res = await fetch('/api/cases');
       const cases = (await res.json()).data;
       this.cases = cases;
+      if (this._projectBadgeApi?.()) this._refreshProjectBadgeViews?.();
       console.log('[loadQuickStartCases] Loaded cases:', cases.map(c => c.name), 'lastUsedCase:', lastUsedCase);
 
       const select = document.getElementById('quickStartCase');
@@ -5388,6 +5391,92 @@ Object.assign(CodemanApp.prototype, {
     this.renderCaseManageList();
   },
 
+  async _loadProjectBadgeOverrides() {
+    const cases = await this._apiJson('/api/cases');
+    if (!Array.isArray(cases) || !Array.isArray(this.cases)) return;
+    const overrides = new Map(cases.map((entry) => [entry.name, entry.badge]));
+    this.cases = this.cases.map(({ badge: _oldBadge, ...entry }) => {
+      const badge = overrides.get(entry.name);
+      return badge ? { ...entry, badge } : entry;
+    });
+  },
+
+  openCaseBadgeEditor(name, trigger) {
+    const badges = this._projectBadgeApi?.();
+    if (!badges || this._settingsReadOnly?.()) return;
+    const entry = this.cases?.find((item) => item.name === name);
+    const editor = document.getElementById('caseBadgeEditor');
+    if (!entry || !editor) return;
+    const badge = badges.resolveCaseBadge(name, this.cases);
+    const code = document.getElementById('caseBadgeCode');
+    this._caseBadgeEdit = { name, trigger, busy: false };
+    document.getElementById('caseBadgeName').textContent = name;
+    code.value = badge.customCode;
+    document.getElementById('caseBadgeTone').value = badge.customTone;
+    document.getElementById('caseBadgeError').textContent = '';
+    this.refreshCaseBadgePreview();
+    editor.classList.add('active');
+    code.focus();
+  },
+
+  closeCaseBadgeEditor() {
+    const state = this._caseBadgeEdit;
+    if (state?.busy) return;
+    document.getElementById('caseBadgeEditor')?.classList.remove('active');
+    this._caseBadgeEdit = null;
+    state?.trigger?.focus();
+  },
+
+  _caseBadgeFormValue() {
+    const input = document.getElementById('caseBadgeCode');
+    const code = input.value.replace(/[^A-Za-z0-9]/g, '').slice(0, 3).toUpperCase();
+    if (input.value !== code) input.value = code;
+    const tone = document.getElementById('caseBadgeTone').value;
+    return code || tone ? { ...(code ? { code } : {}), ...(tone ? { tone } : {}) } : null;
+  },
+
+  refreshCaseBadgePreview() {
+    const badges = this._projectBadgeApi?.();
+    const name = this._caseBadgeEdit?.name;
+    if (!badges || !name) return;
+    const badge = badges.resolveCaseBadge(name, [{ name, badge: this._caseBadgeFormValue() }]);
+    document.getElementById('caseBadgePreview').replaceChildren(badges.createBadgeEl(document, badge));
+  },
+
+  async saveCaseBadge() {
+    const state = this._caseBadgeEdit;
+    if (!state || state.busy || !this._projectBadgeApi?.() || this._settingsReadOnly?.()) return;
+    const submit = document.getElementById('caseBadgeSubmit');
+    const error = document.getElementById('caseBadgeError');
+    state.busy = submit.disabled = true;
+    let saved = false;
+    try {
+      const res = await this._api(`/api/cases/${encodeURIComponent(state.name)}`, {
+        method: 'PATCH',
+        body: { badge: this._caseBadgeFormValue() },
+      });
+      const envelope = await res?.json().catch(() => null);
+      if (!res?.ok || !envelope?.success) {
+        error.textContent = envelope?.error || 'Could not save the project badge.';
+        return;
+      }
+      this.cases = (this.cases || []).map((entry) => {
+        if (entry.name !== state.name) return entry;
+        const { badge: _previous, ...rest } = entry;
+        return envelope.data.badge ? { ...rest, badge: envelope.data.badge } : rest;
+      });
+      this.renderCaseManageList();
+      const rows = document.querySelectorAll('#caseManageList [data-case]');
+      state.trigger = Array.from(rows).find((row) => row.dataset.case === state.name)
+        ?.querySelector('.case-manage-badge-btn');
+      this._refreshProjectBadgeViews?.();
+      saved = true;
+    } finally {
+      state.busy = submit.disabled = false;
+      if (saved) this.closeCaseBadgeEditor();
+    }
+  },
+
   renderCaseManageList() {
     const container = document.getElementById('caseManageList');
     const cases = this.cases || [];
@@ -5422,6 +5511,8 @@ Object.assign(CodemanApp.prototype, {
     if (filtering && visible.length === 0) {
       html += '<div class="form-hint" style="text-align: center; padding: 2rem 0;">No cases match</div>';
     }
+    const badges = this._projectBadgeApi?.();
+    const readOnly = badges && this._settingsReadOnly?.();
     visible.forEach(c => {
       const idx = cases.indexOf(c);
       const isFirst = filtering || idx === 0;
@@ -5434,9 +5525,13 @@ Object.assign(CodemanApp.prototype, {
         ? `Created by an agent worker${c.agentCreated.parentSessionName ? ` from ${c.agentCreated.parentSessionName}` : ''}` +
           ` (${c.agentCreated.createdBy})${c.agentCreated.createdAt ? ` on ${new Date(c.agentCreated.createdAt).toLocaleString()}` : ''}`
         : '';
+      const badge = badges ? badges.createBadgeEl(document, badges.resolveCaseBadge(c.name, cases)).outerHTML : '';
+      const badgeHtml = badge && !readOnly
+        ? `<button type="button" class="case-manage-badge-btn" onclick="app.openCaseBadgeEditor(this.closest('[data-case]').dataset.case, this)" title="Edit project badge" aria-label="Edit project badge">${badge}</button>`
+        : badge;
       html += `
         <div class="case-manage-item" data-case="${escapeHtml(c.name)}">
-          <div class="case-manage-info">
+          ${badgeHtml}<div class="case-manage-info">
             <span class="case-manage-name">${escapeHtml(c.name)}${
               c.agentCreated ? `<span class="case-manage-tag-agent" title="${escapeHtml(agentTitle)}" data-i18n-skip>agent</span>` : ''
             }</span>

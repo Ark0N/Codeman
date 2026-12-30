@@ -1560,6 +1560,19 @@ export const RESERVED_LINK_SCHEMES: ReadonlySet<string> = new Set([
   'tel',
 ]);
 
+export const CaseBadgeUpdateSchema = z
+  .object({
+    code: z
+      .string()
+      .trim()
+      .regex(/^[A-Za-z0-9]{1,3}$/, 'Short code must be 1-3 letters or digits')
+      .optional(),
+    tone: z.enum(['violet', 'sky', 'amber', 'emerald', 'rose', 'indigo']).optional(),
+  })
+  .strict();
+
+export const UpdateCaseSchema = z.object({ badge: CaseBadgeUpdateSchema.nullable() }).strict();
+
 export const SettingsUpdateSchema = z
   .object({
     // User-facing product branding. This changes browser/UI copy only; package,
@@ -1615,6 +1628,8 @@ export const SettingsUpdateSchema = z
       .record(z.string().max(200), z.object({ agentTeams: z.boolean(), opusContext1m: z.boolean() }).strict())
       .refine((m) => Object.keys(m).length <= 500, 'too many cases')
       .optional(),
+    /** Opt-in, synced project badges and compact names in the vertical rail and Quick Switcher. */
+    projectBadgesEnabled: z.boolean().optional(),
     // Feature toggles
     ralphTrackerEnabled: z.boolean().optional(),
     subagentTrackingEnabled: z.boolean().optional(),

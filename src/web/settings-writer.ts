@@ -85,14 +85,14 @@ let mutationChain: Promise<unknown> = Promise.resolve();
  * its own caller only; the chain keeps going.
  */
 export function mutateSettingsFile(
-  fn: (current: SettingsFile) => SettingsFile | undefined
+  fn: (current: SettingsFile) => SettingsFile | undefined | Promise<SettingsFile | undefined>
 ): Promise<{ before: SettingsFile; after: SettingsFile | undefined }> {
   const run = mutationChain.then(async () => {
     const before = await readSettingsForWrite(SETTINGS_PATH).catch((err: unknown) => {
       console.warn(`[settings] write refused: ${getErrorMessage(err)}`);
       throw err;
     });
-    const after = fn({ ...before });
+    const after = await fn({ ...before });
     if (after) await writeSettingsFile(SETTINGS_PATH, after);
     return { before, after };
   });

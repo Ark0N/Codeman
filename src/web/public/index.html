@@ -18,6 +18,7 @@
   <title>Codeman</title>
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0%25' y1='0%25' x2='100%25' y2='100%25'%3E%3Cstop offset='0%25' stop-color='%2360a5fa'/%3E%3Cstop offset='100%25' stop-color='%233b82f6'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='32' height='32' rx='6' fill='%230a0a0a'/%3E%3Cpath d='M18 4L8 18h6l-2 10 10-14h-6z' fill='url(%23g)'/%3E%3C/svg%3E">
   <link rel="stylesheet" href="styles.css">
+  <link rel="stylesheet" href="project-badge.css">
   <link rel="stylesheet" href="mobile.css" media="(max-width: 1023px)">
   <link rel="stylesheet" href="popup-close.css">
   <!-- xterm.css loaded async — terminal won't display until xterm.js runs anyway -->
@@ -2552,6 +2553,13 @@
                       <option value="vertical">Vertical (side rail)</option>
                     </select>
                   </div>
+                  <div class="set-row has-field" data-search="project monogram badges rail switcher short names">
+                    <div class="set-row-text">
+                      <span class="set-row-label">Project Badges <span class="set-scope">synced</span></span>
+                      <span class="set-row-desc">Show case monograms and shorter session names in the vertical rail and Quick Switcher. This setting syncs across devices.</span>
+                    </div>
+                    <label class="switch switch-sm"><input type="checkbox" id="appSettingsProjectBadges" aria-label="Project Badges"><span class="slider"></span></label>
+                  </div>
                   <div class="set-row has-field" data-search="tab rail detail rows created working idle status pill simple">
                     <div class="set-row-text">
                       <span class="set-row-label">Vertical Rail Rows</span>
@@ -4256,6 +4264,46 @@
       </div>
     </div>
 
+    <div class="modal" id="caseBadgeEditor">
+      <div class="modal-backdrop" onclick="app.closeCaseBadgeEditor()"></div>
+      <form class="modal-content modal-sm" role="dialog" aria-modal="true" aria-labelledby="caseBadgeHeading"
+            onsubmit="event.preventDefault(); app.saveCaseBadge()" onkeydown="if (event.key === 'Escape') { event.stopPropagation(); app.closeCaseBadgeEditor(); }">
+        <div class="modal-header">
+          <h3 id="caseBadgeHeading">Edit project badge</h3>
+          <button type="button" class="modal-close" onclick="app.closeCaseBadgeEditor()" aria-label="Cancel">&times;</button>
+        </div>
+        <div class="modal-body">
+          <p id="caseBadgeName" data-i18n-skip></p>
+          <div class="form-row">
+            <label for="caseBadgeCode">Badge short code</label>
+            <div class="case-badge-editor-row">
+              <span id="caseBadgePreview"></span>
+              <input id="caseBadgeCode" class="case-badge-code-input" maxlength="3" placeholder="Auto" autocomplete="off"
+                     autocapitalize="characters" spellcheck="false" oninput="app.refreshCaseBadgePreview()">
+            </div>
+            <span class="form-hint">Use 1-3 letters or digits, or leave blank for an automatic monogram.</span>
+          </div>
+          <div class="form-row">
+            <label for="caseBadgeTone">Badge color</label>
+            <select id="caseBadgeTone" onchange="app.refreshCaseBadgePreview()">
+              <option value="">Auto</option>
+              <option value="violet">Violet</option>
+              <option value="sky">Sky</option>
+              <option value="amber">Amber</option>
+              <option value="emerald">Emerald</option>
+              <option value="rose">Rose</option>
+              <option value="indigo">Indigo</option>
+            </select>
+          </div>
+          <p class="form-hint" id="caseBadgeError" role="alert"></p>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn-toolbar" onclick="app.closeCaseBadgeEditor()">Cancel</button>
+          <button type="submit" class="btn-toolbar btn-primary" id="caseBadgeSubmit">Save</button>
+        </div>
+      </form>
+    </div>
+
     <!-- Mobile Case Picker (Bottom Sheet) -->
     <div class="modal mobile-case-picker" id="mobileCasePickerModal">
       <div class="modal-backdrop" onclick="app.closeMobileCasePicker()"></div>
@@ -4625,6 +4673,7 @@
   <script defer src="sanitize-html.js"></script>
   <!-- Owner tab layout projection (grouped vertical rail); pure, read by app.js. -->
   <script defer src="tab-layout-browser.js"></script>
+  <script defer src="project-badge.js"></script>
   <script defer src="app.js"></script>
   <script defer src="tab-rail-resize.js"></script>
   <script defer src="header-divider.js"></script>

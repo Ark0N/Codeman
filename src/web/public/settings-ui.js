@@ -563,6 +563,8 @@ Object.assign(CodemanApp.prototype, {
     // here is loaded or saved by id.
     this.loadLocalModel?.();
     // CLI management (docs/cli-enable-disable-plan.md): synced, default OFF.
+    const projectBadges = document.getElementById('appSettingsProjectBadges');
+    if (projectBadges) projectBadges.checked = settings.projectBadgesEnabled === true;
     document.getElementById('appSettingsCliManagement').checked = settings.cliManagementEnabled === true;
     // Same reasoning as applyCustomModelEndpointsVisibility above: assigning
     // .checked fires no onchange, so the list's visibility (and lazy load)
@@ -3217,6 +3219,7 @@ Object.assign(CodemanApp.prototype, {
       showUltracodeAgents: document.getElementById('appSettingsShowUltracodeAgents').checked,
       approvalsInboxEnabled: document.getElementById('appSettingsApprovalsInbox').checked,
       customModelEndpointsEnabled: document.getElementById('appSettingsCustomModelEndpoints').checked,
+      projectBadgesEnabled: document.getElementById('appSettingsProjectBadges')?.checked ?? false,
       cliManagementEnabled: document.getElementById('appSettingsCliManagement').checked,
       mcpSyncEnabled: document.getElementById('appSettingsMcpSync').checked,
       syncCaseState: document.getElementById('appSettingsSyncCaseState').checked,
@@ -3660,6 +3663,10 @@ Object.assign(CodemanApp.prototype, {
       // evidence the server kept the flags the Apply refresh below reads (a tunnel 403 still
       // here was retried with the whole save and accepted).
       serverSaved = !!res?.ok || tunnelRefused;
+      if (serverSaved && settings.projectBadgesEnabled === true && !this._projectBadgesEnabled) {
+        await this._loadProjectBadgeOverrides?.();
+      }
+      if (serverSaved) this._applyProjectBadgeSetting(settings);
       // Any other failure (a 409 for a settings.json that does not parse, a 400, a 500, a dropped
       // connection) stored nothing on the server, so the save must not say it did. A known
       // non-admin sent nothing (res is null).
@@ -5343,6 +5350,13 @@ Object.assign(CodemanApp.prototype, {
     return displayKeys;
   },
 
+  _applyProjectBadgeSetting(settings) {
+    const enabled = settings.projectBadgesEnabled === true;
+    if (enabled === (this._projectBadgesEnabled === true)) return;
+    this._projectBadgesEnabled = enabled;
+    this._refreshProjectBadgeViews?.();
+  },
+
   async loadAppSettingsFromServer(settingsPromise = null) {
     // One-time migration: showPlanUsageLimits became a per-device display setting.
     // Before this, it synced from the server, so the (separate) mobile settings blob
@@ -5367,7 +5381,7 @@ Object.assign(CodemanApp.prototype, {
       const settings = settingsPromise ? await settingsPromise : await fetch('/api/settings').then(r => r.ok ? r.json() : null).then(env => env?.success === true ? env.data : env);
       if (settings) {
         // Extract notification prefs before merging app settings
-        const { notificationPreferences, voiceSettings, respawnPresets, runMode, caseSettings: _sharedCases, ...appSettings } = settings;
+        const { notificationPreferences, voiceSettings, respawnPresets, runMode, caseSettings: _sharedCases, caseBadges: _caseBadges, ...appSettings } = settings;
         // Display settings are device-specific (mobile vs desktop) and must not be synced
         // from the server: see _displaySettingKeySet().
         const displayKeys = this._displaySettingKeySet();
@@ -5404,8 +5418,10 @@ Object.assign(CodemanApp.prototype, {
         // installs that had saved `false` (agent-skill-default-migration.ts).
         if (!('agentSkillEnabled' in appSettings)) delete merged.agentSkillEnabled;
         if (!('customLinkSchemes' in appSettings)) delete merged.customLinkSchemes;
+        if (!('projectBadgesEnabled' in appSettings)) delete merged.projectBadgesEnabled;
         this.saveAppSettingsToStorage(merged);
         this._applyServerCaseSettings?.(settings);
+        this._applyProjectBadgeSetting(merged);
 
         // Apply notification prefs from server if present (only if localStorage has none)
         if (notificationPreferences && this.notificationManager) {

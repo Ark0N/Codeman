@@ -46,6 +46,20 @@
   // Exact English-source translations. Technical names, command examples, model
   // names, keyboard chords, and user-authored content intentionally stay unchanged.
   const ZH_CN = Object.freeze({
+    'Project Badges': '\u9879\u76ee\u5fbd\u6807',
+    'Show case monograms and shorter session names in the vertical rail and Quick Switcher. This setting syncs across devices.':
+      '\u5728\u5782\u76f4\u680f\u548c\u5feb\u901f\u5207\u6362\u5668\u4e2d\u663e\u793a\u9879\u76ee\u5fbd\u6807\u548c\u7b80\u77ed\u7684\u4f1a\u8bdd\u540d\u79f0\u3002\u6b64\u8bbe\u7f6e\u4f1a\u5728\u8bbe\u5907\u95f4\u540c\u6b65\u3002',
+    'Edit project badge': '\u7f16\u8f91\u9879\u76ee\u5fbd\u6807',
+    'Badge short code': '\u5fbd\u6807\u77ed\u4ee3\u7801',
+    'Use 1-3 letters or digits, or leave blank for an automatic monogram.':
+      '\u4f7f\u7528 1 \u81f3 3 \u4e2a\u5b57\u6bcd\u6216\u6570\u5b57\uff0c\u6216\u7559\u7a7a\u4ee5\u81ea\u52a8\u751f\u6210\u5fbd\u6807\u3002',
+    'Badge color': '\u5fbd\u6807\u989c\u8272',
+    Violet: '\u7d2b\u7f57\u5170\u8272',
+    Sky: '\u5929\u84dd\u8272',
+    Amber: '\u7425\u73c0\u8272',
+    Emerald: '\u7fe0\u7eff\u8272',
+    Rose: '\u73ab\u7470\u8272',
+    Indigo: '\u975b\u84dd\u8272',
     'Default Codex model': 'Codex 默认模型',
     'Default Codex reasoning effort': 'Codex 默认思考强度',
     'Use Codex configuration': '使用 Codex 配置',

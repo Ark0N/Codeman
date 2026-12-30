@@ -16,6 +16,7 @@ import { homedir } from 'node:os';
 import type {
   AgentCaseSummary,
   ApiResponse,
+  CaseBadge,
   CaseInfo,
   DockerHost,
   RemoteSessionInfo,
@@ -32,6 +33,7 @@ import {
   CaseOrderSchema,
   CaseDefaultGroupSchema,
   RenameCaseSchema,
+  UpdateCaseSchema,
   RemoteCaseLinkSchema,
   RemoteHostSchema,
   DockerCaseLinkSchema,
@@ -88,7 +90,16 @@ import {
   settingsWriteErrorResponse,
 } from '../settings-writer.js';
 import { LinkedCasesWriteRefusedError, linkedCasesPath, mutateLinkedCases } from '../linked-cases-writer.js';
-import { dropCaseSettings, renameCaseSettings } from '../case-state-sync.js';
+import {
+  dropCaseBadges,
+  dropCaseSettings,
+  mergeCaseBadge,
+  normalizeCaseBadge,
+  readCaseBadge,
+  renameCaseBadges,
+  renameCaseSettings,
+  SharedCaseLimitError,
+} from '../case-state-sync.js';
 import { isMultiUserMode } from '../../config/multiuser.js';
 import type { AuthUser } from '../../types.js';
 import { SseEvent } from '../sse-events.js';
@@ -429,6 +440,12 @@ export function registerCaseRoutes(
 
     // Sort by persisted caseOrder from settings.json
     const settings = await readJsonConfig<Record<string, unknown>>(SETTINGS_PATH, 'settings', {});
+    if (admin && settings.projectBadgesEnabled === true) {
+      for (const entry of cases) {
+        const badge = readCaseBadge(settings.caseBadges, entry.name);
+        if (badge) entry.badge = badge;
+      }
+    }
     const caseOrder = Array.isArray(settings.caseOrder) ? (settings.caseOrder as string[]) : [];
     if (caseOrder.length > 0) {
       const orderMap = new Map(caseOrder.map((name, idx) => [name, idx]));
@@ -1749,12 +1766,18 @@ export function registerCaseRoutes(
     // a stale value is ignored at creation anyway).
     // An admin deleting another user's remote/Docker case clears that owner's too.
     const forgetCaseDefault = async (caseOwner?: string): Promise<void> => {
-      // The shared run options (syncCaseState) are the admin's server-wide map: a non-admin's own case of
-      // the same name must leave them alone. Best-effort, like the default group.
+      // The shared run options and badges are keyed by the admin's case names.
+      // Cleanup is best-effort, like the default group.
       if (isAdmin(req)) {
         await mutateSettingsFile((current) => {
-          const rest = dropCaseSettings(current.caseSettings, name);
-          return rest ? { ...current, caseSettings: rest } : undefined;
+          const restSettings = dropCaseSettings(current.caseSettings, name);
+          const restBadges = dropCaseBadges(current.caseBadges, name);
+          if (!restSettings && !restBadges) return undefined;
+          return {
+            ...current,
+            ...(restSettings ? { caseSettings: restSettings } : {}),
+            ...(restBadges ? { caseBadges: restBadges } : {}),
+          };
         }).catch(() => undefined);
       }
       const owners = new Set([ownerLayoutKey(ownerFor(req)), ...(caseOwner ? [ownerLayoutKey(caseOwner)] : [])]);
@@ -2026,6 +2049,7 @@ export function registerCaseRoutes(
         // these keys alone, so a settings save that landed in between is kept.
         let settingsUndo: Record<string, unknown> | undefined;
         let sharedRenamed = false;
+        let badgesRenamed = false;
         try {
           // settings.json is server-wide and caseOrder/lastUsedCase name the admin's cases, so only the
           // admin's rename touches it (a non-admin's own rename must not rewrite someone else's list).
@@ -2035,23 +2059,25 @@ export function registerCaseRoutes(
               const order = renameInOrder(existing.caseOrder, name, newName);
               const last = existing.lastUsedCase === name ? newName : undefined;
               const picked = existing.lastPickedCase === name ? newName : undefined;
-              // The shared run options (syncCaseState) follow the case to its new name.
+              // The shared run options (syncCaseState) and badges follow the case to its new name.
               const shared = renameCaseSettings(existing.caseSettings, name, newName);
-              if (!order && !last && !picked && !shared) return undefined;
+              const badges = renameCaseBadges(existing.caseBadges, name, newName);
+              if (!order && !last && !picked && !shared && !badges) return undefined;
               return {
                 ...existing,
                 ...(order ? { caseOrder: order } : {}),
                 ...(last ? { lastUsedCase: last } : {}),
                 ...(picked ? { lastPickedCase: picked } : {}),
                 ...(shared ? { caseSettings: shared } : {}),
+                ...(badges ? { caseBadges: badges } : {}),
               };
             });
             if (after) {
-              // caseSettings is undone by renaming its entry back (below), not by restoring the whole map, so a
-              // per-case save from another device that landed since is kept.
+              // Roll back the renamed entries individually so concurrent saves for other cases are kept.
               const keys = ['caseOrder', 'lastUsedCase', 'lastPickedCase'].filter((k) => after[k] !== before[k]);
               settingsUndo = Object.fromEntries(keys.map((k) => [k, before[k]]));
               sharedRenamed = after.caseSettings !== before.caseSettings;
+              badgesRenamed = after.caseBadges !== before.caseBadges;
             }
           }
           if (isLinked) {
@@ -2075,7 +2101,13 @@ export function registerCaseRoutes(
           if (undo) {
             await mutateSettingsFile((current) => {
               const back = sharedRenamed ? renameCaseSettings(current.caseSettings, newName, name) : null;
-              return { ...current, ...undo, ...(back ? { caseSettings: back } : {}) };
+              const backBadges = badgesRenamed ? renameCaseBadges(current.caseBadges, newName, name) : null;
+              return {
+                ...current,
+                ...undo,
+                ...(back ? { caseSettings: back } : {}),
+                ...(backBadges ? { caseBadges: backBadges } : {}),
+              };
             }).catch(() => {});
           }
           if (moveFolder) {
@@ -2123,6 +2155,46 @@ export function registerCaseRoutes(
     }
   });
 
+  app.patch(
+    '/api/cases/:name',
+    async (req, reply): Promise<ApiResponse<{ name: string; badge: CaseBadge | null }> | undefined> => {
+      if (isMultiUserMode() && !requireAdmin(req, reply)) return;
+      const { name } = req.params as { name: string };
+      let badge: CaseBadge | null = null;
+      try {
+        const { after } = await mutateSettingsFile(async (current) => {
+          if (current.projectBadgesEnabled !== true) {
+            reply
+              .code(403)
+              .send(createErrorResponse(ApiErrorCode.FORBIDDEN, 'Case badge updates require projectBadgesEnabled.'));
+            return;
+          }
+          const update = parseBody(UpdateCaseSchema, req.body, 'Invalid case update');
+          if (!SAFE_CASE_NAME.test(name)) {
+            reply.code(400).send(createErrorResponse(ApiErrorCode.INVALID_INPUT, 'Invalid case name'));
+            return;
+          }
+          if (!(await caseVisibleToCaller(name, req))) {
+            reply.code(404).send(createErrorResponse(ApiErrorCode.NOT_FOUND, 'Case not found'));
+            return;
+          }
+          badge = normalizeCaseBadge(update.badge);
+          return { ...current, caseBadges: mergeCaseBadge(current.caseBadges, name, badge) };
+        });
+        if (!after) return;
+        return { success: true, data: { name, badge } };
+      } catch (err) {
+        if (err instanceof SettingsWriteRefusedError) {
+          return reply.code(409).send(settingsWriteErrorResponse(err));
+        }
+        if (err instanceof SharedCaseLimitError) {
+          return reply.code(400).send(createErrorResponse(ApiErrorCode.INVALID_INPUT, err.message));
+        }
+        throw err;
+      }
+    }
+  );
+
   // ========== Reorder Cases ==========
 
   app.put('/api/cases/order', async (req, reply): Promise<ApiResponse<{ order: string[] }> | undefined> => {
@@ -2150,6 +2222,13 @@ export function registerCaseRoutes(
       return createErrorResponse(ApiErrorCode.INVALID_INPUT, 'Invalid case name');
     }
 
+    let badge: CaseBadge | null = null;
+    if (isAdmin(req)) {
+      const settings = await readJsonConfig<Record<string, unknown>>(SETTINGS_PATH, 'settings', {});
+      if (settings.projectBadgesEnabled === true) badge = readCaseBadge(settings.caseBadges, name);
+    }
+    const badgeInfo = badge ? { badge } : {};
+
     // Fold ownership INTO the match (don't early-return): a non-owned same-named remote/
     // docker case is skipped so control falls through to the caller's own LOCAL case
     // (remote/docker names are globally unique, local names per-user). No metadata is
@@ -2161,6 +2240,7 @@ export function registerCaseRoutes(
       if (!host) return createErrorResponse(ApiErrorCode.NOT_FOUND, 'Remote host not found');
       return {
         name,
+        ...badgeInfo,
         path: remoteDisplayPath({ username: host.username, host: host.host, path: remoteCase.remotePath }),
         hasClaudeMd: false,
         location: 'remote',
@@ -2182,6 +2262,7 @@ export function registerCaseRoutes(
       const container = dockerCase.container ?? dockerContainerName(dockerCase.name);
       return {
         name,
+        ...badgeInfo,
         path: dockerDisplayPath({ container, path: dockerCase.hostWorkspacePath }),
         hasClaudeMd: await boundedPathExists(join(dockerCase.hostWorkspacePath, 'CLAUDE.md')),
         location: 'docker',
@@ -2216,11 +2297,12 @@ export function registerCaseRoutes(
           describeUnknownPath('Case folder', casePath, { pastCap: true })
         );
       }
-      return { name, path: casePath, hasClaudeMd: false, linked: true, unreachable: true };
+      return { name, ...badgeInfo, path: casePath, hasClaudeMd: false, linked: true, unreachable: true };
     }
 
     return {
       name,
+      ...badgeInfo,
       path: casePath,
       // Probed like the folder above, or a healthy case reads as having no CLAUDE.md under the cap.
       hasClaudeMd: (await probePath(join(casePath, 'CLAUDE.md'), { pastCap: true })) === 'present',
