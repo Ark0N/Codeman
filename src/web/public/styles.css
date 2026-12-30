@@ -19327,16 +19327,26 @@ html[data-tab-orientation='vertical'] .tab-rail .tab-cluster.tab-filtered-out {
   display: none !important;
 }
 
-/* The box reuses .session-sidebar-filter / -input; this only adds the clear
-   button over its right edge and the "No sessions match" line. */
+/* Keep the clear button anchored to the input field even when a sibling
+   control sits beside it inside .tab-rail-search. */
 .tab-rail-search {
-  position: relative;
   /* Clear of the 16px resize handle on the rail's right edge. */
   padding-right: calc(0.25rem + 16px);
 }
 
+.tab-rail-search-field {
+  position: relative;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
 .tab-rail-search .session-sidebar-filter-input {
-  padding-right: 1.6rem;
+  display: block;
+  min-height: 26px;
+}
+
+.tab-rail-search-field:has(.tab-rail-search-clear:not([hidden])) .session-sidebar-filter-input {
+  padding-inline-end: 30px;
 }
 
 /* The native WebKit clear glyph would sit under ours. */
@@ -19347,16 +19357,19 @@ html[data-tab-orientation='vertical'] .tab-rail .tab-cluster.tab-filtered-out {
 .tab-rail-search-clear {
   position: absolute;
   top: 50%;
-  right: calc(0.45rem + 16px);
-  width: 1.2rem;
-  height: 1.2rem;
+  inset-inline-end: 2px;
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
   padding: 0;
   transform: translateY(-50%);
   border: 0;
   border-radius: 50%;
   background: transparent;
-  color: var(--text-dim);
-  font-size: 0.95rem;
+  color: var(--text);
+  font-size: 18px;
+  font-weight: 700;
   line-height: 1;
   cursor: pointer;
 }
@@ -19364,7 +19377,6 @@ html[data-tab-orientation='vertical'] .tab-rail .tab-cluster.tab-filtered-out {
 .tab-rail-search-clear:hover,
 .tab-rail-search-clear:focus-visible {
   background: var(--control-bg-hover);
-  color: var(--text);
 }
 
 .tab-rail-search-clear[hidden],
