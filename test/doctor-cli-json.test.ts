@@ -10,16 +10,17 @@
 // (`/usr/local/bin`), so the only CLI the doctor can find is a fixture this file wrote.
 
 import { execFile, execFileSync } from 'node:child_process';
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { STOCK_CLIS } from '../src/config/cli-registry/stock.js';
+import type { DependencyReportJson } from '../src/utils/dependency-report.js';
 
 const ROOT = join(import.meta.dirname, '..');
 
 interface DoctorRun {
-  report: { tools: Array<{ id: string; status: string; path?: string; category: string }> } & Record<string, any>;
+  report: DependencyReportJson;
   stderr: string;
 }
 
@@ -78,12 +79,54 @@ describe('codeman doctor --json', () => {
       const node = report.tools.find((t) => t.id === 'node');
       expect(node?.status).toBe('ok');
       expect(report.tools.every((t) => t.category === 'core')).toBe(true);
+      expect(report.tmux).toBeUndefined();
       // The override was accepted (an ignored or invalid clis.json warns on stderr), and nothing
       // the doctor found, and so ran, lives outside this test's own temp dirs.
       expect(stderr).not.toContain('[cli-registry]');
       for (const t of report.tools.filter((t) => t.path)) {
         expect(t.path!.startsWith(h.bare) || t.path!.startsWith(h.home)).toBe(true);
       }
+    } finally {
+      h.cleanup();
+    }
+  }, 90_000);
+
+  it('reports the installed tmux build, running server and mismatch in JSON', async () => {
+    const h = hermeticDoctorEnv();
+    try {
+      const fake = join(h.bare, 'tmux');
+      const socketRoot = join(h.home, 'sockets');
+      mkdirSync(join(socketRoot, `tmux-${process.getuid!()}`), { recursive: true, mode: 0o700 });
+      writeFileSync(
+        fake,
+        [
+          '#!/bin/sh',
+          'if [ "$1" = "-V" ]; then echo "tmux 3.8a"; exit 0; fi',
+          '[ "$1 $2" = "-N -S" ] || exit 1',
+          '[ "$6" = "#{version}|#{pid}|#{start_time}" ] || exit 1',
+          "printf '3.6|2147483647|1798214400\\n%%42\\n'",
+        ].join('\n'),
+        { mode: 0o755 }
+      );
+      writeFileSync(`${fake}.build.json`, '{"builtAt":"2026-12-26T00:00:00Z"}');
+      const { report } = await runDoctor({ ...h.env, CODEMAN_TMUX_SOCKET: 'doctor-fixture', TMUX_TMPDIR: socketRoot });
+      const client = { path: realpathSync(fake), version: 'tmux 3.8a', buildDate: '2026-12-26T00:00:00.000Z' };
+      expect(report.tools.find((tool) => tool.id === 'tmux')).toMatchObject({ status: 'ok' });
+      expect(report.tmux).toMatchObject({
+        client,
+        destinationSocket: 'doctor-fixture',
+        destinationClient: client,
+        servers: [
+          {
+            socket: 'doctor-fixture',
+            status: 'running',
+            version: '3.6',
+            pid: 2147483647,
+            paneCount: 1,
+            versionMismatch: true,
+          },
+        ],
+      });
     } finally {
       h.cleanup();
     }

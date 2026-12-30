@@ -332,6 +332,23 @@
 
     // Welcome / quick start / common actions
     'Manage AI Coding tools in persistent tmux sessions.': '在持久化 tmux 会话中管理 AI 编程工具。',
+    'tmux runtime': 'tmux 运行环境',
+    'New sessions:': '新会话：',
+    'Socket:': '套接字：',
+    'Installed version:': '已安装版本：',
+    'Server version:': '服务器版本：',
+    'Version unavailable': '版本不可用',
+    'Server is not running': '服务器未运行',
+    'Server status unavailable': '服务器状态不可用',
+    'Panes:': '窗格数：',
+    'Executable:': '可执行文件：',
+    'Build date:': '构建日期：',
+    'Build date unavailable': '构建日期不可用',
+    'File modified:': '文件修改时间：',
+    'Server PID:': '服务器进程 ID：',
+    'Server started:': '服务器启动时间：',
+    'Version mismatch: running server differs from the installed client.':
+      '版本不匹配：运行中的服务器与已安装的客户端版本不同。',
     'Select case': '选择案例',
     'Select Case': '选择案例',
     'Search cases': '搜索案例',

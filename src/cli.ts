@@ -1463,12 +1463,16 @@ program
       officeVerdict = await probeOfficeConverter();
     }
     const results = applyOfficeConverterProbe(checked, officeVerdict);
+    const tmuxPath = results.find((result) => result.id === 'tmux')?.path;
+    const { readTmuxInventory, formatTmuxInventory } = await import('./utils/tmux-inventory.js');
+    const tmux = tmuxPath ? await readTmuxInventory(tmuxPath) : undefined;
 
     if (options.json) {
       // Raw JSON, never styled: this output is parsed, not read.
-      console.log(JSON.stringify(renderJson(results, host.environment), null, 2));
+      console.log(JSON.stringify(renderJson(results, host.environment, tmux), null, 2));
     } else {
       console.log(renderTable(results, host.environment, DOCTOR_STYLE));
+      if (tmux) console.log(`\n${formatTmuxInventory(tmux).join('\n')}`);
     }
     process.exit(computeExitCode(results));
   });

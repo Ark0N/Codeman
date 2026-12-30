@@ -340,6 +340,15 @@ codeman web             # then open http://localhost:3000
 `codeman doctor --json` gives machine-readable output, and `--category core` narrows it to
 the things a session cannot start without.
 
+The tmux runtime section shows the executable, version, and socket for new sessions,
+even when the socket is idle. It also shows running local named sockets and their
+server versions and pane counts. A version mismatch can appear after upgrading tmux
+while its server is still running. Managed builds can report their build date from
+a sibling `tmux.build.json` file with a `builtAt` timestamp. File modification time is
+shown separately. The same read-only check is available in Settings > System > Diagnostics.
+See the [diagnostics API](https://github.com/Ark0N/Codeman/blob/master/docs/api-reference.md#diagnostics)
+for the JSON fields.
+
 If the dashboard loads and **+ New Session** opens, you are done. Continue to
 [Quick Start](Quick-Start).
 

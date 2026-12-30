@@ -2012,6 +2012,21 @@ Only replies from `allowedUserIds`, in `guildId`, inside a thread the bridge cre
 
 `GET /api/doctor[?category=core|office|other]` returns the `codeman doctor --json` report (`platform`, `summary`, `tools[]` with `status` `ok` \| `missing` \| `outdated` \| `skipped` \| `error`, `version`, `path`, `installHint`). A LibreOffice that answers `--version` is also given a test conversion; when no PDF comes out (LibreOffice exits 0 on a failed conversion) its row is `error` with the reason in `reason`. The probe engine is synchronous, so it runs in a child process of the same entry script, never on the server's event loop (30 s timeout). It names install paths and versions, so it is admin only in multi-user mode (`403`). `400` for an unknown category, `500` if the child produces no report.
 
+
+When the report includes an installed tmux, `tmux.client` describes the executable on
+`PATH` and its full version. `tmux.destinationSocket` and `tmux.destinationClient`
+identify the socket and executable for new sessions, including when the socket is idle.
+Client details include the resolved `path`, `version`, and, when available, `modifiedAt`
+and `buildDate`. A sibling `tmux.build.json` can provide the build date in its `builtAt` field.
+
+`tmux.servers[]` reports the configured socket and checks up to 64 other named sockets in
+the same local tmux socket directory. Each entry has a `socket` and a `status` of
+`running`, `not running`, or `unavailable`. Other sockets confirmed to have no server
+are omitted. Running entries include `version`, `pid`, and `paneCount`. They include
+`startedAt` and the server's `binary` details when available. `versionMismatch: true`
+means the running version differs from the installed client. The probes are read-only
+and the runtime report preserves the dependency check's exit code.
+
 ## Local model
 
 `GET /api/local-model` looks at the machine the server runs on and says which local coding model fits it, with which agent CLI, where an install of one stands and which models are on the machine. Eight verbs install a model (a first one, or another one beside it), switch to a model that is already there, pause and continue a job, stop and start the model runtime, delete one model, install one more agent CLI beside an installed model, and remove everything again. It covers Apple silicon macOS only; anywhere else the GET is still a `200`, with verdict `none`, and nothing can be installed. How it works: [local-models.md](local-models.md).
