@@ -6323,7 +6323,7 @@ Object.assign(CodemanApp.prototype, {
         </div>
         <div class="attachment-history-header-actions">
           <button type="button" class="btn-icon-sm" id="attachmentHistoryRefreshBtn" title="Refresh" aria-label="Refresh attachments">&#x21BB;</button>
-          <button type="button" class="btn-icon-sm" id="attachmentHistoryCloseBtn" title="Close" aria-label="Close attachments">&times;</button>
+          <button type="button" class="btn-icon-sm popup-close" id="attachmentHistoryCloseBtn" title="Close" aria-label="Close attachments">&times;</button>
         </div>
       </div>
       <div class="attachment-history-list" id="attachmentHistoryList"></div>
@@ -6629,7 +6629,7 @@ Object.assign(CodemanApp.prototype, {
           <span class="status streaming">streaming</span>
         </div>
         <div class="log-viewer-window-actions">
-          <button onclick="app.closeLogViewerWindow(${escapeHtml(JSON.stringify(windowId))})" title="Close">×</button>
+          <button class="popup-close popup-close--compact" onclick="app.closeLogViewerWindow(${escapeHtml(JSON.stringify(windowId))})" title="Close">×</button>
         </div>
       </div>
       <div class="log-viewer-window-body" id="log-viewer-body-${windowId}">
@@ -6809,7 +6809,7 @@ Object.assign(CodemanApp.prototype, {
         </div>
         <div class="image-popup-actions">
           <button onclick="app.openImageInNewTab(${escapeHtml(JSON.stringify(imageUrl))})" title="Open in new tab">↗</button>
-          <button onclick="app.closeImagePopup(${escapeHtml(JSON.stringify(imageId))})" title="Close">×</button>
+          <button class="popup-close popup-close--compact" onclick="app.closeImagePopup(${escapeHtml(JSON.stringify(imageId))})" title="Close">×</button>
         </div>
       </div>
       <div class="image-popup-body">

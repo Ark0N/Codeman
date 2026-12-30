@@ -7520,6 +7520,19 @@ html[data-skin="og"] .welcome-primary:hover {
   max-width: 340px;
 }
 
+/* Longer than a laptop screen: without a height of its own its header, with the close button, was off the top. */
+#helpModal > .modal-content {
+  max-height: 85vh;
+  display: flex;
+  flex-direction: column;
+}
+
+#helpModal .modal-body {
+  overflow-y: auto;
+  flex: 1;
+  min-height: 0;
+}
+
 .modal-content.modal-lg {
   max-width: 540px;
   max-height: 85vh;
@@ -17509,13 +17522,13 @@ html[data-tab-orientation='vertical'] .home-sessions {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 30px;
-  height: 30px;
+  width: 36px;
+  height: 36px;
   padding: 0;
   border-radius: 9px;
-  font-size: 1.2rem;
-  color: var(--text-dim);
-  background: transparent;
+  font-size: 26px;
+  color: var(--text);
+  background: var(--bg-hover);
   transition:
     background 0.15s ease,
     color 0.15s ease,
@@ -21631,13 +21644,13 @@ html[data-skin='rose-pine-dawn'] {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 30px;
-  height: 30px;
+  width: 36px;
+  height: 36px;
   padding: 0;
   border-radius: 9px;
-  font-size: 1.2rem;
-  color: var(--text-dim);
-  background: transparent;
+  font-size: 26px;
+  color: var(--text);
+  background: var(--bg-hover);
   transition:
     background 0.15s ease,
     color 0.15s ease,

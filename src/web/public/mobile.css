@@ -3659,9 +3659,9 @@ html:is([data-skin="paper-gray"], [data-skin="solarized-light"], [data-skin="cat
   }
 
   :is(#appSettingsModal, #sessionOptionsModal, #createCaseModal) .set-head-actions .modal-close {
-    width: 36px;
-    height: 36px;
-    font-size: 1.35rem;
+    width: var(--touch-target-min);
+    height: var(--touch-target-min);
+    font-size: 28px;
   }
 
   :is(#appSettingsModal, #sessionOptionsModal, #createCaseModal) .set-foot {
