@@ -124,4 +124,26 @@ button:is(
     min-width: 0;
     max-width: none;
   }
+
+  #lifecycleWindow {
+    width: calc(100vw - 16px) !important;
+    min-width: 0 !important;
+  }
+
+  #lifecycleWindowHeader {
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
+  #lifecycleWindowHeader > div {
+    flex: 1 1 100%;
+    justify-content: space-between;
+    min-width: 0;
+  }
+
+  #lifecycleWindowHeader > div > div {
+    flex: 1 1 auto;
+    flex-wrap: wrap !important;
+    min-width: 0;
+  }
 }

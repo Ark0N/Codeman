@@ -213,8 +213,9 @@ for (const m of cssCorpus.matchAll(/([A-Za-z_][\w-]*-)(?:\$\{|['"`]\s*\+)/g)) dy
 const dynamicSuffixes = new Set();
 for (const m of cssCorpus.matchAll(/(?:\}|\+\s*['"`])(-[\w-]+)/g)) dynamicSuffixes.add(m[1]);
 
+const cssFiles = [join(PUBLIC_DIR, 'styles.css'), join(PUBLIC_DIR, 'mobile.css'), join(PUBLIC_DIR, 'popup-close.css')];
 const deadCss = [];
-for (const cssFile of [join(PUBLIC_DIR, 'styles.css'), join(PUBLIC_DIR, 'mobile.css')]) {
+for (const cssFile of cssFiles) {
   const seen = new Map();
   postcss.parse(read(cssFile), { from: cssFile }).walkRules((rule) => {
     const selector = rule.selector.replace(/\[[^\]]*\]/g, ' ').replace(/"[^"]*"|'[^']*'/g, ' ');
@@ -251,7 +252,7 @@ if (productionMode && testOnlyJs.length > 0) {
 
 if (deadJs.length === 0 && deadCss.length === 0) {
   console.log(
-    `✓ no unreferenced frontend code: ${byName.size} names in ${frontendFiles.length} scripts and the selectors of 2 stylesheets checked`
+    `✓ no unreferenced frontend code: ${byName.size} names in ${frontendFiles.length} scripts and the selectors of ${cssFiles.length} stylesheets checked`
   );
   process.exit(0);
 }

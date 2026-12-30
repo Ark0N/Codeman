@@ -7521,16 +7521,18 @@ html[data-skin="og"] .welcome-primary:hover {
 }
 
 /* Longer than a laptop screen: without a height of its own its header, with the close button, was off the top. */
-#helpModal > .modal-content {
-  max-height: 85vh;
-  display: flex;
-  flex-direction: column;
-}
+@media (min-width: 600px) {
+  #helpModal > .modal-content {
+    max-height: 85vh;
+    display: flex;
+    flex-direction: column;
+  }
 
-#helpModal .modal-body {
-  overflow-y: auto;
-  flex: 1;
-  min-height: 0;
+  #helpModal .modal-body {
+    overflow-y: auto;
+    flex: 1;
+    min-height: 0;
+  }
 }
 
 .modal-content.modal-lg {
@@ -17522,11 +17524,6 @@ html[data-tab-orientation='vertical'] .home-sessions {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 36px;
-  height: 36px;
-  padding: 0;
-  border-radius: 9px;
-  font-size: 26px;
   color: var(--text);
   background: var(--bg-hover);
   transition:
@@ -21644,11 +21641,6 @@ html[data-skin='rose-pine-dawn'] {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 36px;
-  height: 36px;
-  padding: 0;
-  border-radius: 9px;
-  font-size: 26px;
   color: var(--text);
   background: var(--bg-hover);
   transition:

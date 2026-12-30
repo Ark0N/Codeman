@@ -4304,7 +4304,7 @@
         <div class="notif-drawer-actions">
           <button class="btn-notif-action" onclick="app.notificationManager?.markAllRead()" title="Mark all read">&#x2713;</button>
           <button class="btn-notif-action" onclick="app.notificationManager?.clearAll()" title="Clear all">&#x1F5D1;</button>
-          <button class="btn-notif-action" onclick="app.toggleNotifications()" title="Close">&times;</button>
+          <button class="btn-notif-action popup-close popup-close--compact" onclick="app.toggleNotifications()" title="Close">&times;</button>
         </div>
       </div>
       <div class="notif-drawer-list" id="notifList"></div>
@@ -4449,7 +4449,7 @@
           <input id="lifecycleFilterSession" type="text" placeholder="Session ID..." style="background:#0d0d0d;color:#e0e0e0;border:1px solid #444;border-radius:4px;padding:2px 6px;font-size:11px;width:120px">
           <button onclick="app.loadLifecycleLog()" style="background:#333;color:#ccc;border:1px solid #444;border-radius:4px;padding:2px 8px;font-size:11px;cursor:pointer">Refresh</button>
         </div>
-        <button onclick="app.closeLifecycleLog()" style="background:none;border:none;color:#888;font-size:18px;cursor:pointer;padding:0 4px;line-height:1" aria-label="Close">&times;</button>
+        <button class="popup-close popup-close--compact" onclick="app.closeLifecycleLog()" aria-label="Close">&times;</button>
       </div>
     </div>
     <div style="overflow:auto;height:calc(100% - 36px);padding:4px 0">

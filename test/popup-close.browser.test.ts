@@ -18,6 +18,8 @@ const SHOTS = process.env.POPUP_CLOSE_SHOTS;
 const POPUPS: Array<[string, string, string, 'compact'?]> = [
   ['settings', 'app.openAppSettings()', '#appSettingsModal .set-head-actions .modal-close'],
   ['session options', `app.openSessionOptions('${SESSION}')`, '#sessionOptionsModal .set-head-actions .modal-close'],
+  ['local model', 'app.openLocalModelWindow()', '#localModelModal .modal-close'],
+  ['case picker', 'app.showMobileCasePicker()', '#mobileCasePickerModal .modal-close'],
   ['help', 'app.showHelp()', '#helpModal .modal-close'],
   ['files', 'app.toggleFileBrowserButton()', '#fileBrowserPanel .popup-close'],
   ['changes', 'app.toggleGitStatusPanel()', '#gitStatusPanel .popup-close'],
@@ -28,6 +30,8 @@ const POPUPS: Array<[string, string, string, 'compact'?]> = [
     "document.getElementById('responseViewer').classList.add('visible')",
     '#responseViewer .response-viewer-close',
   ],
+  ['notifications', 'app.toggleNotifications()', '#notifDrawer .popup-close', 'compact'],
+  ['lifecycle log', 'app.openLifecycleLog()', '#lifecycleWindow .popup-close', 'compact'],
   [
     'log window',
     `app.openLogViewerWindow('/tmp/server.log', '${SESSION}')`,
@@ -45,6 +49,7 @@ const POPUPS: Array<[string, string, string, 'compact'?]> = [
 
 describe.each([
   ['desktop', { viewport: { width: 1280, height: 800 } }, 36, 30],
+  ['tablet', { viewport: { width: 1180, height: 820 }, hasTouch: true }, 44, 38],
   ['phone', { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, userAgent: ANDROID }, 44, 38],
 ])('the close button of popups on a %s', (device, options, size, compactSize) => {
   let server: WebServer;
@@ -96,6 +101,10 @@ describe.each([
         return [r.top + 4, r.bottom - 4].map((y) => el.contains(document.elementFromPoint(r.left + r.width / 2, y)));
       });
       expect(hit).toEqual([true, true]);
+      if (device === 'phone' && name === 'help') {
+        const modalBox = (await page.locator('#helpModal > .modal-content').boundingBox())!;
+        expect(Math.round(modalBox.height)).toBe(options.viewport.height);
+      }
     } finally {
       await page.close();
     }
