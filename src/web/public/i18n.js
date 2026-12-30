@@ -242,6 +242,7 @@
     Commands: '命令',
     'Attach files': '附加文件',
     'Open terminal': '打开终端',
+    'Jump to latest': '跳到最新消息',
     Conversation: '对话',
     'Session view': '会话视图',
     'Show the conversation (Alt+Shift+C)': '显示对话 (Alt+Shift+C)',
