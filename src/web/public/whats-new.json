@@ -1,13 +1,13 @@
 {
-  "version": "1.54.0",
+  "version": "1.55.0",
   "highlights": [
-    "Rename, new folder and upload in the Files panel (#895, #896)",
-    "Slash commands in the chat view (#900, opt-in)",
-    "An outline, a reading view and a preview tab for Markdown files (#916, #918)",
-    "Read My Mind works on Codex sessions (#894, opt-in)",
-    "Retitle a session from its conversation (#920, experimental, opt-in)",
-    "Unchanged tabs switch without a flash (#889)",
-    "AI checks move off a model that retires on 22 January (#915)",
-    "A case no longer pins the 1M Opus model by default (#910)"
+    "Retitle a session from the tab strip",
+    "An on/off setting for rename and new folder in the Files panel",
+    "Open desktop app links from the terminal and chat (#952)",
+    "Click underlined links in Codex answers (#942)",
+    "Jump to latest in Chat view (#947)",
+    "Codeman doctor finds more (#948, #949)",
+    "One server per data folder (#937)",
+    "A session that ran out no longer triggers password prompts (#938)"
   ]
 }
