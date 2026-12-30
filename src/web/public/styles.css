@@ -16639,6 +16639,7 @@ html:not([data-skin="og"]) {
    asking a question, and the user can ignore it. See reboot-restore-ui.js. */
 .reboot-restore-banner {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 0.6rem;
   padding: 0.45rem 1rem;
@@ -16701,6 +16702,23 @@ html:not([data-skin="og"]) {
 .reboot-restore-banner-accept:hover,
 .reboot-restore-banner-dismiss:hover {
   background: rgba(255, 255, 255, 0.24);
+}
+
+.reboot-restore-skipped {
+  flex: 1 0 100%;
+  display: grid;
+  gap: 0.3rem;
+  padding: 0.25rem 1.55rem 0.35rem;
+  color: rgba(255, 255, 255, 0.9);
+  font-weight: 500;
+}
+
+.reboot-restore-skipped-item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  overflow-wrap: anywhere;
 }
 
 .reboot-restore-banner-accept:disabled {

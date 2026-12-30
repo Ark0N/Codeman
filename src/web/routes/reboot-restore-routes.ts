@@ -37,6 +37,7 @@ import {
 import { getLocalModelService } from '../../local-model/install-job.js';
 import { rebootRestoreRegistry } from '../reboot-restore-registry.js';
 import {
+  legacyResumeIdFor,
   rejectAlreadyLive,
   resumeLaunchFields,
   type RebootRestoreEntry,
@@ -67,6 +68,23 @@ function toBannerItem(entry: RebootRestoreEntry) {
   };
 }
 
+/** Collect every conversation id currently open across live sessions. */
+function collectLiveConversationIds(sessions: Iterable<Session>): Set<string> {
+  const ids = new Set<string>();
+  for (const session of sessions) {
+    const state = typeof session.toState === 'function' ? session.toState() : undefined;
+    for (const id of [
+      session.claudeSessionId,
+      state?.resumeSessionId,
+      ...(session.claudeSessionChain ?? []),
+      state ? legacyResumeIdFor(state) : undefined,
+    ]) {
+      if (id) ids.add(id);
+    }
+  }
+  return ids;
+}
+
 export function registerRebootRestoreRoutes(app: FastifyInstance, ctx: RebootRestoreCtx): void {
   const accessorFor = (req: Parameters<typeof getAuthUser>[0]) => {
     const user = getAuthUser(req);
@@ -76,9 +94,20 @@ export function registerRebootRestoreRoutes(app: FastifyInstance, ctx: RebootRes
   // ========== What is on offer ==========
 
   app.get('/api/reboot-restore', async (req) => {
-    const entries = rebootRestoreRegistry.list(accessorFor(req));
+    const canAccess = accessorFor(req);
+    const entries = rebootRestoreRegistry.list(canAccess);
+    const liveIds = new Set(ctx.sessions.keys());
+    const liveConversations = collectLiveConversationIds(ctx.sessions.values());
+    const { restore, skipped: alreadyLive } = rejectAlreadyLive(entries, liveIds, liveConversations);
+    rebootRestoreRegistry.remove(alreadyLive.map((item) => item.sessionId));
+    const skipped = rebootRestoreRegistry.listSkipped(canAccess);
     return {
-      sessions: entries.map(toBannerItem),
+      sessions: restore.map(toBannerItem),
+      skipped: skipped.map((item) => ({
+        id: item.sessionId,
+        reason: item.reason,
+        ...(item.workingDir ? { workingDir: item.workingDir } : {}),
+      })),
       // Said plainly here so the banner never implies a full restore: the pane is
       // new, so the conversation continues and the terminal history does not.
       scrollbackRestored: false,
@@ -116,10 +145,7 @@ export function registerRebootRestoreRoutes(app: FastifyInstance, ctx: RebootRes
       // here is tens of seconds old, and a conversation the user resumed by hand in
       // that window would be invisible to it.
       const liveSessionIds = () => new Set(ctx.sessions.keys());
-      const liveConversationIds = () =>
-        new Set(
-          [...ctx.sessions.values()].map((session) => session.claudeSessionId).filter((id): id is string => !!id)
-        );
+      const liveConversationIds = () => collectLiveConversationIds(ctx.sessions.values());
       const { restore, skipped } = rejectAlreadyLive(taken, liveSessionIds(), liveConversationIds());
       for (const entry of taken) {
         if (skipped.some((s) => s.sessionId === entry.sessionId)) unspent.delete(entry);
@@ -156,7 +182,7 @@ export function registerRebootRestoreRoutes(app: FastifyInstance, ctx: RebootRes
         // the user asked for, so `pastCap`. Anything but a directory that answered
         // is not rebuilt, and the entry stays on offer either way.
         if ((await probePathKind(entry.workingDir, { pastCap: true })) !== 'directory') {
-          failures.push({ sessionId: entry.sessionId, reason: 'workspace-missing' });
+          failures.push({ sessionId: entry.sessionId, workingDir: entry.workingDir, reason: 'workspace-missing' });
           continue;
         }
         // Multi-user workspace separation: the create route confines a non-admin's

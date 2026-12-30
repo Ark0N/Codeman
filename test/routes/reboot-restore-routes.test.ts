@@ -101,8 +101,78 @@ describe('GET /api/reboot-restore', () => {
     const app = await createHarness();
     const body = (await app.inject({ method: 'GET', url: '/api/reboot-restore' })).json().data;
     expect(body.sessions.map((s: { id: string }) => s.id)).toEqual(['a', 'b']);
+    expect(body.skipped).toEqual([]);
     expect(body.scrollbackRestored).toBe(false);
     await app.close();
+  });
+
+  it('filters sessions and conversations that are already live across all conversation id fields', async () => {
+    const byChain = offerEntry('from-chain');
+    byChain.resumeConversationId = 'conv-chain-tail';
+    const byResume = offerEntry('from-resume');
+    byResume.resumeConversationId = 'conv-resume-field';
+    const byCodex = offerEntry('from-codex');
+    byCodex.mode = 'codex';
+    byCodex.resumeConversationId = 'conv-codex-thread';
+    const stillOffered = offerEntry('still-offered');
+    stillOffered.resumeConversationId = 'conv-unique';
+    rebootRestoreRegistry.set([byChain, byResume, byCodex, stillOffered]);
+
+    const ctx = createMockRouteContext({ sessionId: 'live-1' });
+    const live = ctx.sessions.get('live-1')!;
+    live.claudeSessionChain = ['conv-chain-tail'];
+    live.toState = () => ({
+      id: 'live-1',
+      workingDir: '/tmp/live',
+      status: 'idle',
+      mode: 'codex',
+      resumeSessionId: 'conv-resume-field',
+      codexConfig: { resumeSessionId: 'conv-codex-thread' },
+    });
+    const app = await createHarnessWithCtx(ctx);
+
+    const body = (await app.inject({ method: 'GET', url: '/api/reboot-restore' })).json().data;
+    expect(body.sessions.map((s: { id: string }) => s.id)).toEqual(['still-offered']);
+    expect(rebootRestoreRegistry.list(() => true).map((e) => e.sessionId)).toEqual(['still-offered']);
+    await app.close();
+  });
+
+  it('returns actionable skipped items with their workspace path, scoped by owner', async () => {
+    const prevMultiuser = process.env.CODEMAN_MULTIUSER;
+    process.env.CODEMAN_MULTIUSER = '1';
+    try {
+      rebootRestoreRegistry.set(
+        [],
+        [
+          {
+            sessionId: 'a',
+            owner: 'alice',
+            reason: 'workspace-missing',
+            workingDir: '/tmp/codeman-reboot-restore-missing/a',
+          },
+          {
+            sessionId: 'b',
+            owner: 'bob',
+            reason: 'workspace-missing',
+            workingDir: '/tmp/codeman-reboot-restore-missing/b',
+          },
+        ]
+      );
+      const app = await createHarness({ username: 'alice', role: 'user' });
+
+      const body = (await app.inject({ method: 'GET', url: '/api/reboot-restore' })).json().data;
+      expect(body.skipped).toEqual([
+        {
+          id: 'a',
+          reason: 'workspace-missing',
+          workingDir: '/tmp/codeman-reboot-restore-missing/a',
+        },
+      ]);
+      await app.close();
+    } finally {
+      if (prevMultiuser === undefined) delete process.env.CODEMAN_MULTIUSER;
+      else process.env.CODEMAN_MULTIUSER = prevMultiuser;
+    }
   });
 
   it('never carries the persisted record itself to the browser', async () => {
@@ -122,7 +192,9 @@ describe('POST /api/reboot-restore/restore', () => {
 
     const first = (await app.inject({ method: 'POST', url: '/api/reboot-restore/restore', payload: {} })).json().data;
     expect(first.restored).toEqual([]);
-    expect(first.skipped).toEqual([{ sessionId: 'a', reason: 'workspace-missing' }]);
+    expect(first.skipped).toEqual([
+      { sessionId: 'a', reason: 'workspace-missing', workingDir: '/tmp/codeman-reboot-restore-missing/a' },
+    ]);
 
     // Nothing was built, so the entry goes back: a repo can be restored from a
     // backup between two clicks, and losing the offer would be unrecoverable.
@@ -158,7 +230,9 @@ describe('POST /api/reboot-restore/restore', () => {
       url: '/api/reboot-restore/restore',
       payload: { sessionIds: ['b'] },
     });
-    expect(res.json().data.skipped).toEqual([{ sessionId: 'b', reason: 'workspace-missing' }]);
+    expect(res.json().data.skipped).toEqual([
+      { sessionId: 'b', reason: 'workspace-missing', workingDir: '/tmp/codeman-reboot-restore-missing/b' },
+    ]);
 
     // 'a' was never taken, and 'b' came back because no pane was built for it.
     const left = (await app.inject({ method: 'GET', url: '/api/reboot-restore' })).json().data;
@@ -243,6 +317,53 @@ describe('POST /api/reboot-restore/dismiss', () => {
 
     const after = (await app.inject({ method: 'GET', url: '/api/reboot-restore' })).json().data;
     expect(after.sessions).toEqual([]);
+    await app.close();
+  });
+
+  it('drops skipped items alongside offered sessions and counts them in dismissed', async () => {
+    rebootRestoreRegistry.set(
+      [offerEntry('a')],
+      [{ sessionId: 'skip-1', reason: 'workspace-missing', workingDir: '/tmp/codeman-reboot-restore-missing/skip-1' }]
+    );
+    const app = await createHarness();
+
+    const res = await app.inject({ method: 'POST', url: '/api/reboot-restore/dismiss', payload: {} });
+    expect(res.json().data.dismissed).toBe(2);
+
+    const after = (await app.inject({ method: 'GET', url: '/api/reboot-restore' })).json().data;
+    expect(after.sessions).toEqual([]);
+    expect(after.skipped).toEqual([]);
+    await app.close();
+  });
+});
+
+describe('POST /api/reboot-restore/restore: unified conversation deduplication', () => {
+  it('skips an offer matching a live session claudeSessionChain or legacy config resume id', async () => {
+    const chainEntry = offerEntry('chain-offer');
+    chainEntry.resumeConversationId = 'conv-in-chain';
+    const codexEntry = offerEntry('codex-offer');
+    codexEntry.mode = 'codex';
+    codexEntry.resumeConversationId = 'conv-in-codex';
+    rebootRestoreRegistry.set([chainEntry, codexEntry]);
+
+    const ctx = createMockRouteContext({ sessionId: 'live-1' });
+    const live = ctx.sessions.get('live-1')!;
+    live.claudeSessionChain = ['conv-in-chain'];
+    live.toState = () => ({
+      id: 'live-1',
+      workingDir: '/tmp/live',
+      status: 'idle',
+      mode: 'codex',
+      codexConfig: { resumeSessionId: 'conv-in-codex' },
+    });
+    const app = await createHarnessWithCtx(ctx);
+
+    const res = (await app.inject({ method: 'POST', url: '/api/reboot-restore/restore', payload: {} })).json().data;
+    expect(res.restored).toEqual([]);
+    expect(res.skipped).toEqual([
+      { sessionId: 'chain-offer', reason: 'already-live' },
+      { sessionId: 'codex-offer', reason: 'already-live' },
+    ]);
     await app.close();
   });
 });

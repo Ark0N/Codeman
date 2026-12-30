@@ -49,6 +49,21 @@ import { isCleanPaneExit } from './pane-exit-sweep.js';
 /** Session statuses a reboot restore may rebuild. `stopped` is the kill marker. */
 const RESTORABLE_STATUSES: ReadonlySet<string> = new Set(['idle', 'busy', 'error']);
 
+/** Skip reasons worth surfacing in the post-reboot banner (excludes intentional stops and exits). */
+const ACTIONABLE_REBOOT_SKIP_REASONS: ReadonlySet<RebootRestoreRejection['reason']> = new Set([
+  'workspace-missing',
+  'workspace-forbidden',
+  'conversation-unknown',
+  'unsupported-mode',
+  'no-working-dir',
+  'local-model-not-ready',
+]);
+
+/** Whether a reboot-restore skip reason requires user attention in the banner. */
+export function isActionableRebootSkip(reason: RebootRestoreRejection['reason']): boolean {
+  return ACTIONABLE_REBOOT_SKIP_REASONS.has(reason);
+}
+
 /** Observations the reboot heuristic reads. Gathered by the caller, never here. */
 export interface RebootEvidence {
   /** Sessions that still had a live pane during reconciliation. */
@@ -158,6 +173,8 @@ export function resumeLaunchFields(state: SessionState, conversationId: string):
  */
 export interface RebootRestoreRejection {
   sessionId: string;
+  owner?: string;
+  workingDir?: string;
   reason:
     | 'no-persisted-record'
     | 'intentionally-ended'
@@ -289,7 +306,7 @@ export function planRebootRestore(
     }
     const recordReason = recordRejection(state);
     if (recordReason) {
-      skipped.push({ sessionId, reason: recordReason });
+      skipped.push({ sessionId, ...(state.owner ? { owner: state.owner } : {}), reason: recordReason });
       continue;
     }
     // Capability, not a CLI id. A claude-jsonl CLI resumes from the record alone
@@ -301,25 +318,30 @@ export function planRebootRestore(
       getCli(state.mode ?? 'claude')?.capabilities.transcript !== 'claude-jsonl' &&
       nativeConversationId === undefined
     ) {
-      skipped.push({ sessionId, reason: 'unsupported-mode' });
+      skipped.push({ sessionId, ...(state.owner ? { owner: state.owner } : {}), reason: 'unsupported-mode' });
       continue;
     }
     // The workspace before the store's answer: a codex session whose folder is gone
     // is reported as `workspace-missing`, the reason the user can act on, rather
     // than as `conversation-unknown` (the boot pass does not walk the store for it).
     if (!state.workingDir) {
-      skipped.push({ sessionId, reason: 'no-working-dir' });
+      skipped.push({ sessionId, ...(state.owner ? { owner: state.owner } : {}), reason: 'no-working-dir' });
       continue;
     }
     if (!workspaceExists(state.workingDir)) {
-      skipped.push({ sessionId, reason: 'workspace-missing' });
+      skipped.push({
+        sessionId,
+        ...(state.owner ? { owner: state.owner } : {}),
+        workingDir: state.workingDir,
+        reason: 'workspace-missing',
+      });
       continue;
     }
     if (nativeConversationId === null) {
       // The store had no exact answer: no rollout, two that tie, one in another
       // directory. Resuming the wrong conversation is worse than not offering one,
       // and the conversation stays reachable from the Resume list.
-      skipped.push({ sessionId, reason: 'conversation-unknown' });
+      skipped.push({ sessionId, ...(state.owner ? { owner: state.owner } : {}), reason: 'conversation-unknown' });
       continue;
     }
     restore.push({

@@ -1574,16 +1574,22 @@ since they live in the CLI's own transcript store and stay reachable from the
 Resume list. A plan nobody spends expires after 24 hours.
 
 - `GET /api/v1/reboot-restore` → `{ sessions: RestorableSession[],
-  scrollbackRestored: false }`, ownership-scoped in multi-user mode.
-  `RestorableSession`: `{ id, name?, workingDir, mode, owner? }`. The persisted
+  skipped: SkippedRebootSession[], scrollbackRestored: false }`, ownership-scoped
+  in multi-user mode. Entries whose session id or conversation id is already live
+  (checked across `claudeSessionId`, `resumeSessionId`, `claudeSessionChain`, and
+  the CLI registry's legacy resume config field) are dropped from the registry on
+  read. `RestorableSession`: `{ id, name?, workingDir, mode, owner? }`.
+  `SkippedRebootSession`: `{ id, reason, workingDir? }` for actionable boot-time
+  rejections (`workspace-missing`, `workspace-forbidden`, `conversation-unknown`,
+  `unsupported-mode`, `no-working-dir`, `local-model-not-ready`). The persisted
   record itself is never sent. `scrollbackRestored` is always `false` and exists
   so a client states it: a restored session is a NEW pane, so the conversation
   continues and the terminal history does not.
 - `POST /api/v1/reboot-restore/restore` with `{ sessionIds?: string[] }` (omit
   to restore everything the caller can see) → `{ restored: RestorableSession[],
-  skipped: { sessionId, reason }[] }`. `reason` is one of `workspace-missing`
+  skipped: { sessionId, reason, workingDir? }[] }`. `reason` is one of `workspace-missing`
   (the directory is gone, is no longer a directory, or sits on a mount that did
-  not answer a bounded probe; the entry stays on offer), `workspace-forbidden` (in multi-user mode it is
+  not answer a bounded probe; includes `workingDir` and stays on offer), `workspace-forbidden` (in multi-user mode it is
   outside the workspace of the user the session belongs to, re-checked against
   that owner's current grant rather than the caller's), `already-live` (the conversation is already
   open, typically resumed by hand from the Resume list), `capacity-reached`
