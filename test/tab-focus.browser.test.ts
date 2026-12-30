@@ -198,7 +198,7 @@ describe('Focus section in Chromium', () => {
     expect(await page.locator('#sessionTabs').getAttribute('role')).toBe('tablist');
     await page.click('#sessionTabs .session-tab[data-webview-id="web"]', { button: 'right' });
     const labels = await page.locator('.tab-rail-action-menu button').allTextContents();
-    expect(labels).toEqual(['Web tab settings', 'Add to Focus', 'Move to new group']);
+    expect(labels).toEqual(['Web tab settings', 'Add to Focus', 'Move to new group', 'Close web tab']);
     await page.click('.tab-rail-action-menu button:text-is("Add to Focus")');
     await settled();
     expect(puts).toHaveLength(1);

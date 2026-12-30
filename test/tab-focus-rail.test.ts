@@ -329,7 +329,7 @@ describe('adding and removing', () => {
     Object.defineProperty(event, 'currentTarget', { value: web });
     app.handleWebviewTabContextMenu(event, 'w1');
     expect(event.defaultPrevented).toBe(true);
-    expect(menuLabels()).toEqual(['Web tab settings', 'Add to Focus', 'Move to new group']);
+    expect(menuLabels()).toEqual(['Web tab settings', 'Add to Focus', 'Move to new group', 'Close web tab']);
     clickMenu('Add to Focus');
     await flush();
     expect(focusedIn(puts[0].layout)).toEqual(['session:s2', 'webview:w1']);
