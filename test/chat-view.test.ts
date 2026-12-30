@@ -1032,18 +1032,52 @@ describe('chat view module', () => {
     app.setChatViewMode('s1', 'terminal');
   });
 
-  it('translates the Jump to latest label in zh-CN and refreshes it after a language change', () => {
+  it('scrolls the conversation with a wheel turned over the Jump to latest button', () => {
+    const { app, box, scroller, scroll, wheel, resize } = scrollableChatView();
+    const view = app._chatView;
+    const win = scroller.ownerDocument.defaultView!;
+    scroller.scrollBy = ((opts: ScrollToOptions) => scroll(box.top + (opts.top ?? 0))) as typeof scroller.scrollBy;
+    const wheelOnButton = (deltaY: number, ctrlKey = false) =>
+      view.jumpBtn.dispatchEvent(new win.WheelEvent('wheel', { deltaY, ctrlKey, bubbles: true }));
+    resize();
+    wheel(-100);
+    scroll(500);
+    expect(view.jumpBtn.hidden).toBe(false);
+
+    wheelOnButton(-100);
+    wheelOnButton(-100);
+    expect(scroller.scrollTop).toBe(300);
+    expect(view.stuck).toBe(false);
+    // Ctrl+wheel zooms the page.
+    wheelOnButton(-100, true);
+    expect(scroller.scrollTop).toBe(300);
+
+    // Down to the bottom the same way: the button goes and new messages are followed again.
+    wheelOnButton(300);
+    expect(scroller.scrollTop).toBe(600);
+    expect(view.jumpBtn.hidden).toBe(true);
+    box.height = 1100;
+    resize();
+    expect(scroller.scrollTop).toBe(700);
+    app.setChatViewMode('s1', 'terminal');
+  });
+
+  it('translates the Jump to latest label in zh-CN, and back with the language alone', async () => {
     const { dom, win, app } = loadModule();
-    win.__codemanLanguage = 'zh-CN';
     win.eval(read('i18n.js'));
+    const i18n = win.CodemanI18n as { configure: (options: { language: string }) => void; start: () => void };
+    i18n.configure({ language: 'zh-CN' });
+    i18n.start();
     app.setChatViewMode('s1', 'chat');
     app.onChatViewActiveSession('s1');
+    await settle();
     expect(app._chatView.jumpBtn.textContent).toBe('\u8df3\u5230\u6700\u65b0\u6d88\u606f');
 
-    const i18n = win.CodemanI18n as { configure: (options: { language: string }) => void };
+    // No chat view sync in between: the button must not wait for one.
     i18n.configure({ language: 'en' });
-    app.onChatViewActiveSession('s1');
     expect(app._chatView.jumpBtn.textContent).toBe('Jump to latest');
+    i18n.configure({ language: 'zh-CN' });
+    expect(app._chatView.jumpBtn.textContent).toBe('\u8df3\u5230\u6700\u65b0\u6d88\u606f');
     app.setChatViewMode('s1', 'terminal');
     dom.window.close();
   });

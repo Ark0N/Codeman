@@ -246,6 +246,8 @@ Object.assign(CodemanApp.prototype, {
     const jumpBtn = document.createElement('button');
     jumpBtn.type = 'button';
     jumpBtn.className = 'chat-view-btn chat-view-jump';
+    // Outside the skipped conversation, so i18n.js translates the label, both ways.
+    jumpBtn.textContent = 'Jump to latest';
     jumpBtn.hidden = true;
     jumpBtn.addEventListener('click', () => {
       const view = this._chatView;
@@ -558,6 +560,19 @@ Object.assign(CodemanApp.prototype, {
       },
       { passive: true }
     );
+    // The jump button lies over the scroller, not in it, so a wheel turned on it scrolls nothing by
+    // itself. A first notch up makes the button appear under a resting pointer: without this the
+    // scrolling would stop there. (deltaY is in pixels as long as deltaMode is not read, Firefox too.)
+    view.jumpBtn.addEventListener(
+      'wheel',
+      (e) => {
+        if (e.ctrlKey) return;
+        if (e.deltaY < 0) up();
+        else reader();
+        scroller.scrollBy({ top: e.deltaY, behavior: 'instant' });
+      },
+      { passive: true }
+    );
     scroller.addEventListener('touchmove', reader, { passive: true });
     scroller.addEventListener('keydown', (e) => {
       if (CHAT_VIEW_SCROLL_UP_KEYS.has(e.key) || (e.key === ' ' && e.shiftKey)) up();
@@ -752,7 +767,6 @@ Object.assign(CodemanApp.prototype, {
     // send, a finished upload) was measured hidden, where scrollHeight is 0.
     if (previousId !== id || !wasShowing) this._chatViewAutosize();
     const agent = this._getResponseViewerAgentLabel?.() || 'Claude';
-    view.jumpBtn.textContent = this._chatViewT('Jump to latest');
     view.input.placeholder = this._chatViewTouchPrimary()
       ? this._chatViewT('Message {agent}', { agent })
       : this._chatViewT('Message {agent} (Enter to send, Shift+Enter for a new line)', { agent });
