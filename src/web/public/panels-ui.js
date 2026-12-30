@@ -4786,6 +4786,9 @@ Object.assign(CodemanApp.prototype, {
     this._bindFolderGridKeys();
     // Two quick opens (a chip, then its parent): only the newer one may render.
     const load = (this._folderGridLoad = (this._folderGridLoad || 0) + 1);
+    // The preview this click may have come from. One opened while the listing loads is newer
+    // than the click, so the grid must not close it.
+    const previewLoad = this._filePreviewLoad;
     let result = null;
     let status = 0;
     try {
@@ -4811,7 +4814,12 @@ Object.assign(CodemanApp.prototype, {
       this.showToast(`Cannot open folder ${folderPath}: ${reason}`, 'error');
       return;
     }
-    if (!this.isFilePreviewPage && this.$('filePreviewOverlay')?.classList.contains('visible')) this.closeFilePreview();
+    if (
+      !this.isFilePreviewPage &&
+      previewLoad === this._filePreviewLoad &&
+      this.$('filePreviewOverlay')?.classList.contains('visible')
+    )
+      this.closeFilePreview();
     this.folderGrid = { sessionId, ...result.data, index: null };
     this._renderFolderGrid();
     overlay.classList.add('visible');

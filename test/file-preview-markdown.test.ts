@@ -832,10 +832,12 @@ describe('Markdown preview :line suffixes and trailing-slash folder links', () =
     };
     const folderCalls: string[] = [];
     const folderFailures = new Set<string>();
+    let slowListing: Promise<void> | null = null;
     const fetchMock = vi.fn(async (url: string, init?: { body?: string }) => {
       if (url.endsWith('/folders')) {
         const folderPath = JSON.parse(init?.body || '{}').path as string;
         folderCalls.push(folderPath);
+        if (slowListing) await slowListing;
         if (folderFailures.has(folderPath)) {
           return {
             ok: false,
@@ -948,6 +950,20 @@ describe('Markdown preview :line suffixes and trailing-slash folder links', () =
     expect(gridOverlay.classList.contains('visible')).toBe(false);
     expect(shipped.showToast).toHaveBeenCalledWith(expect.stringContaining('Folder not found'), 'error');
 
+    // Slow listing: a file opened while it loads is newer than the click, so it stays open.
+    folderFailures.clear();
+    let answer = () => {};
+    slowListing = new Promise((done) => (answer = done));
+    byText('sub').dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true, cancelable: true }));
+    await shipped.openFilePreview('docs/newer.md', 's1');
+    answer();
+    await vi.waitFor(() => expect(gridOverlay.classList.contains('visible')).toBe(true));
+    expect(previewOverlay.classList.contains('visible')).toBe(true);
+    expect(document.getElementById('filePreviewBody')!.textContent).toContain('Note');
+    slowListing = null;
+    shipped.closeFolderGrid();
+    await shipped.openFilePreview('docs/README.md', 's1');
+
     // File preview tab: the preview stays open while the grid opens over it.
     shipped.isFilePreviewPage = true;
     byText('out').dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true, cancelable: true }));
@@ -955,7 +971,8 @@ describe('Markdown preview :line suffixes and trailing-slash folder links', () =
     expect(previewOverlay.classList.contains('visible')).toBe(true);
     expect(gridTitle.textContent).toBe('/tmp/out');
 
-    expect(folderCalls).toEqual(['/home/alice/repo/docs/sub', '/home/alice/repo/docs/sub', '/tmp/out']);
+    const sub = '/home/alice/repo/docs/sub';
+    expect(folderCalls).toEqual([sub, sub, sub, '/tmp/out']);
 
     shipped.isFilePreviewPage = false;
     byText('note').dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true, cancelable: true }));
