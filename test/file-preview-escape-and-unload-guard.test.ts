@@ -251,6 +251,23 @@ describe('Escape stepping between a docked preview and the folder grid', () => {
     expect(app.closeAllPanels).not.toHaveBeenCalled();
   });
 
+  it('opens a tile of a grid over a docked preview above the grid, not under it', async () => {
+    const { app, document } = loadApp(false);
+    app.setupEventListeners();
+    await app.openFilePreview('docs/a.md', 's1', null, { dock: true });
+    await app.openFolderGrid('/srv/repo/docs', 's1');
+    expect(app._isFilePreviewDocked()).toBe(true);
+
+    document.querySelectorAll<HTMLElement>('.folder-grid-tile')[1]!.click();
+    await flush();
+    expect(document.getElementById('filePreviewTitle')!.textContent).toContain('b.md');
+    expect(document.getElementById('filePreviewOverlay')!.classList.contains('is-docked')).toBe(false);
+
+    pressEscape();
+    expect(visible('filePreviewOverlay')).toBe(false);
+    expect(visible('folderGridOverlay')).toBe(true);
+  });
+
   it('still lets the grid close when another layer consumes Escape', async () => {
     const { app, document } = await dockedPreviewOverGrid();
     pressEscape(document.getElementById('filePreviewCloseBtn')!);
