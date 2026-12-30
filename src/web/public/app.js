@@ -1678,6 +1678,7 @@ class CodemanApp {
     const attachmentId = params.get('attachment') || null;
     const folderId = params.get('folder');
     const name = params.get('name');
+    const heading = params.get('heading');
     const fail = (message) => {
       this.$('filePreviewOverlay')?.classList.add('visible');
       const titleEl = this.$('filePreviewTitle');
@@ -1701,6 +1702,7 @@ class CodemanApp {
       return fail('Cannot open this preview.');
     }
     const options = folderId && name ? { folderFile: { folderId, name } } : {};
+    if (heading) options.heading = heading;
     await this.openFilePreview(filePath, sessionId, attachmentId, options);
   }
 
@@ -2963,7 +2965,7 @@ class CodemanApp {
    * newline is the agent's line break, wrong for a file (the File Viewer passes
    * false), where a README hard-wrapped at 80 columns would break at every wrap.
    */
-  _renderMarkdown(text, { breaks = true, localFileLinks = false } = {}) {
+  _renderMarkdown(text, { breaks = true, localFileLinks = false, extensions } = {}) {
     const src = text || '';
     if (typeof marked !== 'undefined' && marked.parse) {
       try {
@@ -2977,7 +2979,8 @@ class CodemanApp {
         }
         const customSchemes = this.loadAppSettingsFromStorage?.()?.customLinkSchemes;
         const desktopLinks = window.CodemanCustomLinks?.policy(customSchemes);
-        let html = this._sanitizeHtml(marked.parse(prepared, options), customSchemes);
+        const parser = extensions ? new marked.Marked({ extensions }) : marked;
+        let html = this._sanitizeHtml(parser.parse(prepared, options), customSchemes);
         // Wrap tables in a horizontal-scroll container so they overflow gracefully
         // on mobile without collapsing into block-level cells.
         html = html.replace(/<table>/g, '<div class="rv-table-wrap"><table>')
@@ -3315,7 +3318,7 @@ class CodemanApp {
    * filter: the agent chose that href as a link target, and left alone it opens
    * as a same-origin URL (a 404 page in a new tab).
    */
-  _linkifyFilePaths(root) {
+  _linkifyFilePaths(root, { filterTextLinks } = {}) {
     if (!root || typeof document === 'undefined') return;
     // Guarded: a stale cached constants.js must degrade to plain text, not throw
     // out of the middle of rendering a message.
@@ -3387,7 +3390,8 @@ class CodemanApp {
         }
         found.sort((a, b) => a.index - b.index);
       }
-      if (found.length > 0) targets.push([node, found]);
+      const links = filterTextLinks ? filterTextLinks(node, found) : found;
+      if (links.length > 0) targets.push([node, links]);
     }
 
     for (const [node, found] of targets) {

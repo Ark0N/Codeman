@@ -87,6 +87,16 @@ It renders what it can:
 | PDF and Office documents | Converted for preview when a converter is available.                       |
 | Anything else            | Download.                                                                  |
 
+In workspace Markdown, use `[[Guide]]` to open a sibling file. The viewer adds `.md` when
+you omit the extension. Paths like `[[./setup/Guide.md]]` and `[[../Overview]]` resolve
+from the current file's folder. Use `[[Guide|Read the guide]]` for a custom label,
+`[[Guide#Installation]]` to open at a heading, or `[[Guide#Installation|Install]]`
+to do both. `[[#Installation]]` jumps within the current file. In a table cell, escape the
+alias separator as `[[Guide\|Read the guide]]`.
+
+Wiki syntax stays visible in code and when escaped as `\[\[Guide\]\]`. Absolute paths,
+URLs, and paths that leave the workspace are shown as text.
+
 Caps: 10 MB for text preview, 2 GB for raw and download (set `CODEMAN_MAX_DOWNLOAD_BYTES`
 to change it, `0` for no limit — these bodies are streamed, so a large file costs a read
 stream rather than server memory). Sensitive paths (`.env`, anything
