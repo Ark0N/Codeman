@@ -87,6 +87,7 @@
     'Group name': '分组名称',
     'Web tab actions': '网页标签操作',
     'Web tab settings': '网页标签设置',
+    'Close web tab': '关闭网页标签',
     'New group': '新建分组',
     'Rename group': '重命名分组',
     'Rename case': '重命名案例',

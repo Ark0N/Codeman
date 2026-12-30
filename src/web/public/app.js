@@ -9139,6 +9139,7 @@ class CodemanApp {
     if (!menu) return;
     const trigger = this._tabGroupMenuTrigger;
     const identity = this._tabGroupMenuKey;
+    if (trigger?.getAttribute?.('aria-haspopup') === 'menu') trigger.setAttribute('aria-expanded', 'false');
     this._tabGroupMenu = null;
     this._tabGroupMenuTrigger = null;
     this._tabGroupMenuKey = null;
@@ -9178,18 +9179,25 @@ class CodemanApp {
     ]);
   }
 
-  /** Keyboard actions for a web-tab row in the vertical rail: its settings plus group moves. */
+  /**
+   * A web-tab row's menu in the vertical rail ("...", right-click, Shift+F10): settings,
+   * Focus, group moves and close. It opens without a tab layout too, so the "..." button
+   * always works.
+   */
   openTabWebviewMenu(event, webviewId) {
     const ref = { kind: 'webview', id: webviewId };
-    const moves = [...this._tabRefFocusActions(ref), ...this._tabRefMoveActions(ref)];
-    if (!moves.length) {
-      this.showWebviewModal?.(webviewId);
-      return false;
-    }
-    return this._openTabLayoutMenu(event, `webview:${webviewId}`, 'Web tab actions', [
-      { label: 'Web tab settings', run: () => this.showWebviewModal?.(webviewId) },
-      ...moves,
-    ]);
+    return this._openTabLayoutMenu(
+      event,
+      `webview:${webviewId}`,
+      'Web tab actions',
+      [
+        { label: 'Web tab settings', run: () => this.showWebviewModal?.(webviewId) },
+        ...this._tabRefFocusActions(ref),
+        ...this._tabRefMoveActions(ref),
+        { label: 'Close web tab', className: 'danger', run: () => this.closeWebviewTab?.(webviewId) },
+      ],
+      { anyLayout: true }
+    );
   }
 
   _openTabLayoutMenu(event, identity, ariaLabel, actions, { anyLayout = false } = {}) {
@@ -9239,6 +9247,8 @@ class CodemanApp {
 
     this._tabGroupMenu = menu;
     this._tabGroupMenuTrigger = trigger;
+    // Only a menu button carries the state; a tree row's aria-expanded is its own group's.
+    if (trigger?.getAttribute?.('aria-haspopup') === 'menu') trigger.setAttribute('aria-expanded', 'true');
     this._tabGroupMenuKey = identity;
     this._tabGroupMenuOutside = (pointerEvent) => {
       if (menu.contains(pointerEvent.target) || (trigger && trigger.contains?.(pointerEvent.target))) return;

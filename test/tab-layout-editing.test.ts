@@ -752,12 +752,37 @@ describe('web tab rows', () => {
       'Move to "Later"',
       'Move to Ungrouped',
       'Move to new group',
+      'Close web tab',
     ]);
     clickMenu('Move to Ungrouped');
     await flush();
     expect(keys(puts[0].layout.ungrouped)).toEqual(['session:s1', 'session:s3', 'webview:w1']);
     expect(document.activeElement).toBe(document.querySelector('.session-tab[data-webview-id="w1"]'));
     expect(app.showWebviewModal).not.toHaveBeenCalled();
+  });
+
+  it('has a "..." button in the rail only, which can close the tab even without a tab layout', () => {
+    installFetch();
+    const app = makeApp();
+    app.closeWebviewTab = vi.fn();
+    const more = () => document.querySelector<HTMLElement>('.session-tab[data-webview-id="w1"] .tab-more');
+    const open = () =>
+      app.openTabWebviewMenu({ preventDefault() {}, stopPropagation() {}, currentTarget: more() }, 'w1');
+    open();
+    expect(more()!.getAttribute('aria-expanded')).toBe('true');
+    app.closeTabGroupMenu();
+    expect(more()!.getAttribute('aria-expanded')).toBe('false');
+
+    app.tabLayout = null;
+    app._fullRenderSessionTabs();
+    open();
+    expect(menuLabels()).toEqual(['Web tab settings', 'Close web tab']);
+    clickMenu('Close web tab');
+    expect(app.closeWebviewTab).toHaveBeenCalledWith('w1');
+
+    document.documentElement.setAttribute('data-tab-orientation', 'horizontal');
+    app._fullRenderSessionTabs();
+    expect(more()).toBeNull();
   });
 
   it('moves down past the sessions that follow the moved one', async () => {
