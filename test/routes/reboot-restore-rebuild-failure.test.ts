@@ -359,7 +359,7 @@ describe('the workspace check at click time is bounded (#516)', () => {
 
     const res = (await app.inject({ method: 'POST', url: '/api/reboot-restore/restore', payload: {} })).json().data;
     expect(res.restored).toEqual([]);
-    expect(res.skipped).toEqual([{ sessionId: 'a', reason: 'workspace-missing' }]);
+    expect(res.skipped).toEqual([{ sessionId: 'a', reason: 'workspace-missing', workingDir: WORKSPACE }]);
     expect(constructed).toHaveLength(0);
     // One path the user asked for: probed past the bulk cap, still bounded.
     expect(vi.mocked(probePathKind)).toHaveBeenCalledWith(WORKSPACE, { pastCap: true });
@@ -379,7 +379,7 @@ describe('the workspace check at click time is bounded (#516)', () => {
       const app = await createHarness(ctx);
 
       const res = (await app.inject({ method: 'POST', url: '/api/reboot-restore/restore', payload: {} })).json().data;
-      expect(res.skipped).toEqual([{ sessionId: 'f', reason: 'workspace-missing' }]);
+      expect(res.skipped).toEqual([{ sessionId: 'f', reason: 'workspace-missing', workingDir: file }]);
       expect(constructed).toHaveLength(0);
       await app.close();
     } finally {

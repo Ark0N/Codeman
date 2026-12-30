@@ -1577,22 +1577,34 @@ drops it and the offer is gone; the conversations themselves are unaffected,
 since they live in the CLI's own transcript store and stay reachable from the
 Resume list. A plan nobody spends expires after 24 hours.
 
-- `GET /api/v1/reboot-restore` → `{ sessions: RestorableSession[],
-  scrollbackRestored: false }`, ownership-scoped in multi-user mode.
-  `RestorableSession`: `{ id, name?, workingDir, mode, owner? }`. The persisted
-  record itself is never sent. `scrollbackRestored` is always `false` and exists
-  so a client states it: a restored session is a NEW pane, so the conversation
-  continues and the terminal history does not.
+- `GET /api/v1/reboot-restore` -> `{ sessions: RestorableSession[],
+  skipped: SkippedRebootSession[], scrollbackRestored: false }`, ownership-scoped
+  in multi-user mode. Entries whose session id or conversation id matches a live
+  session's current `claudeSessionId` (which already reflects its resume id or
+  chain tail and updates on `/clear`) are dropped from the registry on read.
+  Superseded ids from `claudeSessionChain` or launch-time resume fields are not
+  treated as live. `RestorableSession`: `{ id, name?, workingDir, mode, owner? }`.
+  `SkippedRebootSession`: `{ id, name?, reason, workingDir? }` for actionable
+  boot-time rejections from the planner (`workspace-missing`,
+  `conversation-unknown`, `no-working-dir`; `workingDir` is included only for
+  `workspace-missing`, and `unsupported-mode` is excluded because plain shell
+  and unsupported CLIs are expected). `workspace-forbidden` and
+  `local-model-not-ready` are produced only by `POST /api/v1/reboot-restore/restore`,
+  never at boot. The persisted record itself is never sent. `scrollbackRestored`
+  is always `false` and exists so a client states it: a restored session is a NEW
+  pane, so the conversation continues and the terminal history does not.
 - `POST /api/v1/reboot-restore/restore` with `{ sessionIds?: string[] }` (omit
-  to restore everything the caller can see) → `{ restored: RestorableSession[],
-  skipped: { sessionId, reason }[] }`. `reason` is one of `workspace-missing`
+  to restore everything the caller can see) -> `{ restored: RestorableSession[],
+  skipped: { sessionId, reason, workingDir? }[] }`. `reason` is one of `workspace-missing`
   (the directory is gone, is no longer a directory, or sits on a mount that did
-  not answer a bounded probe; the entry stays on offer), `workspace-forbidden` (in multi-user mode it is
+  not answer a bounded probe; includes `workingDir` and stays on offer), `workspace-forbidden` (in multi-user mode it is
   outside the workspace of the user the session belongs to, re-checked against
-  that owner's current grant rather than the caller's), `already-live` (the conversation is already
-  open, typically resumed by hand from the Resume list), `capacity-reached`
-  (the global or per-user session cap), or `rebuild-failed` (the agent would not
-  start, most often a CLI binary missing from the server's PATH).
+  that owner's current grant rather than the caller's), `local-model-not-ready`
+  (the session ran on a local model whose runtime cannot be started right now),
+  `already-live` (the conversation is already open, typically resumed by hand
+  from the Resume list), `capacity-reached` (the global or per-user session
+  cap), or `rebuild-failed` (the agent would not start, most often a CLI binary
+  missing from the server's PATH).
   `409 CONFLICT` when that caller already has a restore running. Entries are
   removed from the plan before any pane is built, so a double-click cannot put
   two panes on one conversation; anything that never became a pane goes back on

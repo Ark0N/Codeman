@@ -3503,7 +3503,16 @@ html:is([data-skin="paper-gray"], [data-skin="solarized-light"], [data-skin="cat
     padding-left: calc(0.5rem + var(--safe-area-left));
     padding-right: calc(0.5rem + var(--safe-area-right));
     font-size: 0.7rem;
+    gap: 0.3rem;
+  }
+
+  .reboot-restore-banner-row {
     gap: 0.4rem;
+  }
+
+  .reboot-restore-skipped {
+    max-height: 120px;
+    padding: 0.1rem 0.25rem 0.15rem;
   }
 
   /* The session names and the scrollback note are the first things to go. The

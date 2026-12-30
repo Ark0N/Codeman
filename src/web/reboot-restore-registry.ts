@@ -35,7 +35,7 @@
  * @module web/reboot-restore-registry
  */
 
-import type { RebootRestoreEntry } from '../reboot-restore.js';
+import type { RebootRestoreEntry, RebootRestoreRejection } from '../reboot-restore.js';
 
 /**
  * A plan older than this is dropped on read. A machine that rebooted yesterday
@@ -46,6 +46,8 @@ const PLAN_TTL_MS = 24 * 60 * 60 * 1000;
 export class RebootRestoreRegistry {
   /** Keyed by session id, in the order the boot pass found them. */
   private entries = new Map<string, RebootRestoreEntry>();
+  /** Actionable rejections the boot pass kept for the banner. */
+  private skipped: RebootRestoreRejection[] = [];
   /** When the boot pass built the plan, in ms since the epoch. */
   private builtAt = 0;
   /**
@@ -69,10 +71,11 @@ export class RebootRestoreRegistry {
    */
   private spending = new Set<string | undefined>();
 
-  /** Replace the plan with what the boot pass found. An empty list clears it. */
-  set(entries: readonly RebootRestoreEntry[]): void {
+  /** Replace the plan with what the boot pass found. Empty lists clear it. */
+  set(entries: readonly RebootRestoreEntry[], skipped: readonly RebootRestoreRejection[] = []): void {
     this.entries = new Map(entries.map((entry) => [entry.sessionId, entry]));
-    this.builtAt = entries.length > 0 ? Date.now() : 0;
+    this.skipped = skipped.map((item) => ({ ...item }));
+    this.builtAt = entries.length > 0 || skipped.length > 0 ? Date.now() : 0;
     // A fresh boot plan supersedes anything an in-flight restore still holds.
     this.parked.clear();
   }
@@ -87,6 +90,24 @@ export class RebootRestoreRegistry {
   list(canAccess: (owner: string | undefined) => boolean): RebootRestoreEntry[] {
     this.dropIfExpired();
     return [...this.entries.values()].filter((entry) => canAccess(entry.owner));
+  }
+
+  /** Actionable rejections a viewer may see, using the same ownership filter as `list()`. */
+  listSkipped(canAccess: (owner: string | undefined) => boolean): RebootRestoreRejection[] {
+    this.dropIfExpired();
+    return this.skipped.filter((item) => canAccess(item.owner));
+  }
+
+  /** Drop offers and skipped records for sessions that are already live again. */
+  remove(sessionIds: readonly string[]): void {
+    if (sessionIds.length === 0) return;
+    const removed = new Set(sessionIds);
+    for (const id of removed) {
+      this.entries.delete(id);
+      this.parked.delete(id);
+    }
+    this.skipped = this.skipped.filter((item) => !removed.has(item.sessionId));
+    if (this.entries.size === 0 && this.parked.size === 0 && this.skipped.length === 0) this.builtAt = 0;
   }
 
   /**
@@ -157,8 +178,11 @@ export class RebootRestoreRegistry {
       this.parked.delete(sessionId);
       parkedRemoved += 1;
     }
-    if (this.entries.size === 0) this.builtAt = 0;
-    return removable.length + parkedRemoved;
+    const skippedBefore = this.skipped.length;
+    this.skipped = this.skipped.filter((item) => !canAccess(item.owner));
+    const skippedRemoved = skippedBefore - this.skipped.length;
+    if (this.entries.size === 0 && this.parked.size === 0 && this.skipped.length === 0) this.builtAt = 0;
+    return removable.length + parkedRemoved + skippedRemoved;
   }
 
   /**
@@ -179,6 +203,7 @@ export class RebootRestoreRegistry {
   /** Test hook: forget everything, including the single-flight claim. */
   reset(): void {
     this.entries.clear();
+    this.skipped = [];
     this.parked.clear();
     this.builtAt = 0;
     this.spending.clear();
@@ -190,6 +215,7 @@ export class RebootRestoreRegistry {
       // back afterwards and give an expired plan another full day of life.
       this.parked.clear();
       this.entries.clear();
+      this.skipped = [];
       this.builtAt = 0;
     }
   }

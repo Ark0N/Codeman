@@ -42,7 +42,12 @@ import { existsSync, mkdirSync, readFileSync, chmodSync, statSync } from 'node:f
 import fs from 'node:fs/promises';
 import { execSync } from 'node:child_process';
 import { hostname as getHostname, uptime as osUptime } from 'node:os';
-import { looksLikeHostReboot, newestPersistedActivity, planRebootRestore } from '../reboot-restore.js';
+import {
+  isActionableRebootSkip,
+  looksLikeHostReboot,
+  newestPersistedActivity,
+  planRebootRestore,
+} from '../reboot-restore.js';
 import { probeRebootWorkspaces, resolveRebootConversationIds } from './reboot-restore-boot.js';
 import { rebootRestoreRegistry } from './reboot-restore-registry.js';
 import { dataPath, getDataDir, CODEMAN_INSTANCE } from '../config/instance.js';
@@ -4155,7 +4160,10 @@ export class WebServer extends EventEmitter {
         console.log(`[Server]   ${rejection.sessionId}: ${rejection.reason}`);
       }
     }
-    rebootRestoreRegistry.set(restore);
+    rebootRestoreRegistry.set(
+      restore,
+      skipped.filter((item) => isActionableRebootSkip(item.reason))
+    );
     if (restore.length > 0) {
       console.log(`[Server] Host reboot detected; offering ${restore.length} session(s) for restore`);
     }
