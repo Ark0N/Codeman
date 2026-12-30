@@ -464,6 +464,7 @@ describe('Custom Model Endpoint Profiles: the "which model" picker', () => {
     // restart path only reaches its _setCustomModelLastUsed call past both.
     app.run = async () => {
       app.activeSessionId = 'new-session';
+      return 'new-session';
     };
     app._api = async () => ({
       ok: true,
@@ -904,7 +905,12 @@ describe('Custom Model Endpoint Profiles: gateways without /running fall back to
 
   it('never trusts displayModel: a session whose terminal merely printed a model marks nothing', async () => {
     const booted = gatewayApp([
-      { name: 'w9-Other', status: 'busy', createdAt: 1, displayModel: { model: 'llama-swap/zeta-70b', source: 'screen' } },
+      {
+        name: 'w9-Other',
+        status: 'busy',
+        createdAt: 1,
+        displayModel: { model: 'llama-swap/zeta-70b', source: 'screen' },
+      },
     ]);
 
     await booted.app._openCustomModelPickModal('opencode', GATEWAY);
@@ -961,6 +967,38 @@ describe('Custom Model Endpoint Profiles: _getCustomModelRunningStatus is client
 });
 
 describe('Custom Model Endpoint Profiles: applying a picked entry', () => {
+  for (const [result, id, expected] of [
+    [
+      'uses only the returned session',
+      'created-session',
+      ['GET /api/sessions/created-session/wait', 'POST /api/sessions/created-session/custom-model'],
+    ],
+    ['makes no session requests without a returned id', undefined, []],
+  ] as const) {
+    it(`Claude ${result} when the active session changes during run`, async () => {
+      const { app } = bootApp({});
+      app.activeSessionId = 'old-session';
+      app.run = async () => {
+        app.activeSessionId = 'other-session';
+        return id;
+      };
+      const calls: string[] = [];
+      app._apiJson = async (path: string, opts?: { method?: string }) => {
+        if (path === '/api/model-endpoints') return [];
+        calls.push((opts?.method ?? 'GET') + ' ' + path.split('?')[0]);
+        return {};
+      };
+      app._api = async (path: string, opts?: { method?: string }) => {
+        calls.push((opts?.method ?? 'GET') + ' ' + path);
+        return { ok: true, json: async () => ({ success: true, data: {} }) };
+      };
+
+      await app.runCustomModelEntry('claude', 'endpoint-a', 'model-a');
+
+      expect(calls).toEqual(expected);
+    });
+  }
+
   it('does not apply the endpoint to a session that was already open when the launch fails', async () => {
     const { app } = bootApp({});
     app.activeSessionId = 'already-open-session';
@@ -986,6 +1024,7 @@ describe('Custom Model Endpoint Profiles: applying a picked entry', () => {
     app.activeSessionId = 'old-session';
     app.run = async () => {
       app.activeSessionId = 'new-session';
+      return 'new-session';
     };
     const calls: Array<{ path: string; body: unknown }> = [];
     app._api = async (path: string, opts?: { body?: unknown }) => {
@@ -1013,6 +1052,7 @@ describe('Custom Model Endpoint Profiles: applying a picked entry', () => {
     app.activeSessionId = 'old-session';
     app.run = async () => {
       app.activeSessionId = 'new-session';
+      return 'new-session';
     };
     const calls: string[] = [];
     app._apiJson = async (path: string) => {
@@ -1039,6 +1079,7 @@ describe('Custom Model Endpoint Profiles: applying a picked entry', () => {
     app.activeSessionId = 'old-session';
     app.run = async () => {
       app.activeSessionId = 'new-session';
+      return 'new-session';
     };
     app._api = async () => ({
       ok: false,
@@ -1070,6 +1111,7 @@ describe('Custom Model Endpoint Profiles: applying a picked entry', () => {
     app.activeSessionId = 'old-session';
     app.run = async () => {
       app.activeSessionId = 'new-session';
+      return 'new-session';
     };
     app._api = async () => ({
       ok: true,
@@ -1104,6 +1146,7 @@ describe('Custom Model Endpoint Profiles: applying a picked entry', () => {
     app.activeSessionId = 'old-session';
     app.run = async () => {
       app.activeSessionId = 'new-session';
+      return 'new-session';
     };
     app._api = async () => ({
       ok: false,
@@ -1163,6 +1206,7 @@ describe('Custom Model Endpoint Profiles: llama-swap model-swap confirmation and
     app.activeSessionId = 'old-session';
     app.run = async () => {
       app.activeSessionId = 'new-session';
+      return 'new-session';
     };
     const applyBodies: unknown[] = [];
     let call = 0;
@@ -1637,6 +1681,7 @@ describe("Custom Model Endpoint Profiles: requiresContextWarning (this CLI's own
     app.activeSessionId = 'old-session';
     app.run = async () => {
       app.activeSessionId = 'new-session';
+      return 'new-session';
     };
     const applyBodies: unknown[] = [];
     let call = 0;
