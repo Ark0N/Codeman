@@ -58,6 +58,7 @@ const expectedOptions = (allowUnauthenticatedTunnel: boolean) => ({
   port: 8080,
   https: false,
   basePath: '',
+  basePathExplicit: true,
   titleHostname: undefined,
   allowUnauthenticatedNetwork: false,
   allowUnauthenticatedTunnel,
@@ -106,7 +107,6 @@ describe('tunnel flag CLI plumbing', () => {
     expect(launches.startWebServer.mock.calls).toEqual([]);
   });
 
-  it('foreground web never loads the server when another one holds the data folder', async () => {
   it('web --base-url / wins over CODEMAN_BASE_URL, which the server would fall back to', async () => {
     vi.stubEnv('CODEMAN_BASE_URL', '/old');
     try {
@@ -157,6 +157,7 @@ describe('tunnel flag CLI plumbing', () => {
     expect(printed).toContain('CODEMAN_ALLOWED_HOSTS');
   });
 
+  it('foreground web never loads the server when another one holds the data folder', async () => {
     launches.acquireServerLock.mockResolvedValue({ ok: false, holder: { pid: 42, url: 'http://127.0.0.1:3000' } });
     const loaded = vi.fn();
     vi.doMock('../src/web/server.js', () => {

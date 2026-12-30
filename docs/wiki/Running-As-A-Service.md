@@ -59,8 +59,19 @@ Notable behaviours:
   immediately dies.
 - **`CODEMAN_PASSWORD` is never written into the unit file.** Add it yourself if the service
   needs authentication.
-- **It refuses when a server is already running** on that data directory, checking the supervisor directly, the daemon pidfile, and `/api/status` on the requested address.
-- **Re-running it keeps your customizations.** Existing operator settings (such as `CODEMAN_PASSWORD`, `CODEMAN_ALLOWED_HOSTS`, extra `[Service]` directives, and custom plist entries) are backed up to `service-backup/` under the data dir and carried over into the rewritten file, with mode `0600`.
+- **It refuses when a server is already running** on that data directory, checking the supervisor directly, the daemon pidfile, `/api/status` on the requested address and the lock on the data directory.
+- **Re-running it keeps the settings you added.** On Linux those are the environment variables
+  (such as `CODEMAN_PASSWORD` or `CODEMAN_ALLOWED_HOSTS`) and extra directives in the
+  `[Service]` section, on macOS the entries of `EnvironmentVariables`. The new file has mode
+  `0600`.
+- **Some things are not kept.** The start options come from the command you run, so repeat the
+  ones you use: `--host`, `--port`, `--https`, `--multiuser` and the others. A sub-path set as
+  `CODEMAN_BASE_URL` stays until you give another one; `--base-url /` goes back to the root.
+  Other plist keys (such as `Nice` or `SoftResourceLimits`) and the unit's other sections are
+  written new. The previous file is copied to `service-backup/` under the data directory first,
+  and the command prints where.
+- **A binary plist is refused**, and nothing is changed. Convert it with
+  `plutil -convert xml1 ~/Library/LaunchAgents/com.codeman.web.plist`, then run the command again.
 - **It verifies rather than assumes.** `launchctl load` and a clean spawn are both silent
   about a server that starts and immediately exits, so the parent polls until the child
   answers or dies.

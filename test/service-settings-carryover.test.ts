@@ -27,8 +27,13 @@ vi.mock('../src/daemon-control.js', async (importOriginal) => ({
   probeServer: vi.fn(),
   readLivePid: vi.fn(),
 }));
+vi.mock('../src/server-lock.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../src/server-lock.js')>()),
+  findServerLockHolder: vi.fn(),
+}));
 
 import { probeServer, readLivePid } from '../src/daemon-control.js';
+import { findServerLockHolder } from '../src/server-lock.js';
 import { installService, unitPathFor } from '../src/service-installer.js';
 import {
   backupServiceFile,
@@ -132,11 +137,14 @@ describe('backupServiceFile', () => {
   it('makes private copies and keeps only the newest ones of that file', () => {
     const backups = join(dir, 'service-backup');
     const source = join(dir, 'codeman-web.service');
-    backupServiceFile(source, 'other', backups);
+    backupServiceFile(source, Buffer.from('other'), backups);
     writeFileSync(join(backups, 'someone-else.txt'), 'x');
     for (let i = 0; i < SERVICE_BACKUP_MAX + 3; i++) {
-      backupServiceFile(source, `v${i}`, backups, new Date(2026, 0, 1, 0, 0, i >> 1));
+      backupServiceFile(source, Buffer.from(`v${i}`), backups, new Date(2026, 0, 1, 0, 0, i >> 1));
     }
+    // Not text in any encoding: a copy that was decoded and written again would differ.
+    const bytes = Buffer.from([0x62, 0xff, 0xfe, 0x00, 0xc3, 0x28]);
+    expect(readFileSync(backupServiceFile(source, bytes, backups, new Date(2027, 0, 1)))).toEqual(bytes);
     const names = readdirSync(backups)
       .filter((n) => n.startsWith('codeman-web.service.'))
       .sort();
@@ -166,6 +174,7 @@ describe.each(['linux', 'darwin'] as const)('installService over an existing ser
     mkdirSync(dirname(unitPath), { recursive: true });
     vi.mocked(execFileSync).mockReset().mockReturnValue('');
     vi.mocked(readLivePid).mockReset().mockReturnValue(null);
+    vi.mocked(findServerLockHolder).mockReset().mockResolvedValue(null);
     nothingRunning();
   });
   afterEach(() => {
@@ -205,6 +214,7 @@ describe.each(['linux', 'darwin'] as const)('installService over an existing ser
     expect(statSync(unitPath).mode & 0o777).toBe(0o600);
     expect(result.keptSettings).toContain('CODEMAN_PASSWORD');
     const [copy] = readdirSync(backups);
+    expect(result.backupPath).toBe(join(backups, copy));
     expect(readFileSync(join(backups, copy), 'utf-8')).toBe(oldFile());
 
     // A second run keeps the same settings instead of doubling or losing them.
@@ -218,12 +228,15 @@ describe.each(['linux', 'darwin'] as const)('installService over an existing ser
     ['the service itself, on any port', kind === 'systemd' ? 'systemctl --user stop' : 'launchctl bootout'],
     ['a detached server', 'codeman web --stop'],
     ['something at the requested address', 'http://127.0.0.1:3999'],
+    ['a foreground server on another port', 'pid 77, http://127.0.0.1:4111'],
   ])('refuses and changes nothing while %s is running', async (what, hint) => {
     writeFileSync(unitPath, oldFile());
     if (what.startsWith('the service')) {
       vi.mocked(execFileSync).mockReturnValue(kind === 'systemd' ? 'active\n' : '{\n\t"PID" = 4242;\n};');
     } else if (what.startsWith('a detached')) {
       vi.mocked(readLivePid).mockReturnValue(4242);
+    } else if (what.startsWith('a foreground')) {
+      vi.mocked(findServerLockHolder).mockResolvedValue({ holder: { pid: 77, url: 'http://127.0.0.1:4111' } });
     } else {
       vi.mocked(probeServer).mockReset().mockResolvedValue({ up: true });
     }
@@ -247,6 +260,40 @@ describe.each(['linux', 'darwin'] as const)('installService over an existing ser
     writeFileSync(unitPath, oldFile());
     await installService({ ...launch, basePath: '/new-base' });
     expect(readFileSync(unitPath, 'utf-8')).not.toContain('/old-base');
+  });
+
+  it('lets an explicit --base-url / drop the old sub-path', async () => {
+    writeFileSync(unitPath, oldFile());
+    await installService({ ...launch, basePath: '', basePathExplicit: true });
+    const text = readFileSync(unitPath, 'utf-8');
+    expect(text).not.toContain('/old-base');
+    expect(text).toContain('--base-url');
+  });
+
+  // Its settings cannot be read, so rewriting it would lose them, the password included.
+  it('refuses a binary plist before the backup and before any write', async () => {
+    const binary = Buffer.concat([Buffer.from('bplist00'), Buffer.from([0xd1, 0x01, 0xff, 0xfe, 0x00, 0x80])]);
+    writeFileSync(unitPath, binary);
+    const result = await installService(launch);
+    expect(result.ok).toBe(false);
+    expect(result.message).toContain(`plutil -convert xml1 "${unitPath}"`);
+    expect(readFileSync(unitPath)).toEqual(binary);
+    expect(existsSync(backups)).toBe(false);
+    expect(execFileSync).not.toHaveBeenCalled();
+  });
+
+  it('still reports the backup, the warnings and what was kept when the service does not load', async () => {
+    writeFileSync(unitPath, oldFile());
+    vi.mocked(execFileSync).mockImplementation((_cmd, args) => {
+      if (/enable|bootstrap|^load/.test((args as string[]).join(' '))) throw new Error('refused to load');
+      return '';
+    });
+    const result = await installService(launch);
+    expect(result.ok).toBe(false);
+    expect(result.message).toContain('refused to load');
+    expect(readFileSync(result.backupPath!, 'utf-8')).toBe(oldFile());
+    expect(result.keptSettings).toContain('CODEMAN_PASSWORD');
+    expect(result.warnings).toEqual([]);
   });
 
   it('never copies the shell password in, and makes no backup on a first install', async () => {

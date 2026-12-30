@@ -184,20 +184,22 @@ export function readKeptLaunchdSettings(text: string, decided: ReadonlySet<strin
 /**
  * Keep a private timestamped copy of a service file before it is rewritten (it can
  * hold the dashboard password), and prune to the newest SERVICE_BACKUP_MAX for that
- * file. Same folder and names as install.sh's backup_service_file. Throws when the
- * copy cannot be made; a failed prune is ignored.
+ * file. Same folder and names as install.sh's backup_service_file. `contents` is the
+ * file's own bytes, never re-encoded text. Returns the copy's path; throws when it
+ * cannot be made; a failed prune is ignored.
  */
-export function backupServiceFile(unitPath: string, contents: string, backupDir: string, now = new Date()): void {
+export function backupServiceFile(unitPath: string, contents: Buffer, backupDir: string, now = new Date()): string {
   const pad = (n: number) => String(n).padStart(2, '0');
   const stamp =
     `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}` +
     `-${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
   const prefix = `${basename(unitPath)}.`;
   mkdirSync(backupDir, { recursive: true, mode: 0o700 });
+  let copy: string;
   for (let n = 0; ; n++) {
-    const name = prefix + stamp + (n ? `.${pad(n)}` : '');
+    copy = join(backupDir, prefix + stamp + (n ? `.${pad(n)}` : ''));
     try {
-      writeFileSync(join(backupDir, name), contents, { encoding: 'utf-8', mode: 0o600, flag: 'wx' });
+      writeFileSync(copy, contents, { mode: 0o600, flag: 'wx' });
       break;
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code !== 'EEXIST' || n >= 99) throw err;
@@ -211,4 +213,5 @@ export function backupServiceFile(unitPath: string, contents: string, backupDir:
   } catch {
     /* an extra old copy is harmless */
   }
+  return copy;
 }

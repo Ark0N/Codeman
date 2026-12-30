@@ -21,7 +21,9 @@
  * Secrets are deliberately NOT written here. `CODEMAN_PASSWORD` in the installing
  * shell is not copied into the unit; the caller is told where to add it instead,
  * because a unit file is long-lived, world-readable by default, and gets copied
- * into bug reports.
+ * into bug reports. One exception: a password the operator already put into the old
+ * file is written back on a re-install, with the file's other settings
+ * (service-settings-carryover.ts), and the file is made 0600.
  *
  * The file writers are pure string builders so they can be unit-tested without
  * touching launchctl/systemctl.
@@ -34,8 +36,9 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSy
 import { homedir, userInfo } from 'node:os';
 import { dirname, join } from 'node:path';
 import { LAUNCHD_LABEL, SYSTEMD_UNIT } from './config/service-names.js';
-import { CODEMAN_INSTANCE } from './config/instance.js';
+import { CODEMAN_INSTANCE, dataPath, getDataDir } from './config/instance.js';
 import { EXEC_TIMEOUT_MS } from './config/exec-timeout.js';
+import { getErrorMessage } from './types.js';
 import {
   buildBaseUrl,
   buildStatusUrl,
@@ -45,7 +48,7 @@ import {
   readLivePid,
   type WebLaunchOptions,
 } from './daemon-control.js';
-import { dataPath } from './config/instance.js';
+import { findServerLockHolder } from './server-lock.js';
 import {
   backupServiceFile,
   readKeptLaunchdSettings,
@@ -79,6 +82,8 @@ export interface ServiceActionResult {
   unitPath?: string;
   warnings?: string[];
   keptSettings?: string[];
+  /** Copy of the previous service file, made before it was rewritten. */
+  backupPath?: string;
 }
 
 export interface ServiceStatusResult {
@@ -150,12 +155,12 @@ export function buildServiceEnv(
     LANG: lang || 'en_US.UTF-8',
   };
   if (CODEMAN_INSTANCE) env.CODEMAN_INSTANCE = CODEMAN_INSTANCE;
+  if (process.env.CODEMAN_SHARED_CONFIG === '1') env.CODEMAN_SHARED_CONFIG = '1';
   return env;
 }
 
 /** systemd accepts double-quoted values; escape the two characters that matter. */
 export function systemdQuote(value: string): string {
-  if (process.env.CODEMAN_SHARED_CONFIG === '1') env.CODEMAN_SHARED_CONFIG = '1';
   return `"${value.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
 }
 
@@ -272,25 +277,32 @@ export function resolveServicePlan(kind: ServiceKind, options: WebLaunchOptions)
 
 /**
  * What a re-install keeps from the service file already in place, or null when
- * there is none. Throws when the file exists but cannot be read. The bind address
- * and port are always passed as arguments, so their variables are never kept.
+ * there is none. Throws when the file exists but cannot be read, a binary plist
+ * included. The bind address and port are always passed as arguments, so their
+ * variables are never kept.
  */
 export function readExistingServiceSettings(
   options: WebLaunchOptions
-): (KeptServiceSettings & { contents: string }) | null {
+): (KeptServiceSettings & { contents: Buffer }) | null {
   const kind = detectServiceKind();
   if (!kind) return null;
-  let contents: string;
+  const unitPath = unitPathFor(kind);
+  let contents: Buffer;
   try {
-    contents = readFileSync(unitPathFor(kind), 'utf-8');
+    contents = readFileSync(unitPath);
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code === 'ENOENT') return null;
     throw err;
   }
+  if (contents.subarray(0, 6).toString('latin1') === 'bplist') {
+    throw new Error(
+      `it is a binary plist. Convert it with \`plutil -convert xml1 "${unitPath}"\`, then run this again`
+    );
+  }
   const decided = new Set([...Object.keys(resolveServicePlan(kind, options).env), 'CODEMAN_HOST', 'CODEMAN_PORT']);
-  if (options.basePath) decided.add('CODEMAN_BASE_URL');
+  if (options.basePath || options.basePathExplicit) decided.add('CODEMAN_BASE_URL');
   const read = kind === 'launchd' ? readKeptLaunchdSettings : readKeptSystemdSettings;
-  return { ...read(contents, decided), contents };
+  return { ...read(contents.toString('utf-8'), decided), contents };
 }
 
 function run(command: string, args: string[]): { ok: boolean; output: string } {
@@ -340,6 +352,13 @@ async function describeRunningServer(kind: ServiceKind, options: WebLaunchOption
   if ((await probeServer(buildStatusUrl(options), 1500)).up) {
     return `something is already serving ${buildBaseUrl(options)}, so nothing was changed. Two servers on one data dir attach to each other's tmux sessions; stop that one first.`;
   }
+  // A foreground server on another port shows up in none of the above. Installing beside it
+  // would leave a unit that is refused the data folder on every start.
+  const lock = await findServerLockHolder();
+  if (lock) {
+    const who = lock.holder ? ` (pid ${lock.holder.pid}, ${lock.holder.url})` : '';
+    return `a Codeman server is already running on ${getDataDir()}${who}, so nothing was changed. Stop that one first.`;
+  }
   return null;
 }
 
@@ -365,26 +384,30 @@ export async function installService(options: WebLaunchOptions): Promise<Service
   try {
     existing = readExistingServiceSettings(options);
   } catch (err) {
-    return { ok: false, unitPath, message: `could not read ${unitPath}, so nothing was changed: ${String(err)}` };
+    return {
+      ok: false,
+      unitPath,
+      message: `could not read ${unitPath}, so nothing was changed: ${getErrorMessage(err)}`,
+    };
   }
   const alreadyRunning = await describeRunningServer(kind, options);
   if (alreadyRunning) return { ok: false, unitPath, message: alreadyRunning };
 
   const keptSettings = existing?.names ?? [];
+  let backupPath: string | undefined;
   if (existing) {
     plan.keptLines = existing.lines;
     try {
-      backupServiceFile(unitPath, existing.contents, dataPath('service-backup'));
+      backupPath = backupServiceFile(unitPath, existing.contents, dataPath('service-backup'));
     } catch (err) {
       warnings.push(`could not back up ${unitPath} before rewriting it: ${String(err)}`);
-    }
-    if (existing.contents.startsWith('bplist')) {
-      warnings.push(`${unitPath} was a binary plist, so its settings were not carried over`);
     }
     if (keptSettings.includes('EnvironmentFile')) {
       warnings.push('the kept EnvironmentFile= can override variables set in the unit');
     }
   }
+  // On every return from here on, failures included: the old file is about to be replaced.
+  const written = { unitPath, warnings, keptSettings, backupPath };
   mkdirSync(dirname(unitPath), { recursive: true });
 
   if (kind === 'launchd') {
@@ -400,7 +423,7 @@ export async function installService(options: WebLaunchOptions): Promise<Service
       if (!legacy.ok) {
         return {
           ok: false,
-          unitPath,
+          ...written,
           message: `wrote ${unitPath} but launchctl refused to load it: ${bootstrap.output}`,
         };
       }
@@ -412,13 +435,13 @@ export async function installService(options: WebLaunchOptions): Promise<Service
     if (!reload.ok) {
       return {
         ok: false,
-        unitPath,
+        ...written,
         message: `wrote ${unitPath} but \`systemctl --user daemon-reload\` failed: ${reload.output}`,
       };
     }
     const enable = run('systemctl', ['--user', 'enable', '--now', SYSTEMD_UNIT]);
     if (!enable.ok) {
-      return { ok: false, unitPath, message: `wrote ${unitPath} but enabling it failed: ${enable.output}` };
+      return { ok: false, ...written, message: `wrote ${unitPath} but enabling it failed: ${enable.output}` };
     }
     // Without lingering the unit stops at logout, which is exactly what someone
     // installing a service does not want. Best effort: it needs polkit rights.
@@ -436,7 +459,7 @@ export async function installService(options: WebLaunchOptions): Promise<Service
   while (Date.now() < deadline) {
     const probe = await probeServer(statusUrl, 1000);
     if (probe.up) {
-      return { ok: true, unitPath, warnings, keptSettings, message: `service installed and responding at ${url}` };
+      return { ok: true, ...written, message: `service installed and responding at ${url}` };
     }
     await new Promise((resolve) => setTimeout(resolve, 500));
   }
@@ -445,9 +468,7 @@ export async function installService(options: WebLaunchOptions): Promise<Service
     kind === 'launchd' ? `tail -20 ${plan.logPath}` : `journalctl --user -u ${SYSTEMD_UNIT} -n 20 --no-pager`;
   return {
     ok: false,
-    unitPath,
-    warnings,
-    keptSettings,
+    ...written,
     message: `wrote and loaded ${unitPath}, but nothing answered ${url} within 30s. Check: ${hint}`,
   };
 }
