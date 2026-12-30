@@ -24499,6 +24499,15 @@ body.keyboard-visible .terminal-container .xterm-screen {
   display: none;
 }
 
+.chat-view-conversation {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+}
+
 .chat-view-scroll {
   flex: 1;
   min-height: 0;
@@ -24738,6 +24747,18 @@ body.keyboard-visible .terminal-container .xterm-screen {
 
 .chat-view-btn[hidden] {
   display: none;
+}
+
+.chat-view-jump {
+  position: absolute;
+  left: 50%;
+  bottom: 8px;
+  transform: translateX(-50%);
+  z-index: 1;
+  height: 44px;
+  border-radius: 22px;
+  background: var(--bg-card);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.35);
 }
 
 .chat-view-btn:hover:not(:disabled) {

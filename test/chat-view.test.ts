@@ -268,14 +268,18 @@ interface ChatApp {
     slashMenu: HTMLElement;
     root: HTMLElement;
     toggle: HTMLElement;
+    scroller: HTMLElement;
     thread: HTMLElement;
     dialog: HTMLElement;
     input: HTMLTextAreaElement;
+    jumpBtn: HTMLButtonElement;
     sendBtn: HTMLButtonElement;
     stopBtn: HTMLButtonElement;
     status: HTMLElement;
     statusText: HTMLElement;
     statusTimer: unknown;
+    stuck: boolean;
+    readerScrollUntil: number;
   };
 }
 
@@ -923,7 +927,7 @@ describe('chat view module', () => {
     };
     app.setChatViewMode('s1', 'chat');
     app.onChatViewActiveSession('s1');
-    const scroller = app._chatView.scroller as HTMLElement;
+    const scroller = app._chatView.scroller;
     const box = { height: 1000, client: 400, top: 0 };
     const clamp = () => {
       box.top = Math.max(0, Math.min(box.top, box.height - box.client));
@@ -968,6 +972,80 @@ describe('chat view module', () => {
     resize();
     expect(scroller.scrollTop).toBe(700);
     app.setChatViewMode('s1', 'terminal');
+  });
+
+  it('shows Jump to latest at the bottom slack boundary only while reading a visible conversation', () => {
+    const { app, box, scroll, wheel, resize } = scrollableChatView();
+    const { jumpBtn, scroller } = app._chatView;
+    expect(jumpBtn.parentElement).toBe(scroller.parentElement);
+    expect(jumpBtn.parentElement?.className).toBe('chat-view-conversation');
+    expect(jumpBtn.hidden).toBe(true);
+    resize();
+    expect(jumpBtn.hidden).toBe(true);
+
+    wheel(-47);
+    scroll(553);
+    expect(jumpBtn.hidden).toBe(true);
+    scroll(552);
+    expect(jumpBtn.hidden).toBe(false);
+
+    box.client = 0;
+    resize();
+    expect(jumpBtn.hidden).toBe(true);
+    box.client = 400;
+    resize();
+    expect(jumpBtn.hidden).toBe(false);
+
+    scroll(600);
+    expect(jumpBtn.hidden).toBe(true);
+    app.setChatViewMode('s1', 'terminal');
+  });
+
+  it('jumps to the latest message, focuses the scroller and resumes following new messages', () => {
+    const { app, box, scroller, scroll, wheel, resize } = scrollableChatView();
+    const view = app._chatView;
+    view.input.value = 'Unsent follow-up';
+    resize();
+    wheel(-200);
+    scroll(400);
+    expect(view.stuck).toBe(false);
+    expect(view.readerScrollUntil).toBeGreaterThan(0);
+    box.height = 1100;
+    resize();
+    expect(scroller.scrollTop).toBe(400);
+
+    const focus = vi.spyOn(scroller, 'focus');
+    view.jumpBtn.focus();
+    view.jumpBtn.click();
+    expect(view.stuck).toBe(true);
+    expect(view.readerScrollUntil).toBe(0);
+    expect(focus).toHaveBeenCalledWith({ preventScroll: true });
+    expect(scroller.ownerDocument.activeElement).toBe(scroller);
+    expect(scroller.scrollTop).toBe(700);
+    expect(view.jumpBtn.hidden).toBe(true);
+    expect(view.input.value).toBe('Unsent follow-up');
+
+    box.height = 1200;
+    resize();
+    expect(scroller.scrollTop).toBe(800);
+    expect(view.jumpBtn.hidden).toBe(true);
+    app.setChatViewMode('s1', 'terminal');
+  });
+
+  it('translates the Jump to latest label in zh-CN and refreshes it after a language change', () => {
+    const { dom, win, app } = loadModule();
+    win.__codemanLanguage = 'zh-CN';
+    win.eval(read('i18n.js'));
+    app.setChatViewMode('s1', 'chat');
+    app.onChatViewActiveSession('s1');
+    expect(app._chatView.jumpBtn.textContent).toBe('\u8df3\u5230\u6700\u65b0\u6d88\u606f');
+
+    const i18n = win.CodemanI18n as { configure: (options: { language: string }) => void };
+    i18n.configure({ language: 'en' });
+    app.onChatViewActiveSession('s1');
+    expect(app._chatView.jumpBtn.textContent).toBe('Jump to latest');
+    app.setChatViewMode('s1', 'terminal');
+    dom.window.close();
   });
 
   it('keeps following when a scroll event comes from the layout, not the reader', () => {
