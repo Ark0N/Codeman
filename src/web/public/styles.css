@@ -12524,6 +12524,36 @@ html.file-preview-page :is(#filePreviewCloseBtn, #filePreviewExpandBtn, #filePre
   object-fit: contain;
 }
 
+.document-preview-stage {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  touch-action: none;
+  user-select: none;
+}
+
+.document-preview-stage.is-zoomed {
+  cursor: grab;
+}
+
+.document-preview-stage.is-zoomed:active {
+  cursor: grabbing;
+}
+
+.file-preview-body .document-preview-image {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  -webkit-user-drag: none;
+}
+
+.document-preview-stage.is-ready .document-preview-image {
+  max-width: none;
+  max-height: none;
+}
+
 .file-preview-body video {
   max-width: 100%;
   max-height: 100%;
@@ -24574,6 +24604,72 @@ body.keyboard-visible .terminal-container .xterm-screen {
   font-size: 12px;
   font-style: italic;
   color: var(--text-muted);
+}
+
+/* Files Claude sent, in the conversation (chat-view.js _chatViewAppendFiles). */
+.chat-file-caption {
+  white-space: pre-wrap;
+}
+
+.chat-files {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 8px;
+  margin: 8px 0 12px;
+}
+
+.chat-files button {
+  max-width: 100%;
+  color: var(--text);
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+
+.chat-files button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.chat-file-image {
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  overflow: hidden;
+  background: none;
+}
+
+.chat-file-image img {
+  display: block;
+  width: auto;
+  height: auto;
+  max-width: 100%;
+  max-height: min(60vh, 480px);
+}
+
+.chat-file-card {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 10px 14px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--bg-card);
+}
+
+.chat-file-card:disabled {
+  cursor: default;
+  opacity: 0.65;
+}
+
+.chat-file-name {
+  overflow-wrap: anywhere;
+}
+
+.chat-file-note {
+  color: var(--text-muted);
+  font-size: 12px;
 }
 
 .chat-view-show-all {

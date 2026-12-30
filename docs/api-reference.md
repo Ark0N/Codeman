@@ -637,6 +637,14 @@ Claude Code records the text `(Bash completed with no output)`, and that text is
 output message. Only an empty record has no output message. Shell output never becomes
 the read's last response `text`, and it is never part of the `context=turn` read.
 
+The full response from `GET /api/sessions/:id/last-response` can also include
+`sentFiles`. Each group contains `after` (the number of text messages preceding it),
+`turn`, an optional `timestamp`, a plain-text `caption`, and a `files` array.
+Each file has a display `name`. Readable, supported files confined to the workspace
+also carry `attachmentId`, a by-ID raw `url`, `size`, and `image`. `width` and
+`height` appear when available. A file without an ID has no openable preview.
+The newest available files also appear in `GET /api/sessions/:id/attachments`.
+
 A full read of a Claude transcript also starts a transcript watcher when none runs for
 the session. A watcher normally starts at the session's first hook or statusline report,
 so a session picked up after a server restart has none until one of those arrives. The

@@ -371,6 +371,7 @@
     'Run jcode': '运行 jcode',
     'Run Shell': '运行 Shell',
     'More tools': '更多工具',
+    'Not available any more': '\u5df2\u4e0d\u53ef\u7528',
     'Select AI backend': '选择 AI 后端',
     'Create New Case': '新建案例',
     'Create new case': '新建案例',

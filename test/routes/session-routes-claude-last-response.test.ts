@@ -8,11 +8,25 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import Fastify, { type FastifyInstance } from 'fastify';
 import fastifyCookie from '@fastify/cookie';
-import { mkdirSync, mkdtempSync, renameSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  symlinkSync,
+  unlinkSync,
+  utimesSync,
+  writeFileSync,
+} from 'node:fs';
 import fsPromises from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { installRouteErrorHandler } from '../../src/web/route-error-handler.js';
+import { JSDOM } from 'jsdom';
+import { attachmentRegistry } from '../../src/attachment-registry.js';
+import { upsertAttachmentHistory } from '../../src/session-attachment-history.js';
+import { registerFileRoutes } from '../../src/web/routes/file-routes.js';
 import { registerSessionRoutes } from '../../src/web/routes/session-routes.js';
 import { ApiErrorCode, httpStatusForErrorCode } from '../../src/types.js';
 import { createMockRouteContext, type MockRouteContext } from '../mocks/index.js';
@@ -20,14 +34,26 @@ import { KEEP_WARM_NUDGE } from '../../src/prompt-cache-keepwarm.js';
 
 interface LocalHarness {
   app: FastifyInstance;
-  ctx: MockRouteContext;
+  ctx: MockRouteContext & {
+    syncSentFiles?: NonNullable<Parameters<typeof registerSessionRoutes>[1]['syncSentFiles']>;
+  };
 }
 
 async function createEnvelopeHarness(): Promise<LocalHarness> {
   const app = Fastify({ logger: false });
   await app.register(fastifyCookie);
   const ctx = createMockRouteContext();
+  Object.assign(ctx._session, {
+    upsertAttachmentHistory(item: Parameters<typeof upsertAttachmentHistory>[1]) {
+      ctx._session.attachmentHistory = upsertAttachmentHistory(ctx._session.attachmentHistory, item);
+    },
+  });
+  app.addHook('onRequest', async (req) => {
+    const username = req.headers['x-test-user'];
+    if (typeof username === 'string') req.authUser = { username, role: 'user' } as typeof req.authUser;
+  });
   registerSessionRoutes(app, ctx);
+  registerFileRoutes(app, ctx);
 
   app.addHook('preSerialization', (req, reply, payload: unknown, done) => {
     if (!req.url.startsWith('/api') || payload === null || typeof payload !== 'object') {
@@ -55,6 +81,26 @@ const userEntry = (text: string, extras: Record<string, unknown> = {}) => ({
   message: { content: [{ type: 'text', text }] },
   ...extras,
 });
+
+function sendEntries(id: string, paths: string[], caption = '', name = 'SendUserFile') {
+  return [
+    { type: 'assistant', message: { content: [{ type: 'tool_use', id, name }] } },
+    {
+      type: 'user',
+      timestamp: '2026-07-21T00:00:02Z',
+      message: { content: [{ type: 'tool_result', tool_use_id: id }] },
+      toolUseResult: {
+        caption,
+        attachments: paths.map((path) => ({ path, size: 60, image_width: 40, image_height: 30 })),
+      },
+    },
+  ];
+}
+
+const PNG = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jQioAAAAASUVORK5CYII=',
+  'base64'
+);
 
 const assistantEntry = (text: string, timestamp: string) => ({
   type: 'assistant',
@@ -93,6 +139,8 @@ describe('GET /api/sessions/:id/last-response (claude)', () => {
   });
 
   afterEach(async () => {
+    attachmentRegistry.clearSession(harness.ctx._session.id);
+    vi.unstubAllEnvs();
     if (previousHome === undefined) delete process.env.HOME;
     else process.env.HOME = previousHome;
     rmSync(testHome, { recursive: true, force: true });
@@ -112,6 +160,281 @@ describe('GET /api/sessions/:id/last-response (claude)', () => {
     });
     return { response, body: JSON.parse(response.body) };
   }
+
+  function createWorkspace(owner?: string) {
+    const session = harness.ctx._session;
+    const id = session.id;
+    session.mode = 'claude';
+    session.workingDir = join(testHome, 'workspace');
+    Object.assign(session, { claudeSessionId: id, owner });
+    mkdirSync(session.workingDir);
+    return session;
+  }
+
+  it('registers files before Chat opens and keeps their paths private', async () => {
+    const session = createWorkspace();
+    const picture = join(session.workingDir, 'one.png');
+    writeFileSync(picture, PNG);
+    writeTranscript(session.id, [userEntry('show me'), ...sendEntries('one', [picture], `See ${picture}`)]);
+    const list = await harness.app.inject(`/api/sessions/${session.id}/attachments`);
+    const [item] = list.json().data.items;
+    expect(item).toMatchObject({ fileName: 'one.png', attachmentType: 'image', missing: false });
+    expect(list.body).not.toContain(picture);
+    expect(item).not.toHaveProperty('sentFile');
+
+    const { response, body } = await getLastResponse(session.id, true);
+    expect(response.body).not.toContain(picture);
+    expect(body.data.sentFiles).toEqual([
+      {
+        after: 1,
+        turn: 1,
+        timestamp: '2026-07-21T00:00:02Z',
+        caption: 'See one.png',
+        files: [
+          {
+            name: 'one.png',
+            width: 40,
+            height: 30,
+            size: PNG.length,
+            image: true,
+            attachmentId: item.attachmentId,
+            url: item.rawUrl,
+          },
+        ],
+      },
+    ]);
+    expect(session.getAttachmentHistoryForPersist()).toMatchObject([
+      { externalPath: picture, timestamp: Date.parse('2026-07-21T00:00:02Z'), sentFile: true },
+    ]);
+    expect(harness.ctx.persistSessionState).toHaveBeenCalledTimes(1);
+    expect((await getLastResponse(session.id)).body.data.sentFiles).toBeUndefined();
+    expect(
+      (await harness.app.inject(`/api/sessions/${session.id}/last-response?context=turn`)).json().data.sentFiles
+    ).toBeUndefined();
+  });
+
+  it('checks ownership before reading or registering sent files', async () => {
+    vi.stubEnv('CODEMAN_MULTIUSER', '1');
+    const session = createWorkspace('owner');
+    const picture = join(session.workingDir, 'one.png');
+    writeFileSync(picture, PNG);
+    writeTranscript(session.id, sendEntries('one', [picture]));
+    const sync = vi.spyOn(harness.ctx, 'syncSentFiles');
+    for (const endpoint of ['last-response?context=full', 'attachments']) {
+      const response = await harness.app.inject({
+        url: `/api/sessions/${session.id}/${endpoint}`,
+        headers: { 'x-test-user': 'other' },
+      });
+      expect(response.statusCode).toBe(404);
+    }
+    expect(sync).not.toHaveBeenCalled();
+    expect(session.attachmentHistory).toEqual([]);
+    const allowed = await harness.app.inject({
+      url: `/api/sessions/${session.id}/attachments`,
+      headers: { 'x-test-user': 'owner' },
+    });
+    expect(allowed.statusCode).toBe(200);
+    expect(sync).toHaveBeenCalledOnce();
+    const [item] = allowed.json().data.items;
+    const deniedRaw = await harness.app.inject({ url: item.rawUrl, headers: { 'x-test-user': 'other' } });
+    expect(deniedRaw.statusCode).toBe(404);
+  });
+
+  it('rechecks missing files, changed content, and symlinks on the list and by-id routes', async () => {
+    const session = createWorkspace();
+    const picture = join(session.workingDir, 'one.png');
+    const other = join(testHome, 'outside.png');
+    writeFileSync(other, PNG);
+    writeFileSync(picture, PNG);
+    writeTranscript(session.id, sendEntries('one', [picture]));
+    const initial = await getLastResponse(session.id, true);
+    const { url } = initial.body.data.sentFiles[0].files[0];
+    expect((await harness.app.inject(url)).rawPayload).toEqual(PNG);
+
+    const refused = async () => {
+      expect((await harness.app.inject(url)).statusCode).toBe(404);
+      const list = (await harness.app.inject(`/api/sessions/${session.id}/attachments`)).json().data.items;
+      expect(list[0]).toMatchObject({ missing: true, fileName: 'one.png' });
+      expect(list[0]).not.toHaveProperty('rawUrl');
+      const chat = await getLastResponse(session.id, true);
+      expect(chat.body.data.sentFiles[0].files).toEqual([{ name: 'one.png' }]);
+    };
+
+    writeFileSync(picture, '<svg onload="alert(1)"></svg>');
+    await refused();
+    unlinkSync(picture);
+    await refused();
+    symlinkSync(other, picture);
+    await refused();
+  });
+
+  it('keeps an unreadable sent file unavailable without reporting it missing', async () => {
+    const session = createWorkspace();
+    const picture = join(session.workingDir, 'one.png');
+    writeFileSync(picture, PNG);
+    writeTranscript(session.id, sendEntries('one', [picture]));
+    const initial = await getLastResponse(session.id, true);
+    const { url } = initial.body.data.sentFiles[0].files[0];
+    const stat = fsPromises.stat;
+    const probe = vi.spyOn(fsPromises, 'stat').mockImplementation(async (path, options) => {
+      if (path === picture) throw Object.assign(new Error('unavailable'), { code: 'EIO' });
+      return stat(path, options);
+    });
+    try {
+      expect((await harness.app.inject(url)).statusCode).toBe(503);
+      const list = (await harness.app.inject(`/api/sessions/${session.id}/attachments`)).json().data.items;
+      expect(list[0]).toMatchObject({ missing: false, fileName: 'one.png' });
+      expect(list[0]).not.toHaveProperty('rawUrl');
+      const chat = await getLastResponse(session.id, true);
+      expect(chat.body.data.sentFiles[0].files).toEqual([{ name: 'one.png' }]);
+    } finally {
+      probe.mockRestore();
+    }
+  });
+
+  it('sweeps 220 transcript calls against actual attachment bytes and Chat rendering', async () => {
+    const session = createWorkspace();
+    const fixture = (name: string, data: string | Buffer) => {
+      const path = join(session.workingDir, name);
+      writeFileSync(path, data);
+      return path;
+    };
+    const missing = join(session.workingDir, 'missing.png');
+    const png = fixture('image.png', PNG);
+    const jpeg = fixture('image.jpeg', Buffer.concat([Buffer.from([0xff, 0xd8, 0xff]), Buffer.alloc(20)]));
+    const webp = fixture('image.webp', 'RIFF....WEBPimage fixture');
+    const gif = fixture('image.gif', 'GIF89a image fixture');
+    const pdf = fixture('paper.pdf', '%PDF-1.7 document fixture');
+    const txt = fixture('notes.txt', 'Plain text');
+    const csv = fixture('data.csv', 'a,b\n1,2\n');
+    const svg = fixture('active.svg', '<svg><script>alert(1)</script></svg>');
+    const zip = fixture('bundle.zip', 'PK\x03\x04 archive fixture');
+    const exe = fixture('program.exe', 'MZ binary fixture');
+    const html = fixture('active.html', '<html><script>alert(1)</script></html>');
+    const binary = fixture('binary.txt', Buffer.from([0x00, 0xff, 0xfe]));
+    const spoof = fixture('spoof.png', '<img src=x onerror=alert(1)>');
+    const payload = '<img src=x onerror=alert(1)>';
+    const unsafeName = fixture(`${payload}.txt`, 'A file with a literal name');
+    const outer = join(testHome, 'outside.png');
+    writeFileSync(outer, PNG);
+    const escape = join(session.workingDir, 'escape.png');
+    symlinkSync(outer, escape);
+    const blockedDir = join(session.workingDir, 'blocked');
+    mkdirSync(blockedDir);
+    const blocked = fixture('blocked/image.png', PNG);
+    vi.stubEnv('CODEMAN_ATTACHMENT_BLOCKED_PATHS', blockedDir);
+    const entries: unknown[] = [userEntry('Send the files')];
+    const expected: Array<{ files: Array<[string, boolean]>; caption: string }> = [];
+
+    for (let round = 0; round < 10; round++) {
+      const cases: Array<{ kind: string; files: Array<[string, boolean]>; caption?: string }> = [
+        { kind: 'png', files: [[png, true]] },
+        { kind: 'jpeg', files: [[jpeg, true]] },
+        { kind: 'webp', files: [[webp, true]] },
+        { kind: 'gif', files: [[gif, true]] },
+        { kind: 'pdf', files: [[pdf, true]] },
+        { kind: 'txt', files: [[txt, true]] },
+        { kind: 'csv', files: [[csv, true]] },
+        { kind: 'svg', files: [[svg, false]] },
+        { kind: 'zip', files: [[zip, false]] },
+        { kind: 'missing', files: [[missing, false]] },
+        { kind: 'traversal', files: [[`${session.workingDir}/../outside.png`, false]] },
+        { kind: 'symlink', files: [[escape, false]] },
+        { kind: 'exe', files: [[exe, false]] },
+        { kind: 'html', files: [[html, false]] },
+        { kind: 'binary-text', files: [[binary, false]] },
+        { kind: 'spoof', files: [[spoof, false]] },
+        { kind: 'blocked-tree', files: [[blocked, false]] },
+        { kind: 'xss', files: [[unsafeName, true]], caption: payload },
+        { kind: 'duplicate', files: [[png, true]] },
+        {
+          kind: 'multi',
+          files: [
+            [pdf, true],
+            [txt, true],
+            [missing, false],
+          ],
+        },
+      ];
+      for (const { kind, files, caption = kind } of cases) {
+        const pair = sendEntries(
+          `${round}-${kind}`,
+          files.map(([path]) => path),
+          caption
+        );
+        entries.push(...pair);
+        expected.push({ files, caption });
+        if (kind === 'duplicate') entries.push(...pair);
+      }
+      entries.push(...sendEntries(`${round}-ignored`, [png], 'Ignore', 'Read'));
+    }
+
+    writeTranscript(session.id, entries);
+    const { response, body } = await getLastResponse(session.id, true);
+    expect(response.statusCode).toBe(200);
+    expect((entries.length - 1) / 2).toBe(220);
+    expect(body.data.sentFiles).toHaveLength(200);
+    expect(response.body).not.toContain(testHome);
+    const dom = new JSDOM('', { runScripts: 'outside-only' });
+    const source = (name: string) => readFileSync(join(process.cwd(), 'src/web/public', name), 'utf8');
+    const app = dom.window.eval(`
+      class CodemanApp {
+        _buildResponseViewerMessage(text) {
+          const row = document.createElement('div');
+          const caption = document.createElement('div');
+          caption.className = 'rv-text';
+          caption.innerHTML = text;
+          row.append(caption);
+          return row;
+        }
+        _chatViewT(text) { return text; }
+        formatFileSize(n) { return String(n); }
+      }
+      ${source('chat-view.js')}
+      new CodemanApp();
+    `);
+    app._chatView = { sessionId: session.id };
+    const checked = new Map<string, Buffer>();
+    let allowed = 0;
+    let omitted = 0;
+    try {
+      for (const [index, { files, caption }] of expected.entries()) {
+        const group = body.data.sentFiles[index];
+        expect(group.caption).toBe(caption);
+        expect(group.files).toHaveLength(files.length);
+        const node = app._chatViewBuildMessage({ kind: 'files', text: group.caption, files: group.files }, 'Session');
+        expect(node.querySelector('.rv-text').textContent).toBe(caption);
+        expect(node.querySelector('[onerror], [onload], script, svg, img[src="x"]')).toBeNull();
+        for (const [fileIndex, [path, serve]] of files.entries()) {
+          const file = group.files[fileIndex];
+          expect(file.name).toBe(path.split('/').at(-1));
+          if (!serve) {
+            expect(file).toEqual({ name: file.name });
+            omitted++;
+            continue;
+          }
+          expect(file.attachmentId).toBeTruthy();
+          expect(file.url).toBe(`/api/sessions/${session.id}/attachments/${file.attachmentId}/raw`);
+          if (!checked.has(file.url)) {
+            const raw = await harness.app.inject(file.url);
+            expect(raw.statusCode).toBe(200);
+            expect(raw.headers['x-content-type-options']).toBe('nosniff');
+            checked.set(file.url, raw.rawPayload);
+          }
+          expect(checked.get(file.url)).toEqual(readFileSync(path));
+          allowed++;
+        }
+      }
+    } finally {
+      dom.window.close();
+    }
+    expect({ allowed, omitted, distinctServed: checked.size }).toEqual({
+      allowed: 110,
+      omitted: 110,
+      distinctServed: 8,
+    });
+    expect(session.attachmentHistory).toHaveLength(8);
+  });
 
   it('draws a typed slash command as typed, leaves out the skill body and /clear', async () => {
     const id = harness.ctx._session.id;
@@ -824,6 +1147,8 @@ describe('GET /api/sessions/:id/last-response (claude conversation pinning)', ()
   });
 
   afterEach(async () => {
+    attachmentRegistry.clearSession(harness.ctx._session.id);
+    vi.unstubAllEnvs();
     if (previousHome === undefined) delete process.env.HOME;
     else process.env.HOME = previousHome;
     rmSync(testHome, { recursive: true, force: true });
@@ -988,6 +1313,8 @@ describe('GET /api/sessions/:id/last-response (relocated Claude config folder, #
   });
 
   afterEach(async () => {
+    attachmentRegistry.clearSession(harness.ctx._session.id);
+    vi.unstubAllEnvs();
     if (previousHome === undefined) delete process.env.HOME;
     else process.env.HOME = previousHome;
     if (previousConfigDir === undefined) delete process.env.CLAUDE_CONFIG_DIR;

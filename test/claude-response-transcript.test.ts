@@ -97,6 +97,101 @@ const row = (line: string, uuid: string, parentUuid: string | null) =>
 const turnDuration = (uuid: string, parentUuid: string) =>
   JSON.stringify({ type: 'system', subtype: 'turn_duration', uuid, parentUuid });
 
+const sendFile = (id: string) =>
+  JSON.stringify({
+    type: 'assistant',
+    message: { content: [{ type: 'tool_use', id, name: 'SendUserFile', input: {} }] },
+  });
+const sentFile = (id: string, attachments: unknown, caption: unknown = 'Two views') =>
+  JSON.stringify({
+    type: 'user',
+    timestamp: '2026-11-27T10:00:02Z',
+    message: { content: [{ type: 'tool_result', tool_use_id: id, content: 'delivered' }] },
+    toolUseResult: { caption, attachments },
+  });
+const PICTURE = { path: '/tmp/a.png', size: 10, isImage: true, image_width: 4, image_height: 3 };
+
+describe('sent file transcript parsing', () => {
+  const parse = (...lines: string[]) => parseClaudeResponseTranscript(lines.join('\n') + '\n');
+
+  it('lists them beside the messages, at the place they were sent', () => {
+    const parsed = parse(
+      user('show me'),
+      assistant('Here.'),
+      sendFile('s1'),
+      sentFile('s1', [PICTURE, { path: '/tmp/b.pdf', size: 'x' }]),
+      assistant('Done.')
+    );
+    expect(parsed.messages.map((m) => m.text)).toEqual(['show me', 'Here.', 'Done.']);
+    expect(parsed.sentFiles).toEqual([
+      {
+        after: 2,
+        turn: 1,
+        timestamp: '2026-11-27T10:00:02Z',
+        caption: 'Two views',
+        files: [
+          { path: '/tmp/a.png', size: 10, width: 4, height: 3 },
+          { path: '/tmp/b.pdf', size: undefined, width: undefined, height: undefined },
+        ],
+      },
+    ]);
+  });
+
+  it('takes only a matching send result, once, and only absolute paths', () => {
+    expect(parse(user('p'), toolUse(), sentFile('t', [PICTURE])).sentFiles).toBeUndefined();
+    expect(parse(user('p'), sendFile('s'), sentFile('s', [{ path: 'a.png' }, null, {}])).sentFiles).toBeUndefined();
+    expect(parse(user('p'), sendFile('s'), sentFile('s', 'nope')).sentFiles).toBeUndefined();
+    const twice = parse(user('p'), sendFile('s'), sentFile('s', [PICTURE], 7), sentFile('s', [PICTURE]));
+    expect(twice.sentFiles).toHaveLength(1);
+    expect(twice.sentFiles?.[0].caption).toBe('');
+  });
+
+  it('drops those of a rewound branch', () => {
+    const rewound = parse(
+      row(user('first'), 'u1', null),
+      row(assistant('one'), 'a1', 'u1'),
+      turnDuration('d1', 'a1'),
+      row(user('mistake'), 'u2', 'd1'),
+      row(sendFile('s'), 't2', 'u2'),
+      row(sentFile('s', [PICTURE]), 'r2', 't2'),
+      row(user('instead'), 'u3', 'd1')
+    );
+    expect(rewound.messages.map((m) => m.text)).toEqual(['first', 'one', 'instead']);
+    expect(rewound.sentFiles).toBeUndefined();
+  });
+
+  it('caps retained groups and files per call without restoring discarded groups on rewind', () => {
+    const lines = [row(user('first'), 'u1', null)];
+    for (let i = 0; i < 201; i++) {
+      lines.push(
+        sendFile(`s${i}`),
+        sentFile(
+          `s${i}`,
+          Array.from({ length: 22 }, () => PICTURE),
+          String(i)
+        )
+      );
+    }
+    const parsed = parse(...lines);
+    expect(parsed.sentFiles).toHaveLength(200);
+    expect(parsed.sentFiles?.[0].caption).toBe('1');
+    expect(parsed.sentFiles?.[0].files).toHaveLength(20);
+    expect(parse(...lines, row(user('replacement'), 'u2', null)).sentFiles).toBeUndefined();
+  });
+
+  it('keeps a clone apart from the original', () => {
+    const parser = new ClaudeResponseParser();
+    parser.feedLine(user('p'));
+    parser.feedLine(sendFile('s'));
+    const copy = parser.clone();
+    copy.feedLine(sentFile('s', [PICTURE]));
+    expect(parser.result().sentFiles).toBeUndefined();
+    parser.feedLine(sentFile('s', [PICTURE]));
+    expect(parser.result().sentFiles).toHaveLength(1);
+    expect(copy.result().sentFiles).toHaveLength(1);
+  });
+});
+
 describe('ClaudeResponseParser on a rewound conversation', () => {
   /**
    * The shape of a real `/rewind` (Claude Code 2.1.337): the rewound prompt and everything after
@@ -374,6 +469,17 @@ describe('ClaudeTranscriptReader', () => {
   });
 
   const whole = () => parseClaudeResponseTranscript(LINES.join('\n') + '\n');
+
+  it('skips an oversized row in progress and resumes parsing after its newline', async () => {
+    const file = join(dir, 'large-line.jsonl');
+    const reader = new ClaudeTranscriptReader();
+    await fs.writeFile(file, `${user('prompt')}\n{"oversized":"${'x'.repeat(16 * 1024 * 1024)}`);
+    expect((await reader.read(file)).messages.map((message) => message.text)).toEqual(['prompt']);
+    await fs.appendFile(file, `"}\n${sendFile('s')}\n${sentFile('s', [PICTURE])}\n${assistant('Finished')}\n`);
+    const result = await reader.read(file);
+    expect(result.messages.map((message) => message.text)).toEqual(['prompt', 'Finished']);
+    expect(result.sentFiles).toHaveLength(1);
+  });
 
   it('answers a parse of the whole file after each append, at any byte boundary', async () => {
     const bytes = Buffer.from(LINES.join('\n') + '\n', 'utf8');

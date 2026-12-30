@@ -4494,6 +4494,7 @@ Object.assign(CodemanApp.prototype, {
     // Stop whatever the previous preview was playing. Overwriting innerHTML
     // only DETACHES a <video>/<audio>; a detached media element keeps playing.
     this._stopFilePreviewMedia();
+    this._disposeFilePreviewImage?.();
     // Disarm detach until this load has a URL of its own: an early error return
     // must not leave the button opening the PREVIOUS file in a new tab.
     this.filePreviewDetachUrl = '';
@@ -4615,7 +4616,7 @@ Object.assign(CodemanApp.prototype, {
       if (folderFile && !externalSize) externalSize = options.size || 0;
       footerEl.textContent = externalSize ? `${this.formatFileSize(externalSize)} • ${ext}` : ext.toUpperCase();
       if (IMAGE_EXTS.has(ext)) {
-        bodyEl.innerHTML = `<img src="${escapeHtml(`${base}/raw`)}" alt="${escapeHtml(filePath)}">`;
+        this._renderFilePreviewImage(bodyEl, `${base}/raw`, filePath);
       } else if (VIDEO_EXTS.has(ext)) {
         // Same markup as the workspace branch below, including playsinline: iOS
         // otherwise hijacks playback into its own fullscreen player, which
@@ -4704,9 +4705,7 @@ Object.assign(CodemanApp.prototype, {
         const svgText = await res.text();
         if (stale()) return;
         const blobUrl = URL.createObjectURL(new Blob([svgText], { type: 'image/svg+xml' }));
-        bodyEl.innerHTML = `<img src="${blobUrl}" alt="${escapeHtml(filePath)}">`;
-        const img = bodyEl.querySelector('img');
-        if (img) img.onload = () => URL.revokeObjectURL(blobUrl);
+        this._renderFilePreviewImage(bodyEl, blobUrl, filePath, () => URL.revokeObjectURL(blobUrl));
       } catch (err) {
         if (stale()) return;
         bodyEl.innerHTML = `<div class="binary-message">Error: ${escapeHtml(err.message)}</div>`;
@@ -4730,7 +4729,7 @@ Object.assign(CodemanApp.prototype, {
       const data = result.data;
 
       if (data.type === 'image') {
-        bodyEl.innerHTML = `<img src="${escapeHtml(CodemanBase.url(data.url))}" alt="${escapeHtml(filePath)}">`;
+        this._renderFilePreviewImage(bodyEl, CodemanBase.url(data.url), filePath);
         footerEl.textContent = `${this.formatFileSize(data.size)} \u2022 ${data.extension}`;
       } else if (data.type === 'video') {
         // playsinline: iOS otherwise hijacks playback into its fullscreen
@@ -4768,6 +4767,150 @@ Object.assign(CodemanApp.prototype, {
       console.error('Failed to preview file:', err);
       bodyEl.innerHTML = `<div class="binary-message">Error: ${escapeHtml(err.message)}</div>`;
     }
+  },
+
+  /** One image stage for workspace, attachment and folder previews. */
+  _renderFilePreviewImage(body, src, name, releaseUrl) {
+    this._disposeFilePreviewImage?.();
+    const stage = document.createElement('div');
+    stage.className = 'document-preview-stage';
+    const image = document.createElement('img');
+    image.className = 'document-preview-image';
+    image.alt = name;
+    image.draggable = false;
+    stage.appendChild(image);
+    body.replaceChildren(stage);
+
+    const layout = this._bindFilePreviewGestures(stage, image);
+    const observer = typeof ResizeObserver === 'function' ? new ResizeObserver(layout) : null;
+    image.addEventListener('load', layout);
+    observer?.observe(stage);
+    this._disposeFilePreviewImage = () => {
+      observer?.disconnect();
+      image.removeEventListener('load', layout);
+      releaseUrl?.();
+      this._disposeFilePreviewImage = null;
+    };
+    image.src = src;
+  },
+
+  _bindFilePreviewGestures(stage, image) {
+    const fingers = new Map();
+    let width = 0;
+    let height = 0;
+    let fit = 1;
+    let zoom = 1;
+    let x = 0;
+    let y = 0;
+    let manual = false;
+    let pinched = false;
+    let moved = 0;
+    let lastTap = null;
+
+    const draw = () => {
+      const overX = Math.max(0, (image.naturalWidth * zoom - width) / 2);
+      const overY = Math.max(0, (image.naturalHeight * zoom - height) / 2);
+      x = Math.min(overX, Math.max(-overX, x));
+      y = Math.min(overY, Math.max(-overY, y));
+      image.style.transform = `translate(-50%, -50%) translate(${x}px, ${y}px) scale(${zoom})`;
+      stage.classList.toggle('is-zoomed', zoom > fit);
+    };
+    const reset = () => {
+      manual = false;
+      zoom = fit;
+      x = y = 0;
+      draw();
+    };
+    const layout = () => {
+      width = stage.clientWidth;
+      height = stage.clientHeight;
+      if (!width || !height || !image.naturalWidth || !image.naturalHeight) return;
+      fit = Math.min(1, width / image.naturalWidth, height / image.naturalHeight);
+      stage.classList.add('is-ready');
+      if (manual && zoom > fit) draw();
+      else reset();
+    };
+    // Keep the image point under the previous midpoint under the new midpoint.
+    const zoomAt = (requested, before, after = before) => {
+      if (!image.naturalWidth || !width || !height) return;
+      const next = Math.min(4, Math.max(fit, requested));
+      const ratio = next / zoom;
+      x = after.x - (before.x - x) * ratio;
+      y = after.y - (before.y - y) * ratio;
+      zoom = next;
+      manual = zoom > fit;
+      draw();
+    };
+    const point = (event) => {
+      const rect = stage.getBoundingClientRect();
+      return { x: event.clientX - rect.left - width / 2, y: event.clientY - rect.top - height / 2 };
+    };
+    const span = () => {
+      const [a, b] = fingers.values();
+      return { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2, size: Math.max(1, Math.hypot(a.x - b.x, a.y - b.y)) };
+    };
+
+    stage.addEventListener('pointerdown', (event) => {
+      if (event.button !== 0 || fingers.size === 2) return;
+      if (fingers.size === 0) {
+        moved = 0;
+        pinched = false;
+      }
+      fingers.set(event.pointerId, point(event));
+      if (fingers.size === 2) pinched = true;
+      stage.setPointerCapture?.(event.pointerId);
+    });
+    stage.addEventListener('pointermove', (event) => {
+      const previous = fingers.get(event.pointerId);
+      if (!previous) return;
+      const current = point(event);
+      if (fingers.size === 2) {
+        const before = span();
+        fingers.set(event.pointerId, current);
+        const after = span();
+        zoomAt((zoom * after.size) / before.size, before, after);
+        return;
+      }
+      fingers.set(event.pointerId, current);
+      const dx = current.x - previous.x;
+      const dy = current.y - previous.y;
+      moved += Math.hypot(dx, dy);
+      if (zoom <= fit) return;
+      x += dx;
+      y += dy;
+      draw();
+    });
+    const lift = (event) => {
+      if (!fingers.delete(event.pointerId) || fingers.size) return;
+      if (event.type !== 'pointerup' || pinched || moved > 10) {
+        lastTap = null;
+        return;
+      }
+      const tap = { ...point(event), time: event.timeStamp };
+      if (lastTap && tap.time - lastTap.time < 350 && Math.hypot(tap.x - lastTap.x, tap.y - lastTap.y) < 30) {
+        lastTap = null;
+        if (manual) reset();
+        else zoomAt(fit * 2.5, tap);
+      } else {
+        lastTap = tap;
+      }
+    };
+    stage.addEventListener('pointerup', lift);
+    stage.addEventListener('pointercancel', lift);
+    stage.addEventListener('lostpointercapture', lift);
+    stage.addEventListener('wheel', (event) => {
+      if (!event.ctrlKey && zoom <= fit) return;
+      event.preventDefault();
+      const step = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? height : 1;
+      if (event.ctrlKey) {
+        zoomAt(zoom * Math.exp(-event.deltaY * step * 0.01), point(event));
+      } else {
+        x -= event.deltaX * step;
+        y -= event.deltaY * step;
+        draw();
+      }
+    }, { passive: false });
+    return layout;
   },
 
   // ===== Folder grid =====
@@ -5221,6 +5364,8 @@ Object.assign(CodemanApp.prototype, {
     // nothing else: a <video>/<audio> inside it keeps playing, keeps its audio
     // audible and keeps streaming from the server. Closing has to stop it.
     this._stopFilePreviewMedia();
+    this._disposeFilePreviewImage?.();
+    this._filePreviewLoad = (this._filePreviewLoad || 0) + 1;
     this.filePreviewContent = '';
     this.filePreviewText = null;
     this._updateFilePreviewToolbar('none');

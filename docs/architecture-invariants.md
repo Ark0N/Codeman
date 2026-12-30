@@ -1032,6 +1032,21 @@ Paths, agent descriptions and diff lines render via `textContent` only (browser 
 
 Tests: `test/config-backup.test.ts`, `test/config-backup-origin.test.ts`, `test/config-backup-restore-ui.test.ts` (vm harness over the real `settings-ui.js`), `test/routes/config-backup-routes.test.ts`, `test/routes/config-backup-unreachable.test.ts`, `test/routes/config-backup-one-walk.test.ts`.
 
+### Sent attachment confinement
+
+A transcript result must match a recorded file send before it contributes to `sentFiles`.
+The reader skips individual rows over 16 MiB and retains up to 200 send groups, with
+20 file references per group and 256 recent call IDs. The publisher checks up to 100
+distinct paths per read and shares overlapping checks in a session. It rechecks files
+on later reads, so removed files and policy changes are reflected in Chat.
+
+Transcript-derived files use an attachment policy marker in both the registry and private
+history. Keep that marker across restart and re-registration. Probe workspace and file
+paths with the bounded path helper before resolving them. Apply confinement, traversal,
+type and attachment guard checks before registering a file. The type check inspects at
+most 4 KiB. Recheck the policy when listing or serving the attachment by ID. The public
+response uses basenames and by-ID URLs. An authorized list request discovers sent files before reading the session history.
+
 ## Frontend
 
 ### Command palette and shortcut registry

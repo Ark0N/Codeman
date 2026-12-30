@@ -11,6 +11,8 @@ import type { SessionPlacementHint } from '../../tab-layout-service.js';
 
 export interface SessionPort {
   readonly sessions: ReadonlyMap<string, Session>;
+  /** Discover transcript attachments before listing the live session's history. */
+  syncSentFiles?: (session: Session) => Promise<void>;
   /**
    * The last-response reader (the body of `GET /api/sessions/:id/last-response`), filled in when the
    * session routes register, so other server code reads the same per-CLI transcript the viewer does.

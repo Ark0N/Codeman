@@ -141,6 +141,8 @@ already writing in the editor.
   `[report](/tmp/report.json)`), and the file-preview overlay opens (Markdown rendered, HTML
   as a page); a log or other plain-text path opens the log viewer. Works in scrolled-up
   transcript too.
+- **Pinch or double-tap an open picture** to zoom. Drag the picture to pan while zoomed.
+  Double-tap again to fit the picture to the preview.
 - A tap on the prose *beside* a link still places the cursor as usual, and a tap on a dialog's
   numbered choice still answers the dialog even when the row contains a path — the dialog wins,
   because on a phone it is the only interaction that matters.
