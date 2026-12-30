@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { dependencyRegistry } from '../src/config/dependency-registry.js';
@@ -391,6 +391,23 @@ describe('createRealHost', () => {
     expect(['linux', 'darwin', 'win32', 'wsl']).toContain(host.environment);
     expect(typeof host.which).toBe('function');
     expect(Array.isArray(host.windowsProgramRoots())).toBe(true);
+  });
+
+  it('runs a binary once per arguments, also when it answers nothing', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'doctor-once-'));
+    try {
+      const log = join(dir, 'runs');
+      const file = join(dir, 'tool');
+      writeFileSync(file, `#!/bin/sh\necho run >> '${log}'\n[ "$1" = -v ] && echo 1.0.0\nexit 1\n`, { mode: 0o755 });
+      const host = createRealHost();
+      const first = host.runVersion(file, ['--version']);
+      expect(host.runVersion(file, ['--version'])).toBe(first);
+      expect(readFileSync(log, 'utf-8')).toBe('run\n');
+      expect(host.runVersion(file, ['-v'])).toBe('1.0.0\n');
+      expect(readFileSync(log, 'utf-8')).toBe('run\nrun\n');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it('counts only an executable regular file as a search-dir candidate', () => {

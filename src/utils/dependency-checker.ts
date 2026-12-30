@@ -354,12 +354,23 @@ export function createRealHost(): ProbeHost {
   });
   let nodeVersionBinDirs: string[] | undefined;
   let service: CliResolverHost | null | undefined;
+  // One run per binary and arguments: a CLI is checked for this shell and again for the service, and a
+  // few that hang until EXEC_TIMEOUT_MS twice took `GET /api/doctor` past its 30 s limit.
+  const versionOutputs = new Map<string, string | null>();
   return {
     environment,
     which: safeWhich,
     fileExists: existsSync,
     isExecutableFile: isExecutableRegularFile,
-    runVersion: safeRunVersion,
+    runVersion: (bin, args) => {
+      const key = JSON.stringify([bin, ...args]);
+      let output = versionOutputs.get(key);
+      if (output === undefined) {
+        output = safeRunVersion(bin, args);
+        versionOutputs.set(key, output);
+      }
+      return output;
+    },
     windowsProgramRoots: listWindowsProgramRoots,
     windowsFileVersion: readWindowsFileVersion,
     nodeVersionBinDirs: () => (nodeVersionBinDirs ??= listNodeVersionBinDirs()),
