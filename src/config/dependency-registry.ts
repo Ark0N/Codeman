@@ -40,7 +40,26 @@ export interface PathResolver {
    * `discovery.searchDirs`, still finds it. Carries those dirs so the doctor agrees.
    */
   searchDirs?: string[];
+  /** Check whether the Codeman service can resolve this executable. */
+  launchedByServer?: boolean;
 }
+
+/**
+ * Where the Node version managers put `npm install -g` binaries, relative to home, `*` being
+ * one folder per version. A CLI under a version that is not the default one is in none of the
+ * places Codeman looks, so doctor searches here to tell that apart from "not installed".
+ */
+export const NODE_VERSION_BIN_DIRS = [
+  '.nvm/versions/node/*/bin',
+  '.config/nvm/versions/node/*/bin',
+  '.local/share/fnm/node-versions/*/installation/bin',
+  'Library/Application Support/fnm/node-versions/*/installation/bin',
+  '.fnm/node-versions/*/installation/bin',
+  '.local/share/mise/installs/node/*/bin',
+  '.asdf/installs/nodejs/*/bin',
+  '.nodenv/versions/*/bin',
+  '.volta/bin',
+];
 
 /**
  * Expand a leading `~` (the only form registry `searchDirs` use). Twin of `expandHome()` in
@@ -153,6 +172,7 @@ function cliDependencyEntries(): ToolDependency[] {
             // program, so a version mismatch means MISSING rather than unknown-version.
             requireVersionMatch: version?.requireVersionMatch,
             searchDirs: cli.discovery.searchDirs.map(expandSearchDir),
+            launchedByServer: true,
           },
         },
       ],

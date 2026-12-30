@@ -339,6 +339,11 @@ Codeman resolves binaries from the environment the **server** runs in.
 codeman doctor
 ```
 
+If doctor finds a CLI that the service cannot resolve, such as one installed under a
+non-default Node version, it prints a `problem:` line with the installed path and an `install:`
+line. When doctor cannot determine the service environment, it reports what it can find
+from its own environment.
+
 If it runs as a service, launchd gives the job a minimal PATH. `codeman service install`
 bakes your PATH into the unit; a hand-written plist does not. Restart the server after
 installing a new CLI.
