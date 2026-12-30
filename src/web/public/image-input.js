@@ -264,6 +264,16 @@ Object.assign(CodemanApp.prototype, {
         // `ESC[20` + `ESC[201~` + `1~` leaves an `ESC[201~` that would end the frame early.
         let body = text;
         while (/\x1b\[20[01]~/.test(body)) body = body.replace(/\x1b\[20[01]~/g, '');
+        const cjkEl = document.getElementById?.('cjkInput');
+        if (
+          terminal === self.terminal &&
+          cjkEl?.classList.contains('cjk-input-visible') &&
+          self._cjkInput?.receiveSwallowed
+        ) {
+          cjkEl.focus();
+          self._cjkInput.receiveSwallowed(`\x1b[200~${body}\x1b[201~`);
+          return;
+        }
         body = body.replace(/\r?\n/g, '\r');
         terminal.input(`\x1b[200~${body}\x1b[201~`);
       }
