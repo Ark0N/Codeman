@@ -7542,6 +7542,7 @@ Object.assign(CodemanApp.prototype, {
       const query = [];
       for (let i = 0; i < wanted.length; i += 2) if (wanted[i + 1] === true) query.push(`${wanted[i]}=1`);
       const res = await fetch('/api/system/stats' + (query.length ? '?' + query.join('&') : ''), {
+        headers: { 'X-Requested-With': 'fetch' },
         signal:
           typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
             ? AbortSignal.timeout(8000)

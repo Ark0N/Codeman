@@ -44,12 +44,15 @@ function appOf(server: WebServer): FastifyInstance {
 describe('shouldSendBasicChallenge (unit)', () => {
   it('suppresses challenge for non-navigate Sec-Fetch-Mode values', () => {
     expect(shouldSendBasicChallenge({ headers: { 'sec-fetch-mode': 'cors' } })).toBe(false);
-    expect(shouldSendBasicChallenge({ headers: { 'sec-fetch-mode': 'empty' } })).toBe(false);
     expect(shouldSendBasicChallenge({ headers: { 'sec-fetch-mode': 'same-origin' } })).toBe(false);
     expect(shouldSendBasicChallenge({ headers: { 'sec-fetch-mode': 'no-cors' } })).toBe(false);
     expect(shouldSendBasicChallenge({ headers: { 'sec-fetch-mode': 'websocket' } })).toBe(false);
     expect(shouldSendBasicChallenge({ headers: { 'sec-fetch-mode': 'CORS' } })).toBe(false);
     expect(shouldSendBasicChallenge({ headers: { 'sec-fetch-mode': ' Same-Origin ' } })).toBe(false);
+  });
+
+  it('suppresses challenge for an unknown non-empty Sec-Fetch-Mode value', () => {
+    expect(shouldSendBasicChallenge({ headers: { 'sec-fetch-mode': 'custom-mode' } })).toBe(false);
   });
 
   it('handles array header values case-insensitively', () => {
@@ -148,9 +151,9 @@ describe('WWW-Authenticate challenge suppression (single-user integration)', () 
   it('suppresses WWW-Authenticate for background requests with no credentials or stale cookie', async () => {
     for (const [path, headers] of [
       ['/api/status', { 'Sec-Fetch-Mode': 'cors' }],
-      ['/api/status', { 'Sec-Fetch-Mode': 'empty' }],
       ['/api/status', { 'Sec-Fetch-Mode': 'same-origin' }],
       ['/api/status', { 'Sec-Fetch-Mode': 'no-cors' }],
+      ['/api/status', { 'Sec-Fetch-Mode': 'custom-mode' }], // unknown non-empty mode
       ['/api/status', { 'X-Requested-With': 'XMLHttpRequest' }],
       ['/api/events', { Accept: 'text/event-stream' }],
       ['/api/status', { 'Sec-Fetch-Mode': 'cors', Cookie: 'codeman_session=stale-cookie' }],
@@ -233,7 +236,7 @@ describe('WWW-Authenticate challenge suppression (multi-user integration)', () =
   it('suppresses WWW-Authenticate on missing-credential background requests and keeps it for navigate/CLI', async () => {
     const bgHeadersList: Array<Record<string, string | string[]>> = [
       { 'sec-fetch-mode': 'cors' },
-      { 'sec-fetch-mode': 'empty' },
+      { 'sec-fetch-mode': 'no-cors' },
       { 'sec-fetch-mode': 'same-origin' },
       { 'sec-fetch-mode': ['navigate', 'cors'] },
       { 'x-requested-with': 'fetch' },
