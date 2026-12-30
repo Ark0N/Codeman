@@ -13,6 +13,7 @@ import {
   type ApprovalItem,
   type ApprovalResolvedInfo,
 } from '../src/web/approval-inbox.js';
+import { ASK_USER_QUESTION_FRAME, LIVE_DIALOG_FRAME } from './fixtures/claude-approval-frames.js';
 
 const PERMISSION_FRAME = [
   ' Do you want to make this edit to foo.ts?',
@@ -22,46 +23,6 @@ const PERMISSION_FRAME = [
 ].join('\n');
 
 const TWO_OPTION_FRAME = [' Trust the files in this folder?', ' ❯ 1. Yes, proceed', '   2. No, exit'].join('\n');
-
-// The live AskUserQuestion shape (measured on Claude Code v2.1.226): a
-// description row under every option and a ─ separator before "Chat about this".
-const ASK_USER_QUESTION_FRAME = [
-  ' ☐ Color',
-  ' Which color do you prefer?',
-  '❯ 1. Red',
-  '     Prefer red',
-  '  2. Blue',
-  '     Prefer blue',
-  '  3. Green',
-  '     Prefer green',
-  '  4. Type something.',
-  '────────────────────────────────────────',
-  '  5. Chat about this',
-  'Enter to select · ↑/↓ to navigate · Esc to cancel',
-].join('\n');
-
-// Both frames captured off a live Claude Code v2.1.237 pane. They are the
-// discriminator behind the late-hook resolution: a modal dialog BLOCKS the
-// turn, so a working line and a dialog cannot coexist. Note the dialog frame
-// carries no `esc to interrupt` footer either — the dialog replaces it.
-const LIVE_DIALOG_FRAME = [
-  '● Bash(sleep 12; echo "slept 12s")',
-  '  ⎿  slept 12s',
-  '────────────────────────────────────────',
-  ' ☐ Proceed',
-  '',
-  'Proceed?',
-  '',
-  '❯ 1. Yes',
-  '     Go ahead and proceed.',
-  '  2. No',
-  '     Do not proceed.',
-  '  3. Type something.',
-  '────────────────────────────────────────',
-  '  4. Chat about this',
-  '',
-  'Enter to select · ↑/↓ to navigate · Esc to cancel',
-].join('\n');
 
 const WORKING_FRAME = [
   '● Bash(sleep 25)',

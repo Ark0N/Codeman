@@ -969,8 +969,11 @@ Object.assign(CodemanApp.prototype, {
   },
 
   /** Answer buttons for a NEEDS YOU row or Chat, where labels are shown in full. */
-  _buildSessionApprovalAnswers(approval, { chat = false, disabled = false } = {}) {
-    const { options } = approval;
+  _buildSessionApprovalAnswers(
+    approval,
+    { chat = false, disabled = false, dialog = this._classifyApprovalDialog(approval) } = {}
+  ) {
+    const { type, options } = dialog;
     const strip = document.createElement('div');
     strip.className = chat ? 'chat-view-approval-answers' : 'mobile-overview-approval-strip';
     strip.setAttribute('data-i18n-skip', '');
@@ -995,14 +998,14 @@ Object.assign(CodemanApp.prototype, {
       });
       strip.appendChild(btn);
     };
-    if (!chat && this._approvalDialogType(approval) === 'terminal') {
+    if (type === 'terminal') {
       addBtn('Answer in terminal', 'primary', () => {
         if (typeof this.selectSession === 'function') this.selectSession(approval.sessionId);
         else if (typeof this.openApprovalSession === 'function') this.openApprovalSession(approval.id);
       });
       return strip;
     }
-    if (options?.length) {
+    if (options.length) {
       for (const o of options) {
         const label = !chat && o.label.length > 24 ? o.label.slice(0, 24) + '\u2026' : o.label;
         addBtn(`${o.n}. ${label}`, o.n === 1 ? 'primary' : '', () => this.answerApproval(approval.id, 'option', o.n));

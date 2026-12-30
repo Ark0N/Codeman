@@ -8,8 +8,19 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import vm from 'node:vm';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { STOCK_CLIS } from '../src/config/cli-registry/stock.js';
+import { parseDialogOptions } from '../src/web/approval-inbox.js';
+import {
+  ASK_USER_EDITING_FRAME,
+  ASK_USER_MULTI_SELECT_FRAME,
+  ASK_USER_QUESTION_FRAME,
+  ASK_USER_SINGLE_FRAME,
+  ASK_USER_WIZARD_FRAME,
+  LIVE_DIALOG_FRAME,
+  PLAN_APPROVAL_EDITING_FRAME,
+  PLAN_APPROVAL_FRAME,
+} from './fixtures/claude-approval-frames.js';
 
 const PUBLIC = resolve(import.meta.dirname, '../src/web/public');
 
@@ -101,10 +112,55 @@ describe('mobile overview approval strip', () => {
   });
 
   it.each([
+    ['the measured color question', ASK_USER_QUESTION_FRAME, ['1. Red', '2. Blue', '3. Green']],
+    ['the measured Yes/No question', LIVE_DIALOG_FRAME, ['1. Yes', '2. No']],
+    ['the newer measured question', ASK_USER_SINGLE_FRAME, ['1. Red', '2. Blue']],
+    ['plan approval', PLAN_APPROVAL_FRAME, ['1. Yes, and use auto mode', '2. Yes, manually approve ed\u2026']],
+  ])('renders only selectable choices for %s in NEEDS YOU', (_name, context, expected) => {
+    const approval = {
+      id: 'a:1',
+      sessionId: 'a',
+      kind: 'permission',
+      message: 'Claude needs your permission',
+      context,
+      options: parseDialogOptions(context),
+    };
+    const app = loadOverviewApp({
+      approvals: new Map([[approval.id, approval]]),
+      loadAppSettingsFromStorage: () => ({ approvalsInboxEnabled: true }),
+      answerApproval: vi.fn(),
+    });
+    const { needsYou } = app.buildMobileOverviewModel({
+      sessions: [session({ id: 'a' })],
+      cases: CASES,
+      pendingHooks: new Map([['a', new Set(['permission_prompt'])]]),
+    });
+    const { children } = app._buildMobileOverviewRow(needsYou[0]).children[1];
+    expect(children.map((button: any) => button.textContent)).toEqual(expected);
+    children.at(-1).listeners.click({ stopPropagation: vi.fn() });
+    expect(app.answerApproval).toHaveBeenCalledExactlyOnceWith(approval.id, 'option', Number(expected.at(-1)![0]));
+  });
+
+  it.each([
     ['multi-select', 'Pick environments', ['[ ] Staging', '[x] Production']],
-    ['free text', 'Environment', ['Staging', 'Type something.']],
-    ['chat', 'Environment', ['Staging', 'Chat about this']],
+    ['editor-only', 'Environment', ['Enter your own answer', 'Type something.']],
     ['multiple questions', 'Enter to select \u00b7 Tab/Arrow keys to navigate', ['Staging', 'Production']],
+    [
+      'measured multi-select',
+      ASK_USER_MULTI_SELECT_FRAME,
+      parseDialogOptions(ASK_USER_MULTI_SELECT_FRAME)!.map((o) => o.label),
+    ],
+    ['measured wizard', ASK_USER_WIZARD_FRAME, parseDialogOptions(ASK_USER_WIZARD_FRAME)!.map((o) => o.label)],
+    [
+      'focused question editor',
+      ASK_USER_EDITING_FRAME,
+      parseDialogOptions(ASK_USER_EDITING_FRAME)!.map((o) => o.label),
+    ],
+    [
+      'focused plan editor',
+      PLAN_APPROVAL_EDITING_FRAME,
+      parseDialogOptions(PLAN_APPROVAL_EDITING_FRAME)!.map((o) => o.label),
+    ],
     ['uncaptured notification', '', []],
   ])('offers only the terminal action for a %s Notification', (_name, context, labels) => {
     const approval = {

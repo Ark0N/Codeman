@@ -915,22 +915,22 @@ Object.assign(CodemanApp.prototype, {
     const view = this._chatView;
     if (!view) return;
     const item = this._approvalDialogForSession?.(sessionId);
-    const type = item ? this._approvalDialogType(item) : null;
-    const approval = item?.options?.length || (type === 'terminal' && item.context) ? item : null;
+    const dialog = item ? this._classifyApprovalDialog(item) : null;
+    const approval = item?.options?.length || (dialog?.type === 'terminal' && item.context) ? item : null;
     const answering = this._approvalAnswerInFlightForSession?.(sessionId) === true;
     view.dialog.hidden = !this._chatViewDialogPending(sessionId);
     const agent = this._getResponseViewerAgentLabel?.() || 'Claude';
     let message;
     if (answering) {
       message = this._chatViewT('Sending answer...');
-    } else if (!approval || type === 'terminal') {
+    } else if (!approval || dialog.type === 'terminal') {
       message = this._chatViewT('{agent} is waiting for your answer in the terminal.', { agent });
-    } else if (type === 'question' && approval.kind === 'permission') {
+    } else if (dialog.type === 'question' && approval.kind === 'permission') {
       message = this._chatViewT('Question for you');
     } else {
       message = approval.toolName
         ? [approval.toolName, approval.toolSummary].filter(Boolean).join(': ')
-        : approval.message || this._chatViewT(type === 'question' ? 'Question for you' : 'Approval needed');
+        : approval.message || this._chatViewT(dialog.type === 'question' ? 'Question for you' : 'Approval needed');
     }
     if (view.dialogText.textContent !== message) view.dialogText.textContent = message;
 
@@ -941,10 +941,9 @@ Object.assign(CodemanApp.prototype, {
     view.dialogDetails.hidden = !approval?.context;
     view.dialogContext.textContent = approval?.context || '';
     view.dialogAnswers?.remove();
-    view.dialogAnswers =
-      approval?.options?.length && type !== 'terminal'
-        ? this._buildSessionApprovalAnswers(approval, { chat: true, disabled: answering })
-        : null;
+    view.dialogAnswers = dialog?.options.length
+      ? this._buildSessionApprovalAnswers(approval, { chat: true, disabled: answering, dialog })
+      : null;
     if (view.dialogAnswers) view.dialogBtn.before(view.dialogAnswers);
     view.dialogBtn.classList.toggle('chat-view-btn-primary', !view.dialogAnswers);
   },

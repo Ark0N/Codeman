@@ -27,6 +27,16 @@ import { JSDOM } from 'jsdom';
 import { describe, expect, it, vi } from 'vitest';
 import { CLAUDE_BUILTIN_COMMANDS } from '../src/claude-slash-commands.js';
 import { parseDialogOptions } from '../src/web/approval-inbox.js';
+import {
+  ASK_USER_EDITING_FRAME,
+  ASK_USER_MULTI_SELECT_FRAME,
+  ASK_USER_QUESTION_FRAME,
+  ASK_USER_SINGLE_FRAME,
+  ASK_USER_WIZARD_FRAME,
+  LIVE_DIALOG_FRAME,
+  PLAN_APPROVAL_EDITING_FRAME,
+  PLAN_APPROVAL_FRAME,
+} from './fixtures/claude-approval-frames.js';
 
 const read = (name: string) => readFileSync(resolve(import.meta.dirname, '../src/web/public', name), 'utf8');
 
@@ -589,15 +599,138 @@ describe('inline Chat approvals', () => {
     );
   });
 
-  it('offers numbered choices and a question notice for a single question from a Notification hook', () => {
+  function answerLabels(root: HTMLElement, selector: string) {
+    return Array.from(root.querySelectorAll(selector), (button) => button.textContent);
+  }
+
+  it.each([
+    ['color question', ASK_USER_QUESTION_FRAME, ['1. Red', '2. Blue', '3. Green'], 'Question for you'],
+    ['Yes/No question', LIVE_DIALOG_FRAME, ['1. Yes', '2. No'], 'Question for you'],
+    ['newer color question', ASK_USER_SINGLE_FRAME, ['1. Red', '2. Blue'], 'Question for you'],
+    [
+      'color question with a second question mark in its body',
+      ASK_USER_QUESTION_FRAME.replace('Which color do you prefer?', 'Which color do you prefer?\nWhat looks best?'),
+      ['1. Red', '2. Blue', '3. Green'],
+      'Question for you',
+    ],
+    [
+      'plan approval',
+      PLAN_APPROVAL_FRAME,
+      ['1. Yes, and use auto mode', '2. Yes, manually approve edits'],
+      'Claude needs your permission',
+    ],
+    [
+      'plan approval with filled feedback',
+      PLAN_APPROVAL_FRAME.replace('Tell Claude what to change', 'Keep the labels unchanged'),
+      ['1. Yes, and use auto mode', '2. Yes, manually approve edits'],
+      'Claude needs your permission',
+    ],
+    [
+      'plan approval with only a feedback label',
+      PLAN_APPROVAL_FRAME.replace(/\n\s*shift\+tab to approve with this feedback/, ''),
+      ['1. Yes, and use auto mode', '2. Yes, manually approve edits'],
+      'Claude needs your permission',
+    ],
+    [
+      'plan approval with an alternate feedback label',
+      PLAN_APPROVAL_FRAME.replace(
+        'Tell Claude what to change',
+        'Tell Claude what to change and auto-accept edits'
+      ).replace(/\n\s*shift\+tab to approve with this feedback/, ''),
+      ['1. Yes, and use auto mode', '2. Yes, manually approve edits'],
+      'Claude needs your permission',
+    ],
+    [
+      'free-text entry before another option',
+      'Which environment?\n1. Staging\n2. Enter your own answer\n3. Production',
+      ['1. Staging', '3. Production'],
+      'Question for you',
+    ],
+  ])(
+    'renders only the selectable choices for the %s in Chat and the drawer',
+    async (_name, context, labels, heading) => {
+      const { app, win } = loadApprovalChat(true);
+      const item = { ...notification, context, options: parseDialogOptions(context) };
+      app._onApprovalPending(item);
+      const { dialog } = app._chatView;
+      expect(dialog.querySelector('.chat-view-dialog-text')?.textContent).toBe(heading);
+      expect(dialog.querySelector('pre')?.textContent).toBe(context);
+      expect(answerLabels(dialog, '.chat-view-approval-answers button')).toEqual(labels);
+
+      const drawer = win.document.createElement('div');
+      drawer.innerHTML = app._approvalCardHtml(item);
+      expect(
+        Array.from(drawer.querySelectorAll('.approval-actions button'), (button) => button.getAttribute('title'))
+      ).toEqual(labels.map((label) => label.slice(3)));
+
+      app._apiJson.mockClear();
+      for (const option of item.options || []) {
+        if (!labels.includes(`${option.n}. ${option.label}`)) await app.answerApproval(item.id, 'option', option.n);
+      }
+      expect(app._apiJson).not.toHaveBeenCalled();
+      const last = labels.at(-1)!;
+      dialog.querySelectorAll<HTMLButtonElement>('.chat-view-approval-answers button')[labels.length - 1].click();
+      expect(app._apiJson).toHaveBeenCalledExactlyOnceWith('/api/approvals/s1%3A3/answer', {
+        method: 'POST',
+        body: { action: 'option', option: Number(last[0]) },
+      });
+      await settle();
+    }
+  );
+
+  const misleadingRows = [
+    'Step 1 done',
+    '3/3',
+    'Submit',
+    'Step 1: Prepare the change',
+    'Is the previous output complete?',
+    'What should be summarized?',
+    'Space to toggle selections',
+    'Type something.',
+    'Chat about this',
+    '1. [ ] Previous numbered list',
+    '2. [x] Another previous row',
+  ];
+
+  it.each(['Bash', 'Edit', 'Write'])('keeps %s permission choices with misleading output and body rows', (toolName) => {
+    const { app, win } = loadApprovalChat(true);
+    const context = [
+      ...misleadingRows,
+      '────────────────────',
+      '3/3',
+      'Is this the intended operation?',
+      'Would you like a summary?',
+      ...misleadingRows.slice(0, 6),
+      'Proceed with the operation?',
+      '❯ 1. Yes',
+      '  2. Yes, allow during this session',
+      '  3. No',
+      'Esc to cancel',
+    ].join('\n');
+    const item = { ...notification, toolName, context, options: parseDialogOptions(context) };
+    app._onApprovalPending(item);
+    expect(answerLabels(app._chatView.dialog, '.chat-view-approval-answers button')).toEqual([
+      '1. Yes',
+      '2. Yes, allow during this session',
+      '3. No',
+    ]);
+    const drawer = win.document.createElement('div');
+    drawer.innerHTML = app._approvalCardHtml(item);
+    expect(answerLabels(drawer, '.approval-actions button')).toEqual([
+      '1. Yes',
+      '2. Yes, allow during this session',
+      '3. No',
+    ]);
+  });
+
+  it.each(['────────────────────', ''])('ignores wizard and toggle rows before the question tab (%j)', (divider) => {
     const { app } = loadApprovalChat(true);
-    const { dialog } = app._chatView;
-    const context = '\u2610 Color\nWhich color do you prefer?\n\u276f 1. Red\n  2. Blue';
+    const context = ['3/3', ...misleadingRows, divider, ASK_USER_QUESTION_FRAME].join('\n');
     app._onApprovalPending({ ...notification, context, options: parseDialogOptions(context) });
-    expect(dialog.querySelector('.chat-view-dialog-text')?.textContent).toBe('Question for you');
-    expect(Array.from(dialog.querySelectorAll('.chat-view-approval-answers button'), (b) => b.textContent)).toEqual([
+    expect(answerLabels(app._chatView.dialog, '.chat-view-approval-answers button')).toEqual([
       '1. Red',
       '2. Blue',
+      '3. Green',
     ]);
   });
 
@@ -608,9 +741,7 @@ describe('inline Chat approvals', () => {
     ['a checked box', ['Pick environments:', '\u276f 1. [x] Staging', '  2. Production']],
     ['Unicode checkbox choices', ['Pick environments:', '\u276f 1. \u2610 Staging', '  2. \u2611 Production']],
     ['toggle instructions', ['Environment', '1. Staging', '2. Production', 'Space to select']],
-    ['an editor entry', ['Environment', '1. Staging', '2. Production', '3. Type something.']],
-    ['a chat entry', ['Environment', '1. Staging', '2. Production', '3. Chat about this']],
-    ['a free-text entry', ['Environment', '1. Staging', '2. Enter your own answer']],
+    ['only editor entries', ['Environment', '1. Type something.', '2. Chat about this']],
     ['a tab header', ['\u2190 [ ] Env [ ] Scope \u2192', 'Environment', '1. Staging', '2. Production']],
     [
       'tab navigation',
@@ -618,8 +749,12 @@ describe('inline Chat approvals', () => {
     ],
     ['step progress', ['1/2', 'Environment', '1. Staging', '2. Production']],
     ['a question number', ['Question 1', 'Environment', '1. Staging', '2. Production']],
-    ['multiple question headings', ['Choose an environment?', 'Choose a scope?', '1. Staging', '2. Production']],
+    ['multiple boxed tabs', ['☐ Env ☐ Scope', 'Choose an environment?', '1. Staging', '2. Production']],
     ['a wizard submit row', ['Environment', '1. Staging', '2. Production', 'Submit']],
+    ['the measured wizard', ASK_USER_WIZARD_FRAME.split('\n')],
+    ['the measured multi-select', ASK_USER_MULTI_SELECT_FRAME.split('\n')],
+    ['the measured question editor with focus', ASK_USER_EDITING_FRAME.split('\n')],
+    ['the measured plan editor with focus', PLAN_APPROVAL_EDITING_FRAME.split('\n')],
   ])('keeps a Notification prompt with %s in the terminal and Send locked', async (_name, rows) => {
     const { app, win } = loadApprovalChat(true);
     const { dialog, input, sendBtn } = app._chatView;
@@ -638,6 +773,8 @@ describe('inline Chat approvals', () => {
     );
     expect(dialog.querySelector('.chat-view-dialog-actions > button:enabled')?.textContent).toBe('Open terminal');
     expect(dialog.querySelector('pre')?.textContent).toBe(context);
+    expect(app._approvalCardHtml(item)).toContain('Answer in the terminal');
+    expect(app._approvalCardHtml(item)).not.toContain('answerApproval(');
     expect(sendBtn.disabled).toBe(true);
     await app._chatViewSend();
     expect(app._api).not.toHaveBeenCalled();
@@ -646,7 +783,7 @@ describe('inline Chat approvals', () => {
     expect(sendBtn.disabled).toBe(false);
   });
 
-  it('routes a multi-question Notification to the session from the drawer and push notification', async () => {
+  it('opens the session from the page notification fallback for a multi-question dialog', async () => {
     const { app } = loadApprovalChat(true);
     const context = 'Question 1 of 2\n1. Staging\n2. Production';
     const item = { ...notification, context, options: parseDialogOptions(context) };

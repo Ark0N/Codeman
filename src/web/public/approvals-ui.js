@@ -23,14 +23,22 @@ function approvalKindToHook(kind) {
   return kind === 'permission' ? 'permission_prompt' : kind === 'question' ? 'elicitation_dialog' : 'idle_prompt';
 }
 
-const APPROVAL_CHECKBOX = /^(?:\[\s*[x\u2713\u2714]?\s*\]|[\u2610-\u2612])(?:\s|$)/i;
+const APPROVAL_CHECKBOX = /(?:^|\s)(?:\[\s*[x\u2713\u2714]?\s*\]|[\u2610-\u2612])(?=\s|$)/gi;
 const APPROVAL_EDITOR_CHOICE =
-  /^(?:type something|chat about this|(?:enter|type|write|provide) (?:your (?:own )?|a (?:custom )?)(?:answer|response|text)(?: here)?|free[- ](?:form|text)(?: answer| response)?|other\s*\(please specify\))(?:\s*\([^)]*\))?[.!:\u2026]*$/i;
-const APPROVAL_WIZARD_ROW =
-  /^(?:(?:question|step)\s+\d+\b|\[?\d+\s*(?:\/|of)\s*\d+\]?$|submit(?: (?:your )?answers?)?[.!:]?$|review your answers[.!:]?$)/i;
-const APPROVAL_TOGGLE_FOOTER = /^(?:enter to select\s*\u00b7\s*)?space(?:bar)? to (?:toggle|select)\b/i;
+  /^(?:type something(?: else)?|chat about this|tell claude what to change(?: and auto-accept edits)?|(?:enter|type|write|provide) (?:your (?:own )?|a (?:custom )?)(?:answer|response|text)(?: here)?|free[- ](?:form|text)(?: answer| response)?|other\s*\(please specify\))(?:\s*\([^)]*\))?[.!:\u2026]*$/i;
+const APPROVAL_NUMBERED_ROW = /^(\d)[.)]\s+(.+)$/;
+const APPROVAL_MENU_CURSOR = /^\u276f\s*/;
+const APPROVAL_DIVIDER = /^[\u2500-\u2501]{3,}$/;
+const APPROVAL_PERMISSION_CHOICE = /^(yes|no)\b/i;
+const APPROVAL_WIZARD_PROGRESS = /^(?:(?:question|step)\s+\d+(?:\s+of\s+\d+)?|\[?\d+\s*(?:\/|of)\s*\d+\]?)$/i;
+const APPROVAL_WIZARD_SUBMIT = /^(?:submit(?: (?:your )?answers?)?|review your answers)[.!:]?$/i;
+const APPROVAL_TOGGLE_FOOTER = /(?:^|\s*\u00b7\s*)space(?:bar)? to (?:toggle|select)\b/i;
+const APPROVAL_PLAN_EDITOR_HINT = /^shift\+tab to approve with this feedback$/i;
+const APPROVAL_QUESTION_EDITOR_HINT = /(?:^|\s*\u00b7\s*)enter to submit\s*\u00b7\s*ctrl\+g to edit\b/i;
+const APPROVAL_ASK_TAB = /^ask(?:\s+\u00b7\s+|\s{2,})\S/i;
+const APPROVAL_WIZARD_TAB = /^ask\s{2,}.+\s{2,}submit$/i;
 const APPROVAL_WIZARD_NAV =
-  /^(?:\u2190.+\u2192|(?:enter to select\s*\u00b7\s*)?tab(?:\s*\/\s*arrow keys)? to (?:navigate|switch)\b)/i;
+  /^(?:\u2190.+\u2192|(?:enter to select\s*\u00b7\s*)?tab(?:\s*\/\s*arrow keys)? to (?:navigate|switch)\b)|(?:^|\s*\u00b7\s*)\u2190\/\u2192 to switch\b/i;
 const APPROVAL_NOTIFICATION_MESSAGE = /^Claude needs your permission[.!]?$/i;
 
 Object.assign(CodemanApp.prototype, {
@@ -49,50 +57,90 @@ Object.assign(CodemanApp.prototype, {
   },
 
   /** Claude's Notification hook calls both permissions and questions permission_prompt. */
-  _approvalDialogType(approval) {
-    if (approval.answerInTerminal) return 'terminal';
+  _classifyApprovalDialog(approval) {
+    const terminal = { type: 'terminal', options: [] };
+    if (approval.answerInTerminal) return terminal;
 
-    const rows = (approval.context || '').split('\n').map((line) => line.trim().replace(/^\u276f\s*/, ''));
-    const firstChoice = rows.findLastIndex((line) => /^1[.)]\s+/.test(line));
-    const beforeChoices = rows.slice(0, firstChoice < 0 ? rows.length : firstChoice);
-    // Limit prose checks to the dialog header, below any earlier output in the pane.
-    const divider = beforeChoices.findLastIndex((line) => /^[\u2500-\u2501]{3,}$/.test(line));
-    const header = beforeChoices.slice(divider + 1);
     const choices = approval.options || [];
     const labels = choices.map((option) => option.label.trim());
-    const frameChoices = rows.filter((line) => /^\d[.)]\s+/.test(line)).map((line) => line.replace(/^\d[.)]\s+/, ''));
-
-    // A boxed question tab can look like one checkbox. Check choice rows, repeated
-    // boxes, and the toggle instructions to distinguish a selection list.
-    if (
-      labels.some((label) => APPROVAL_CHECKBOX.test(label)) ||
-      frameChoices.some((label) => APPROVAL_CHECKBOX.test(label)) ||
-      header.filter((line) => APPROVAL_CHECKBOX.test(line)).length > 1 ||
-      rows.some((line) => APPROVAL_TOGGLE_FOOTER.test(line))
-    ) {
-      return 'terminal';
-    }
-    if (
-      labels.some((label) => APPROVAL_EDITOR_CHOICE.test(label)) ||
-      rows.some((line) => APPROVAL_EDITOR_CHOICE.test(line.replace(/^\d[.)]\s+/, '')))
-    ) {
-      return 'terminal';
-    }
-    // A selected digit can advance a wizard without closing the pane dialog.
-    const questions = header.filter((line) => line.endsWith('?'));
-    if (
-      labels.some((label) => APPROVAL_WIZARD_ROW.test(label)) ||
-      rows.some((line) => APPROVAL_WIZARD_ROW.test(line) || APPROVAL_WIZARD_NAV.test(line)) ||
-      new Set(questions).size > 1
-    ) {
-      return 'terminal';
-    }
-
-    const question = approval.kind === 'question' || header.some((line) => APPROVAL_CHECKBOX.test(line));
     const genericNotice = APPROVAL_NOTIFICATION_MESSAGE.test(approval.message?.trim() || '');
-    if (!choices.length && (question || genericNotice)) return 'terminal';
-    const permissionChoices = labels.some((label) => /^(?:(?:yes,\s*)?allow\b|deny\b)/i.test(label));
-    return question || (genericNotice && !permissionChoices && questions.length) ? 'question' : 'permission';
+    if (!choices.length && (approval.kind === 'question' || genericNotice)) return terminal;
+
+    const rows = (approval.context || '')
+      .split('\n')
+      .map((line) => line.trim())
+      .filter(Boolean);
+    // Locate the pane menu from the server's parsed choices. Internal dividers (for
+    // example before "Chat about this") are part of the menu.
+    const choiceIndex = (option) =>
+      option
+        ? rows.findLastIndex((row) => {
+            const match = row.replace(APPROVAL_MENU_CURSOR, '').match(APPROVAL_NUMBERED_ROW);
+            return match && Number(match[1]) === option.n && match[2].startsWith(option.label.trim());
+          })
+        : -1;
+    const firstChoice = choiceIndex(choices[0]);
+    const lastChoice = choiceIndex(choices.at(-1));
+    const beforeChoices = rows.slice(0, firstChoice < 0 ? rows.length : firstChoice);
+    const divider = beforeChoices.findLastIndex((row) => APPROVAL_DIVIDER.test(row));
+    const tabIndex =
+      divider >= 0
+        ? divider + 1
+        : beforeChoices.findLastIndex((row) => row.search(APPROVAL_CHECKBOX) === 0 || APPROVAL_ASK_TAB.test(row));
+    const tabHeader = beforeChoices[Math.max(tabIndex, 0)] || '';
+    const afterChoices = lastChoice >= firstChoice && lastChoice >= 0 ? rows.slice(lastChoice + 1) : rows.slice(-1);
+    const footerDivider = afterChoices.findIndex((row) => APPROVAL_DIVIDER.test(row));
+    const footer = footerDivider < 0 ? afterChoices : afterChoices.slice(0, footerDivider);
+    // The last plan choice displays the typed feedback in place of its placeholder.
+    const planEditor =
+      lastChoice >= 0 && footer.some((row) => APPROVAL_PLAN_EDITOR_HINT.test(row)) ? choices.at(-1) : null;
+    const boxedTab = tabHeader.search(APPROVAL_CHECKBOX) === 0;
+    const questionTab = boxedTab || APPROVAL_ASK_TAB.test(tabHeader);
+    // Digits are typed into an editor that already has focus instead of
+    // selecting a numbered choice.
+    if (
+      (planEditor && APPROVAL_MENU_CURSOR.test(rows[lastChoice])) ||
+      (questionTab && footer.some((row) => APPROVAL_QUESTION_EDITOR_HINT.test(row)))
+    ) {
+      return terminal;
+    }
+    const options = choices.filter((option, i) => option !== planEditor && !APPROVAL_EDITOR_CHOICE.test(labels[i]));
+    if (choices.length && !options.length) return terminal;
+
+    // A single boxed tab labels an AskUserQuestion prompt, while checkbox
+    // choices and toggle instructions identify a multi-select.
+    if (
+      labels.some((label) => label.search(APPROVAL_CHECKBOX) === 0) ||
+      footer.some((row) => APPROVAL_TOGGLE_FOOTER.test(row))
+    ) {
+      return terminal;
+    }
+    const question = approval.kind === 'question' || questionTab;
+    if (question && !options.length) return terminal;
+    const yesNo = options.map((option) => option.label.trim().match(APPROVAL_PERMISSION_CHOICE)?.[1].toLowerCase());
+    if (!question && yesNo.every(Boolean) && yesNo.includes('yes') && yesNo.includes('no')) {
+      return { type: 'permission', options };
+    }
+
+    // Only the leading tab/heading, menu labels and trailing instructions can
+    // identify a wizard. Plan text, command output and option descriptions can
+    // contain the same words as the controls.
+    if (
+      (boxedTab && tabHeader.match(APPROVAL_CHECKBOX).length > 1) ||
+      APPROVAL_WIZARD_PROGRESS.test(tabHeader) ||
+      APPROVAL_WIZARD_NAV.test(tabHeader) ||
+      APPROVAL_WIZARD_TAB.test(tabHeader) ||
+      [...labels, ...footer].some(
+        (row) => APPROVAL_WIZARD_PROGRESS.test(row) || APPROVAL_WIZARD_SUBMIT.test(row) || APPROVAL_WIZARD_NAV.test(row)
+      )
+    ) {
+      return terminal;
+    }
+
+    const permissionChoices = labels.some((label) => /^(?:yes|allow|deny)\b/i.test(label));
+    const type =
+      question || (genericNotice && !permissionChoices && tabHeader.endsWith('?')) ? 'question' : 'permission';
+    return { type, options };
   },
 
   _approvalAnswerInFlightForSession(sessionId) {
@@ -195,7 +243,15 @@ Object.assign(CodemanApp.prototype, {
 
   async answerApproval(id, action, option) {
     const approval = this.approvals?.get(id);
-    if (approval && this._approvalDialogType(approval) === 'terminal') return;
+    if (approval) {
+      const dialog = this._classifyApprovalDialog(approval);
+      if (
+        dialog.type === 'terminal' ||
+        (action === 'option' && !dialog.options.some((choice) => choice.n === option))
+      ) {
+        return;
+      }
+    }
     const pending = (this._approvalAnswersInFlight ||= new Map());
     if (pending.has(id)) return;
     const sessionId = approval?.sessionId;
@@ -261,7 +317,7 @@ Object.assign(CodemanApp.prototype, {
       (action === 'approve' || action === 'deny') &&
       approval &&
       this.approvalsInboxEnabled() &&
-      this._approvalDialogType(approval) !== 'terminal'
+      this._classifyApprovalDialog(approval).type !== 'terminal'
     ) {
       this.answerApproval(approvalId, action);
       return;
@@ -349,7 +405,7 @@ Object.assign(CodemanApp.prototype, {
 
   _approvalCardHtml(item) {
     const id = escapeHtml(item.id);
-    const type = item.kind === 'idle' ? 'idle' : this._approvalDialogType(item);
+    const { type, options } = item.kind === 'idle' ? { type: 'idle' } : this._classifyApprovalDialog(item);
     const kindLabel = { idle: 'Idle', permission: 'Permission', question: 'Question', terminal: 'Terminal' }[type];
     const message = item.message || '';
     const genericNotice = type !== 'permission' && APPROVAL_NOTIFICATION_MESSAGE.test(message.trim());
@@ -369,8 +425,8 @@ Object.assign(CodemanApp.prototype, {
         `</div>`;
     } else if (type === 'terminal') {
       actions = `<span class="approval-terminal-hint" data-i18n-skip>Answer in the terminal</span>`;
-    } else if (item.options && item.options.length) {
-      actions = item.options
+    } else if (options.length) {
+      actions = options
         .map(
           (o) =>
             `<button class="approval-btn ${o.n === 1 ? 'approval-btn-primary' : ''}" data-i18n-skip ` +
