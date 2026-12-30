@@ -455,12 +455,64 @@ describe('Codex response URL labels', () => {
     expect(stillCurrent()).toBe(false);
   });
 
+  it('reads a wrapped double-width CJK label across 11 columns without the spacer cell', () => {
+    const app = loadHarness();
+    const cols = 11;
+    // Mirror real xterm cells: col 10 on row 0 is an empty width-1 spacer before the wrapped wide glyph.
+    const row0 = [
+      { ch: '中', w: 2 },
+      { ch: '', w: 0 },
+      { ch: '文', w: 2 },
+      { ch: '', w: 0 },
+      { ch: '报', w: 2 },
+      { ch: '', w: 0 },
+      { ch: '告', w: 2 },
+      { ch: '', w: 0 },
+      { ch: '链', w: 2 },
+      { ch: '', w: 0 },
+      { ch: '', w: 1 },
+    ];
+    const row1 = [{ ch: '接', w: 2 }, { ch: '', w: 0 }, ...Array.from({ length: cols - 2 }, () => ({ ch: '', w: 1 }))];
+    const grid = [row0, row1];
+    const makeLine = (r: number) => ({
+      isWrapped: r === 1,
+      getCell: (c: number) => ({
+        getChars: () => grid[r][c].ch,
+        getWidth: () => grid[r][c].w,
+        isUnderline: () => (r === 0 ? true : c < 2),
+      }),
+      translateToString: (_trim?: boolean, start = 0, end = cols) => {
+        let out = '';
+        for (let c = start; c < end; c++) {
+          if (grid[r][c].w === 0) continue;
+          out += grid[r][c].ch || ' ';
+        }
+        return out;
+      },
+    });
+    const terminal = {
+      cols,
+      buffer: {
+        active: {
+          viewportY: 0,
+          length: 2,
+          getLine: (r: number) => (grid[r] ? makeLine(r) : undefined),
+        },
+      },
+    };
+    app._clientPointToCell = (col: number, row: number) => ({ col, row });
+    expect(app._codexTerminalLinkLabel(terminal, 3, 1)).toMatchObject({ label: '中文报告链接', row: 1 });
+    expect(app._codexTerminalLinkLabel(terminal, 1, 2)).toMatchObject({ label: '中文报告链接', row: 2 });
+    // A genuine trailing space cell (chars === ' ') on a wrapped row is preserved.
+    row0[10] = { ch: ' ', w: 1 };
+    expect(app._codexTerminalLinkLabel(terminal, 3, 1)).toMatchObject({ label: '中文报告链 接', row: 1 });
+  });
+
   it('does not forward an unresolved mobile label from local scrollback', () => {
     const app = loadHarness();
     app.terminal = fakeTerminal(['Old response']);
     app.terminal.buffer.active.baseY = 3;
     app.activeSessionId = 'pane';
-    app._viewMode = 'live';
     app._clientPointToCell = () => ({ col: 1, row: 1 });
     app._terminalLinkProvider = { provideLinks: (_row: number, callback: (links: Link[]) => void) => callback([]) };
     app._codexFilePreviewsEnabled = () => true;
@@ -477,8 +529,83 @@ describe('Codex response URL labels', () => {
       return true;
     };
     app._sendSyntheticSgrTap = vi.fn();
+    app._focusMobileTerminalInput = vi.fn();
 
     expect(app._activateTerminalLinkAtPoint(10, 10)).toBe(true);
     expect(app._sendSyntheticSgrTap).not.toHaveBeenCalled();
+    expect(app._focusMobileTerminalInput).toHaveBeenCalledTimes(1);
+  });
+
+  it('forwards an unresolved mobile label at the live bottom and restores focus', () => {
+    const app = loadHarness();
+    app.terminal = fakeTerminal(['Live response']);
+    app.terminal.buffer.active.baseY = 0;
+    app.terminal.buffer.active.viewportY = 0;
+    app.activeSessionId = 'pane';
+    app._clientPointToCell = () => ({ col: 1, row: 1 });
+    app._terminalLinkProvider = { provideLinks: (_row: number, callback: (links: Link[]) => void) => callback([]) };
+    app._codexFilePreviewsEnabled = () => true;
+    app._supportsCodexResponseFiles = () => true;
+    app._shouldReportMouseToCli = () => true;
+    app._tryCodexTerminalLabel = (
+      _terminal: unknown,
+      _session: string,
+      _point: unknown,
+      _isCurrent: unknown,
+      fallback: () => void
+    ) => {
+      fallback();
+      return true;
+    };
+    app._sendSyntheticSgrTap = vi.fn();
+    app._focusMobileTerminalInput = vi.fn();
+    app._blurMobileTerminalInput = vi.fn();
+
+    expect(app._activateTerminalLinkAtPoint(10, 10, { intent: 'content', startedWithTerminalFocus: false })).toBe(true);
+    expect(app._sendSyntheticSgrTap).toHaveBeenCalledWith(10, 10);
+    expect(app._focusMobileTerminalInput).toHaveBeenCalledTimes(1);
+    expect(app._blurMobileTerminalInput).not.toHaveBeenCalled();
+
+    // Tapping inert live content with the keyboard already up still forwards and blurs, matching _handleMobileTerminalTap.
+    app._sendSyntheticSgrTap.mockClear();
+    app._focusMobileTerminalInput.mockClear();
+    expect(app._activateTerminalLinkAtPoint(10, 10, { intent: 'content', startedWithTerminalFocus: true })).toBe(true);
+    expect(app._sendSyntheticSgrTap).toHaveBeenCalledWith(10, 10);
+    expect(app._blurMobileTerminalInput).toHaveBeenCalledTimes(1);
+    expect(app._focusMobileTerminalInput).not.toHaveBeenCalled();
+  });
+
+  it('passes tap intent and focus state from _handleMobileTerminalTap', () => {
+    const app = loadHarness();
+    app.terminal = fakeTerminal(['Live response']);
+    app.terminal.buffer.active.baseY = 0;
+    app.terminal.buffer.active.viewportY = 0;
+    app.activeSessionId = 'pane';
+    app._clientPointToCell = () => ({ col: 1, row: 1 });
+    app._terminalLinkProvider = { provideLinks: (_row: number, callback: (links: Link[]) => void) => callback([]) };
+    app._isActionableMobileTerminalTap = () => false;
+    app._tapIsOnCaretLine = () => false;
+    app._contentTouchStartBlurs = () => true;
+    app._codexFilePreviewsEnabled = () => true;
+    app._supportsCodexResponseFiles = () => true;
+    app._shouldReportMouseToCli = () => true;
+    app._tryCodexTerminalLabel = (
+      _terminal: unknown,
+      _session: string,
+      _point: unknown,
+      _isCurrent: unknown,
+      fallback: () => void
+    ) => {
+      fallback();
+      return true;
+    };
+    app._sendSyntheticSgrTap = vi.fn();
+    app._focusMobileTerminalInput = vi.fn();
+    app._blurMobileTerminalInput = vi.fn();
+
+    expect(app._handleMobileTerminalTap({ clientX: 10, clientY: 10 }, false, 'content')).toBe('link');
+    expect(app._sendSyntheticSgrTap).toHaveBeenCalledWith(10, 10);
+    expect(app._focusMobileTerminalInput).toHaveBeenCalledTimes(1);
+    expect(app._blurMobileTerminalInput).not.toHaveBeenCalled();
   });
 });

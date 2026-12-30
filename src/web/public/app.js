@@ -3400,26 +3400,29 @@ class CodemanApp {
     // assistant anchors agree on a single absolute HTTP(S) destination.
     const target = typeof label === 'string' ? label.trim() : '';
     if (!target || !Array.isArray(messages)) return null;
+    const normalize = (value) => value.replace(/[^\p{L}\p{N}]+/gu, '').toLowerCase();
+    const targetKey = normalize(target);
     let match = null;
     const rendered = document.createElement('template');
     for (const message of messages) {
       if (!message || message.role !== 'assistant' || typeof message.text !== 'string') continue;
       // Skip link-free assistant text before running the Markdown parser.
       if (!/\]\(|\]:|<a\s|https?:\/\/|www\./i.test(message.text)) continue;
+      // Skip messages that cannot contain the label unless entities or inline HTML may rewrite it.
+      if (
+        targetKey &&
+        !/&(?:#\d+|#x[\da-f]+|[a-z]+);/i.test(message.text) &&
+        !/<[a-z!/]/i.test(message.text) &&
+        !normalize(message.text).includes(targetKey)
+      ) {
+        continue;
+      }
       rendered.innerHTML = this._renderMarkdown(message.text);
       for (const link of rendered.content.querySelectorAll('a')) {
         if (link.textContent.trim() !== target) continue;
-        const href = link.getAttribute('href') || '';
-        if (!/^https?:\/\/[^\s/\\]/i.test(href) || /[\x00-\x1f\x7f]/.test(href)) return null;
-        let url;
-        try {
-          url = new URL(href);
-        } catch {
-          return null;
-        }
-        if (url.protocol !== 'https:' && url.protocol !== 'http:') return null;
-        if (url.username || url.password || (match && match !== url.href)) return null;
-        match = url.href;
+        const safeUrl = window.CodemanTerminalLines?.safeHttpUrl(link.getAttribute('href') || '');
+        if (!safeUrl || (match && match !== safeUrl)) return null;
+        match = safeUrl;
       }
     }
     return match;

@@ -550,6 +550,7 @@ describe('native OSC 8 terminal URLs', () => {
       'javascript:alert(1)',
       'data:text/html,hello',
       'file:///etc/passwd',
+      'https://user:pass@docs.example.com/secret',
       'https://docs.example.com/bad\tlink',
     ]) {
       handler.activate(null, unsafe);

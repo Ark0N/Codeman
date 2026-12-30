@@ -7,6 +7,7 @@ const root = new URL('../', import.meta.url);
 const xterm = readFileSync(new URL('node_modules/@xterm/xterm/lib/xterm.js', root), 'utf8');
 const css = readFileSync(new URL('node_modules/@xterm/xterm/css/xterm.css', root), 'utf8');
 const terminalUi = readFileSync(new URL('src/web/public/terminal-ui.js', root), 'utf8');
+const constants = readFileSync(new URL('src/web/public/constants.js', root), 'utf8');
 
 it('opens a wrapped OSC 8 URL once without forwarding a mouse click', async () => {
   const browser = await chromium.launch();
@@ -23,6 +24,7 @@ it('opens a wrapped OSC 8 URL once without forwarding a mouse click', async () =
     await page.addStyleTag({ content: css });
     await page.addScriptTag({ content: xterm });
     await page.addScriptTag({ content: 'window.CodemanApp = class CodemanApp {};' });
+    await page.addScriptTag({ content: constants });
     await page.addScriptTag({ content: terminalUi });
     const rawUrl = 'https://docs.example.com/Shared Documents/Event Demos/Demo Booth.pptx?web=1';
     const position = await page.evaluate(async (url) => {

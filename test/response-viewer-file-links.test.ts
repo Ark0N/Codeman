@@ -784,4 +784,28 @@ describe('Codex labeled web links', () => {
     expect(app._findCodexResponseUrl([message(big)], label)).toBeNull();
     expect(app._renderMarkdown).not.toHaveBeenCalled();
   });
+
+  it('skips assistant messages with unrelated links before invoking marked.parse', () => {
+    const app = Object.create(CodemanApp.prototype);
+    const parseSpy = vi.spyOn(marked, 'parse');
+    app._renderMarkdown = renderChat;
+    try {
+      const unrelated = message('See [Quarterly budget report](https://example.com/budget) for details.');
+      expect(app._findCodexResponseUrl([unrelated], label)).toBeNull();
+      expect(parseSpy).not.toHaveBeenCalled();
+
+      const matching = message(`Open [${label}](${url}) now.`);
+      expect(app._findCodexResponseUrl([unrelated, matching], label)).toBe(url);
+      expect(parseSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      parseSpy.mockRestore();
+    }
+  });
+
+  it('still renders messages with HTML entities or inline HTML tags so formatted labels resolve', () => {
+    expect(find([message(`[Q&amp;A deck](${url})`)], 'Q&A deck').value).toBe(url);
+    expect(find([message(`[&#76;ive Protect](${url})`)], 'Live Protect').value).toBe(url);
+    expect(find([message(`<a href="${url}">Live <b>Protect</b></a>`)], 'Live Protect').value).toBe(url);
+    expect(find([message(`[Live <strong>Protect</strong>](${url})`)], 'Live Protect').value).toBe(url);
+  });
 });
