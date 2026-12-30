@@ -946,6 +946,8 @@ class CodemanApp {
     this._wsReady = false;      // True when WS is open and ready for I/O
     this._wsState = 'disconnected'; // connecting | connected | reconnecting | fallback | disconnected
     this._wsLastRecvAt = 0;     // ms timestamp of the last frame received on the active WS
+    this._wsConnectTimer = null;
+    this._wsConnectTimeoutMs = window.CodemanWsReconnect?.CONNECT_TIMEOUT_MS ?? 8000;
     // Session whose socket dropped unintentionally, so output produced during
     // the outage is missing from its buffer. Output frames carry no sequence
     // number, so the only recovery is to refetch on the next successful open.
@@ -4302,9 +4304,31 @@ class CodemanApp {
     this._ws = ws;
     this._wsSessionId = sessionId;
 
+    const connectTimeoutMs =
+      Number.isFinite(this._wsConnectTimeoutMs) && this._wsConnectTimeoutMs > 0
+        ? this._wsConnectTimeoutMs
+        : (window.CodemanWsReconnect?.CONNECT_TIMEOUT_MS ?? 8000);
+    this._wsConnectTimer = setTimeout(() => {
+      this._wsConnectTimer = null;
+      if (this._ws !== ws || this._wsReady) return;
+      // Detach handlers first so a late browser close event from the stalled
+      // socket cannot double-run close handling or clobber the replacement.
+      ws.onopen = null;
+      ws.onmessage = null;
+      ws.onclose = null;
+      ws.onerror = null;
+      try {
+        ws.close();
+      } catch {
+        /* ignore */
+      }
+      this._handleWsClose(sessionId, ws, { code: 1006, reason: 'connect-timeout' });
+    }, connectTimeoutMs);
+
     ws.onopen = () => {
       // Only mark ready if this is still the intended session
       if (this._ws === ws) {
+        this._clearTimer('_wsConnectTimer');
         this._wsReady = true;
         this._wsState = 'connected';
         this._wsReconnectAttempts = 0;
@@ -4366,84 +4390,7 @@ class CodemanApp {
     };
 
     ws.onclose = (event) => {
-      if (this._ws !== ws) return;
-      this._ws = null;
-      this._wsSessionId = null;
-      this._wsReady = false;
-      this._stopMobileResizeRetry();
-
-      // Decide what to do next from the close code + how many consecutive
-      // reconnects we've already made (pure policy in constants.js):
-      //   reconnect      → transient (server restart, network blip, ping timeout);
-      //                    schedule a backoff retry while this session stays active.
-      //   retry-fallback → too-many-connections / unknown rejection; show the HTTP
-      //                    fallback but keep retrying so we return to WS when it clears.
-      //   give-up        → 4004 (not found) / 4009 (terminated); the session is gone.
-      // _disconnectWs() nulls onclose for intentional disconnects, so we never land here for those.
-      const plan = window.CodemanWsReconnect.plan(event.code, this._wsReconnectAttempts || 0);
-      _crashDiag.log(
-        `WS CLOSE code=${event.code} reason=${event.reason || ''} action=${plan.action} attempts=${this._wsReconnectAttempts || 0}`
-      );
-
-      // Output frames carry no sequence number, so a dropped socket leaves a
-      // hole with nothing to replay it. ws.onopen re-sends dims and flushes
-      // queued INPUT; `needsRefresh` fires only on external-CLI startup and on
-      // SSE backpressure drain, never here.
-      //
-      // ⚠️ The gap this closes is NARROWER than "the device went offline". If
-      // the network drops, SSE drops with it and `handleInit`'s keepTerminal
-      // branch already reconciles on reconnect. The uncovered case is the WS
-      // dying while SSE stays up — a half-open socket, a proxy idle-timeout,
-      // a ping timeout — because `_onSSETerminal` discards every SSE terminal
-      // frame while `_wsReady` is true, and `_wsReady` only flips here, in
-      // onclose. Detecting a half-open socket takes up to the ping+pong window,
-      // and that whole span produces output nothing writes to the terminal.
-      //
-      // Reaching onclose at all means the drop was NOT intentional
-      // (_disconnectWs nulls this handler first), so mark the gap and let the
-      // next successful open reconcile from the server's buffer.
-      //
-      // Scoped to the session that actually lost bytes: a user who switches
-      // sessions during an outage gets a clean intentional disconnect for the
-      // new one, and its freshly-loaded buffer must not be refetched because a
-      // DIFFERENT session's socket dropped.
-      this._wsOutputGapSession = sessionId;
-
-      const stillActive = this.activeSessionId === sessionId;
-      if (plan.action === 'give-up') {
-        this._wsState = stillActive ? 'fallback' : 'disconnected';
-        this._updateConnectionIndicator();
-      } else if (plan.action === 'reconnect') {
-        if (stillActive) {
-          this._wsState = 'reconnecting';
-          this._updateConnectionIndicator();
-          const delay = plan.delayMs + Math.floor(Math.random() * 250); // jitter to de-sync herds
-          this._wsReconnectAttempts = (this._wsReconnectAttempts || 0) + 1;
-          this._wsReconnectTimer = setTimeout(() => {
-            this._wsReconnectTimer = null;
-            if (this.activeSessionId === sessionId) {
-              this._connectWs(sessionId);
-            }
-          }, delay);
-        } else {
-          this._wsState = 'disconnected';
-          this._updateConnectionIndicator();
-        }
-      } else {
-        // retry-fallback: surface the HTTP fallback, but keep trying on a bounded
-        // timer so the transport returns to WS once the transient condition clears.
-        this._wsState = stillActive ? 'fallback' : 'disconnected';
-        this._updateConnectionIndicator();
-        if (stillActive) {
-          this._wsReconnectAttempts = (this._wsReconnectAttempts || 0) + 1;
-          this._wsReconnectTimer = setTimeout(() => {
-            this._wsReconnectTimer = null;
-            if (this.activeSessionId === sessionId) {
-              this._connectWs(sessionId);
-            }
-          }, plan.delayMs);
-        }
-      }
+      this._handleWsClose(sessionId, ws, event);
     };
 
     ws.onerror = () => {
@@ -4451,8 +4398,91 @@ class CodemanApp {
     };
   }
 
+  _handleWsClose(sessionId, ws, event) {
+    if (this._ws !== ws) return;
+    this._clearTimer('_wsConnectTimer');
+    this._ws = null;
+    this._wsSessionId = null;
+    this._wsReady = false;
+    this._stopMobileResizeRetry();
+
+    // Decide what to do next from the close code + how many consecutive
+    // reconnects we've already made (pure policy in constants.js):
+    //   reconnect      → transient (server restart, network blip, ping timeout);
+    //                    schedule a backoff retry while this session stays active.
+    //   retry-fallback → too-many-connections / unknown rejection; show the HTTP
+    //                    fallback but keep retrying so we return to WS when it clears.
+    //   give-up        → 4004 (not found) / 4009 (terminated); the session is gone.
+    // _disconnectWs() nulls onclose for intentional disconnects, so we never land here for those.
+    const plan = window.CodemanWsReconnect.plan(event.code, this._wsReconnectAttempts || 0);
+    _crashDiag.log(
+      `WS CLOSE code=${event.code} reason=${event.reason || ''} action=${plan.action} attempts=${this._wsReconnectAttempts || 0}`
+    );
+
+    // Output frames carry no sequence number, so a dropped socket leaves a
+    // hole with nothing to replay it. ws.onopen re-sends dims and flushes
+    // queued INPUT; `needsRefresh` fires only on external-CLI startup and on
+    // SSE backpressure drain, never here.
+    //
+    // ⚠️ The gap this closes is NARROWER than "the device went offline". If
+    // the network drops, SSE drops with it and `handleInit`'s keepTerminal
+    // branch already reconciles on reconnect. The uncovered case is the WS
+    // dying while SSE stays up — a half-open socket, a proxy idle-timeout,
+    // a ping timeout — because `_onSSETerminal` discards every SSE terminal
+    // frame while `_wsReady` is true, and `_wsReady` only flips here, in
+    // onclose. Detecting a half-open socket takes up to the ping+pong window,
+    // and that whole span produces output nothing writes to the terminal.
+    //
+    // Reaching onclose at all means the drop was NOT intentional
+    // (_disconnectWs nulls this handler first), so mark the gap and let the
+    // next successful open reconcile from the server's buffer.
+    //
+    // Scoped to the session that actually lost bytes: a user who switches
+    // sessions during an outage gets a clean intentional disconnect for the
+    // new one, and its freshly-loaded buffer must not be refetched because a
+    // DIFFERENT session's socket dropped.
+    this._wsOutputGapSession = sessionId;
+
+    const stillActive = this.activeSessionId === sessionId;
+    if (plan.action === 'give-up') {
+      this._wsState = stillActive ? 'fallback' : 'disconnected';
+      this._updateConnectionIndicator();
+    } else if (plan.action === 'reconnect') {
+      if (stillActive) {
+        this._wsState = 'reconnecting';
+        this._updateConnectionIndicator();
+        const delay = plan.delayMs + Math.floor(Math.random() * 250); // jitter to de-sync herds
+        this._wsReconnectAttempts = (this._wsReconnectAttempts || 0) + 1;
+        this._wsReconnectTimer = setTimeout(() => {
+          this._wsReconnectTimer = null;
+          if (this.activeSessionId === sessionId) {
+            this._connectWs(sessionId);
+          }
+        }, delay);
+      } else {
+        this._wsState = 'disconnected';
+        this._updateConnectionIndicator();
+      }
+    } else {
+      // retry-fallback: surface the HTTP fallback, but keep trying on a bounded
+      // timer so the transport returns to WS once the transient condition clears.
+      this._wsState = stillActive ? 'fallback' : 'disconnected';
+      this._updateConnectionIndicator();
+      if (stillActive) {
+        this._wsReconnectAttempts = (this._wsReconnectAttempts || 0) + 1;
+        this._wsReconnectTimer = setTimeout(() => {
+          this._wsReconnectTimer = null;
+          if (this.activeSessionId === sessionId) {
+            this._connectWs(sessionId);
+          }
+        }, plan.delayMs);
+      }
+    }
+  }
+
   /** Close the active WebSocket connection (if any). */
   _disconnectWs() {
+    this._clearTimer('_wsConnectTimer');
     this._clearTimer('_wsReconnectTimer');
     // Deliberately do NOT reset _wsReconnectAttempts here: _connectWs() calls
     // this first, so a reset would restart the exponential backoff ladder at
