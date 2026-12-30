@@ -37,6 +37,7 @@ function loadCodemanAppClass() {
   const source = readFileSync(resolve(import.meta.dirname, '../src/web/public/app.js'), 'utf8');
   const context = vm.createContext({
     console,
+    URL,
     performance,
     setInterval: vi.fn(),
     clearInterval: vi.fn(),
@@ -80,8 +81,12 @@ const CodemanApp = loadCodemanAppClass();
 const APP_SOURCE = readFileSync(resolve(import.meta.dirname, '../src/web/public/app.js'), 'utf8');
 
 /** Render `html` into a detached .rv-text div and run the linkifier over it. */
-function linkify(html: string): HTMLElement {
-  const app = Object.create(CodemanApp.prototype) as { _linkifyFilePaths(root: unknown): void };
+function linkify(html: string, customLinkSchemes: string[] = []): HTMLElement {
+  const app = Object.create(CodemanApp.prototype) as {
+    _linkifyFilePaths(root: unknown): void;
+    loadAppSettingsFromStorage(): unknown;
+  };
+  app.loadAppSettingsFromStorage = () => ({ customLinkSchemes });
   const root = document.createElement('div');
   root.className = 'rv-text';
   root.innerHTML = html;
@@ -92,6 +97,17 @@ function linkify(html: string): HTMLElement {
 const paths = (root: HTMLElement) => Array.from(root.querySelectorAll('a.rv-path'));
 
 describe('response viewer file-path linkifier', () => {
+  it('links bare enabled desktop URLs in prose and code without overlapping file anchors', () => {
+    const note = 'evernote:///view/home/me/notes.md';
+    const app = 'my.app+v2://open/item?ref=docs/info.md';
+    const root = linkify(renderChat(`Open (${note}) and \`${app}\`. See src/index.ts.`), ['evernote', 'my.app+v2']);
+    const links = Array.from(root.querySelectorAll('a'));
+    expect(links.map((a) => a.getAttribute('href'))).toEqual([note, app, '#']);
+    expect(links.map((a) => a.hasAttribute('target'))).toEqual([false, false, false]);
+    expect(root.textContent?.trim()).toBe(`Open (${note}) and ${app}. See src/index.ts.`);
+    expect(paths(root).map((a) => a.getAttribute('data-path'))).toEqual(['src/index.ts']);
+    expect(linkify(`<p>${note}</p>`).querySelector(`a[href="${note}"]`)).toBeNull();
+  });
   it('links a parenthesised configuration filename with spaces without changing the prose', () => {
     const path = '/mnt/user/Scratch/Kobo/Set-KoboCovers/Kobo eReader.conf';
     const text = `Prepared a corrected configuration (${path}).`;

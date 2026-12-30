@@ -142,8 +142,40 @@
       KEEP_CONTENT: true,
     };
 
-    return function sanitizeMarkdownHtml(html) {
-      return DOMPurify.sanitize(html == null ? '' : String(html), CONFIG);
+    var customConfig;
+    var customKey;
+    return function sanitizeMarkdownHtml(html, customSchemes = []) {
+      const input = html == null ? '' : String(html);
+      const policy = root.CodemanCustomLinks?.policy(customSchemes);
+      if (!policy) return DOMPurify.sanitize(input, CONFIG);
+
+      if (customKey !== policy.key) {
+        customKey = policy.key;
+        customConfig = {
+          ...CONFIG,
+          // Keep DOMPurify's built-in protocols and relative URLs. A relative URL
+          // cannot start with an explicit RFC 3986 scheme, including ones with digits.
+          ALLOWED_URI_REGEXP: new RegExp(
+            `^(?:(?:(?:f|ht)tps?|mailto|tel|callto|sms|cid|xmpp|matrix|${policy.schemePattern}):|(?![a-z][a-z0-9+.\\-]*:))`,
+            'i'
+          ),
+        };
+      }
+
+      const validateDesktopHref = (node, attr) => {
+        if (attr.attrName !== 'href' && attr.attrName !== 'src') return;
+        // DOMPurify removes URI whitespace before testing its regex. Desktop
+        // links must also be valid in their original form and require a click.
+        if (!policy.hasScheme(attr.attrValue.replace(/[\s\x00-\x20]/g, ''))) return;
+        if (node.nodeName !== 'A' || attr.attrName !== 'href' || !policy.parseUrl(attr.attrValue))
+          attr.keepAttr = false;
+      };
+      DOMPurify.addHook('uponSanitizeAttribute', validateDesktopHref);
+      try {
+        return DOMPurify.sanitize(input, customConfig);
+      } finally {
+        DOMPurify.removeHook('uponSanitizeAttribute', validateDesktopHref);
+      }
     };
   }
 

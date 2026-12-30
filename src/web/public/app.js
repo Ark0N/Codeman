@@ -1990,11 +1990,12 @@ class CodemanApp {
       // Announce presence so the dashboard marks this session's tab detached —
       // even if this window was opened directly by URL rather than window.open.
       this._postWindowMessage({ type: 'detached', id: this.soloSessionId });
-      // On close, tell the dashboard to re-dock. pagehide is the reliable signal
-      // on modern browsers; beforeunload is a belt-and-suspenders fallback.
+      // On close, tell the dashboard to re-dock. ⚠️ pagehide only: Chromium also
+      // fires beforeunload when the page hands a desktop link (or mailto:/tel:) to
+      // the OS and stays open, and re-docking a live pop-out leaves two windows
+      // sizing one PTY.
       const announceClose = () => this._postWindowMessage({ type: 'redocked', id: this.soloSessionId });
       window.addEventListener('pagehide', announceClose);
-      window.addEventListener('beforeunload', announceClose);
     } else {
       // Dashboard: ask any already-open solo windows to re-announce themselves
       // (covers a dashboard reload while popups remain open), then keep
@@ -2852,9 +2853,9 @@ class CodemanApp {
   // ═══════════════════════════════════════════════════════════════
 
   /** Strip dangerous elements and attributes from HTML (XSS prevention) */
-  _sanitizeHtml(html) {
+  _sanitizeHtml(html, customSchemes) {
     if (typeof window !== 'undefined' && typeof window.sanitizeMarkdownHtml === 'function') {
-      return window.sanitizeMarkdownHtml(html);
+      return window.sanitizeMarkdownHtml(html, customSchemes);
     }
     // Fail closed: DOMPurify unavailable — never return un-sanitized HTML.
     return String(html == null ? '' : html)
@@ -2974,7 +2975,9 @@ class CodemanApp {
             if (token.type === 'link' && /^file:\/\/\/(?!\/)/i.test(token.href)) token.href = token.href.slice(7);
           };
         }
-        let html = this._sanitizeHtml(marked.parse(prepared, options));
+        const customSchemes = this.loadAppSettingsFromStorage?.()?.customLinkSchemes;
+        const desktopLinks = window.CodemanCustomLinks?.policy(customSchemes);
+        let html = this._sanitizeHtml(marked.parse(prepared, options), customSchemes);
         // Wrap tables in a horizontal-scroll container so they overflow gracefully
         // on mobile without collapsing into block-level cells.
         html = html.replace(/<table>/g, '<div class="rv-table-wrap"><table>')
@@ -3039,11 +3042,10 @@ class CodemanApp {
         // the same element in the same breath, so no page Codeman opens ever gets
         // a `window.opener` handle back (reverse tabnabbing).
         //
-        // A fragment link stays in-page, and mailto:/tel: are handed to the OS —
-        // giving those a target just strands an empty tab.
+        // Fragments stay in-page. OS-handled schemes open without a new tab.
         tmpl.content.querySelectorAll('a[href]').forEach((a) => {
           const href = a.getAttribute('href') || '';
-          if (!href || href.startsWith('#') || /^(?:mailto|tel):/i.test(href)) return;
+          if (!href || href.startsWith('#') || /^(?:mailto|tel):/i.test(href) || desktopLinks?.hasScheme(href)) return;
           a.setAttribute('target', '_blank');
           a.setAttribute('rel', 'noopener noreferrer');
         });
@@ -3125,7 +3127,7 @@ class CodemanApp {
 
       // A `localhost` URL in the agent's answer: from another device that can
       // only load through the server, so hand it to a proxied web tab
-      // (webview-tabs.js). Every other link keeps its new-tab default.
+      // (webview-tabs.js). OS-handled links use the browser's native click.
       const urlLink = ev.target.closest('a[href]');
       if (urlLink && this.openLinkThroughWebTabIfLoopback?.(urlLink.href)) {
         ev.preventDefault();
@@ -3318,6 +3320,8 @@ class CodemanApp {
     // Guarded: a stale cached constants.js must degrade to plain text, not throw
     // out of the middle of rendering a message.
     if (typeof findFilePathLinks !== 'function') return;
+    const customSchemes = this.loadAppSettingsFromStorage?.()?.customLinkSchemes;
+    const desktopLinks = window.CodemanCustomLinks?.policy(customSchemes);
 
     // A markdown link whose destination is a path (`[report](/home/me/run/x.json)`,
     // Codex's usual way of citing a file) resolved against Codeman's own origin
@@ -3373,9 +3377,16 @@ class CodemanApp {
       let prefix = '';
       if (leadingLabel) prefix = `${label.textContent} `;
       else if (label?.nodeType === 1 && label.nodeName !== 'BR') prefix = 'x ';
-      const found = findFilePathLinks(prefix + (node.nodeValue || ''))
+      const text = node.nodeValue || '';
+      const found = findFilePathLinks(prefix + text, customSchemes)
         .filter((hit) => hit.index >= prefix.length)
         .map((hit) => ({ ...hit, index: hit.index - prefix.length }));
+      if (desktopLinks) {
+        for (const { url, startIndex } of findTerminalUrls(text, customSchemes)) {
+          if (desktopLinks.hasScheme(url)) found.push({ url, index: startIndex });
+        }
+        found.sort((a, b) => a.index - b.index);
+      }
       if (found.length > 0) targets.push([node, found]);
     }
 
@@ -3383,21 +3394,24 @@ class CodemanApp {
       const value = node.nodeValue;
       const frag = document.createDocumentFragment();
       let cursor = 0;
-      for (const { path, index, folder } of found) {
+      for (const { path, index, folder, url } of found) {
         if (index > cursor) frag.appendChild(document.createTextNode(value.slice(cursor, index)));
         const link = document.createElement('a');
-        link.className = 'rv-path';
-        link.href = '#';
-        link.dataset.path = path;
-        link.dataset.linkified = '1';
-        if (folder) link.dataset.folder = '1';
-        // A path reads left to right, and in a right-to-left sentence it must
-        // not vote on the sentence's direction (`_applyBlockDirection`, issue #715).
+        if (url) {
+          link.href = url;
+        } else {
+          link.className = 'rv-path';
+          link.href = '#';
+          link.dataset.path = path;
+          link.dataset.linkified = '1';
+          if (folder) link.dataset.folder = '1';
+        }
+        // Isolate the link from the surrounding sentence's text direction.
         link.dir = 'ltr';
-        link.title = path;
-        link.textContent = path;
+        if (path) link.title = path;
+        link.textContent = url || path;
         frag.appendChild(link);
-        cursor = index + path.length;
+        cursor = index + link.textContent.length;
       }
       if (cursor < value.length) frag.appendChild(document.createTextNode(value.slice(cursor)));
       node.parentNode?.replaceChild(frag, node);

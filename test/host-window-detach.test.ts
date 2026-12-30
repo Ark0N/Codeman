@@ -49,6 +49,7 @@ function load(host?: Record<string, unknown>) {
     localStorage: { length: 0, key: vi.fn(), getItem: vi.fn(), setItem: vi.fn(), removeItem: vi.fn() },
     window: windowStub,
     MobileDetection: {},
+    BroadcastChannel: class {},
   });
   const constants = readFileSync(resolve(PUBLIC, 'constants.js'), 'utf8');
   const source = readFileSync(resolve(PUBLIC, 'app.js'), 'utf8');
@@ -140,5 +141,21 @@ describe('detach through a host window opener', () => {
     expect(closeWindow).toHaveBeenCalledTimes(1);
     expect(windowStub.close).not.toHaveBeenCalled();
     expect(windowStub.focus).not.toHaveBeenCalled();
+  });
+
+  // Chromium fires beforeunload, and no pagehide, when a page hands a desktop link to the OS and
+  // stays open (test/popout-desktop-link.browser.test.ts), so only pagehide may say "closed".
+  it('announces the close of a solo window on pagehide, never on beforeunload', () => {
+    const { app, windowStub } = load();
+    app.isSoloWindow = true;
+    app.soloSessionId = 's1';
+    app._initWindowChannel();
+    app._postWindowMessage.mockClear();
+
+    const listeners = (windowStub.addEventListener as ReturnType<typeof vi.fn>).mock.calls;
+    for (const [, listener] of listeners.filter(([type]) => type === 'beforeunload')) listener({});
+    expect(app._postWindowMessage).not.toHaveBeenCalled();
+    for (const [, listener] of listeners.filter(([type]) => type === 'pagehide')) listener({});
+    expect(app._postWindowMessage).toHaveBeenCalledWith({ type: 'redocked', id: 's1' });
   });
 });

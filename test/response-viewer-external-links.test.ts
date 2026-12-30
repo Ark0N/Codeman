@@ -33,20 +33,18 @@ const jsdomWindow = dom.window as unknown as Window & typeof globalThis;
 const { document, NodeFilter } = dom.window;
 
 /** The shipping sanitizer: vendored DOMPurify bound to our jsdom window + the real config. */
-function loadShippingSanitizer(): (html: string) => string {
+function loadShippingSanitizer(): (html: string, schemes?: string[]) => string {
   const dpModule: { exports: unknown } = { exports: {} };
   // eslint-disable-next-line @typescript-eslint/no-implied-eval, no-new-func
   new Function('module', 'exports', publicFile('vendor/dompurify.min.js'))(dpModule, dpModule.exports);
   const DOMPurify = (dpModule.exports as (win: unknown) => unknown)(jsdomWindow);
 
-  const sanModule: { exports: { createMarkdownSanitizer?: (dp: unknown) => (html: string) => string } } = {
-    exports: {},
-  };
-  // eslint-disable-next-line @typescript-eslint/no-implied-eval, no-new-func
-  new Function('module', 'exports', publicFile('sanitize-html.js'))(sanModule, sanModule.exports);
-  const create = sanModule.exports.createMarkdownSanitizer;
-  if (typeof create !== 'function') throw new Error('createMarkdownSanitizer not exported');
-  return create(DOMPurify);
+  const context = vm.createContext({ console, URL, DOMPurify });
+  vm.runInContext(
+    `globalThis.window = globalThis;\n${publicFile('constants.js')}\n${publicFile('sanitize-html.js')}`,
+    context
+  );
+  return context.sanitizeMarkdownHtml as (html: string, schemes?: string[]) => string;
 }
 
 /** The vendored `marked` build the page loads, evaluated as CommonJS. */
@@ -62,6 +60,7 @@ type RenderApp = { _renderMarkdown(text: string): string };
 function loadCodemanAppClass(): { prototype: RenderApp } {
   const context = vm.createContext({
     console,
+    URL,
     performance,
     setInterval: vi.fn(),
     clearInterval: vi.fn(),
@@ -89,8 +88,9 @@ function loadCodemanAppClass(): { prototype: RenderApp } {
 const CodemanApp = loadCodemanAppClass();
 
 /** Render markdown the way the response viewer does and return the resulting element. */
-function render(markdown: string): HTMLElement {
-  const app = Object.create(CodemanApp.prototype) as RenderApp;
+function render(markdown: string, customLinkSchemes: string[] = []): HTMLElement {
+  const app = Object.create(CodemanApp.prototype) as RenderApp & { loadAppSettingsFromStorage(): unknown };
+  app.loadAppSettingsFromStorage = () => ({ customLinkSchemes });
   const root = document.createElement('div');
   root.className = 'rv-text';
   root.innerHTML = app._renderMarkdown(markdown);
@@ -142,6 +142,22 @@ describe('response viewer external links', () => {
     for (const a of Array.from(root.querySelectorAll('a'))) {
       expect(a.hasAttribute('target'), a.getAttribute('href') || '').toBe(false);
     }
+  });
+
+  it('leaves enabled desktop links in the current tab and still isolates web links', () => {
+    const root = render(
+      '[Note](evernote:///view/note) and [App](my.app+v2://open/file) and [Web](https://example.com)',
+      ['evernote', 'my.app+v2']
+    );
+    expect(anchor(root).getAttribute('href')).toBe('evernote:///view/note');
+    expect(anchor(root, 1).getAttribute('href')).toBe('my.app+v2://open/file');
+    for (const index of [0, 1]) {
+      expect(anchor(root, index).hasAttribute('target')).toBe(false);
+      expect(anchor(root, index).hasAttribute('rel')).toBe(false);
+    }
+    expect(anchor(root, 2).getAttribute('target')).toBe('_blank');
+    expect(anchor(root, 2).getAttribute('rel')).toBe('noopener noreferrer');
+    expect(anchor(render('[Note](evernote:///view/note)')).hasAttribute('href')).toBe(false);
   });
 
   it('is the ONLY source of target/rel: an agent cannot ask for an opener', () => {
