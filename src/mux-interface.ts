@@ -463,4 +463,7 @@ export interface TerminalMultiplexer extends EventEmitter {
    * pane cannot be read.
    */
   capturePaneText?(muxName: string, paneTarget?: string, opts?: { styles?: boolean }): string | null;
+
+  /** Bounded plain-text capture for retitle. The saved shell screen is present in alternate-screen mode. */
+  captureTitleText?(muxName: string): Promise<{ text: string; shellScreen: string | null } | null>;
 }

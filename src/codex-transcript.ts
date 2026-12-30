@@ -619,18 +619,19 @@ async function sameDirectory(a: string, b: string): Promise<boolean> {
  * only a prefix that names a pending pane, or does not show the key at all,
  * costs a full head read.
  */
-export async function resolveCodexPaneThreads(
+async function resolveCodexPaneRollouts(
   requests: readonly CodexPaneThreadRequest[],
   budget: CodexPaneThreadBudget = DEFAULT_CODEX_PANE_THREAD_BUDGET,
-  options: { signal?: AbortSignal } = {}
-): Promise<Map<string, string | null>> {
-  const allNull = () => new Map<string, string | null>(requests.map((r) => [r.sessionId, null]));
+  options: { signal?: AbortSignal; sessionsRoot?: string } = {}
+) {
+  type Rollout = { path: string; size: number; threadId: string };
+  const allNull = () => new Map<string, Rollout | null>(requests.map((r) => [r.sessionId, null]));
   const out = allNull();
   if (requests.length === 0) return out;
   // A caller that gave up (the boot deadline) has answered null already; stop reading.
   const aborted = () => options.signal?.aborted === true;
 
-  const files = await listRollouts(codexSessionsRoot());
+  const files = await listRollouts(options.sessionsRoot ?? codexSessionsRoot());
   if (aborted()) return allNull();
   let prefixReads = 0;
   let headReads = 0;
@@ -739,10 +740,51 @@ export async function resolveCodexPaneThreads(
     if (!identity || identity.threadId !== chosen.threadId || isCodexSpawnedThread(identity)) continue;
     if (!CODEX_THREAD_ID.test(chosen.threadId)) continue;
     if (!identity.cwd || !(await sameDirectory(identity.cwd, p.req.workingDir))) continue;
-    out.set(p.req.sessionId, chosen.threadId);
+    out.set(p.req.sessionId, chosen);
   }
 
   return aborted() ? allNull() : out;
+}
+
+export async function resolveCodexPaneThreads(
+  requests: readonly CodexPaneThreadRequest[],
+  budget?: CodexPaneThreadBudget,
+  options?: { signal?: AbortSignal }
+): Promise<Map<string, string | null>> {
+  const rollouts = await resolveCodexPaneRollouts(requests, budget, options);
+  return new Map(Array.from(rollouts, ([sessionId, rollout]) => [sessionId, rollout?.threadId ?? null]));
+}
+
+/** A bounded conversation sample from the same ownership-checked rollout used for reboot restore. */
+export async function readCodexPaneConversation(
+  request: CodexPaneThreadRequest,
+  codexHome?: string
+): Promise<Array<{ role: 'user' | 'assistant'; text: string }>> {
+  const sessionsRoot = codexHome ? join(codexHome, 'sessions') : undefined;
+  const rollout = (await resolveCodexPaneRollouts([request], undefined, { sessionsRoot })).get(request.sessionId);
+  if (!rollout) return [];
+  const whole = rollout.size <= HEAD_BYTES + TAIL_BYTES;
+  const head = await readHead(rollout.path, whole ? rollout.size : HEAD_BYTES);
+  const windows = whole
+    ? [head]
+    : [head.slice(0, head.lastIndexOf('\n') + 1), await readTail(rollout.path, rollout.size, TAIL_BYTES)];
+  return windows.flatMap((window) => {
+    const messages = window.split('\n').flatMap((line) => {
+      try {
+        const message = codexMessageFromLine(JSON.parse(line));
+        if (message && !isInjectedContext(message.text)) return [message];
+      } catch {
+        // A partial or malformed rollout row.
+      }
+      return [];
+    });
+    // Codex mirrors messages into several row types. Prefer the event or item
+    // representation for matching response rows, keeping legacy-only turns.
+    const mirrors = new Set(messages.filter((m) => m.shape !== 'response').map((m) => `${m.role}:${m.text.trim()}`));
+    return messages
+      .filter((m) => m.shape !== 'response' || !mirrors.has(`${m.role}:${m.text.trim()}`))
+      .map(({ role, text }) => ({ role, text }));
+  });
 }
 
 /** Test seam: drop the per-path identity cache. */

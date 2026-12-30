@@ -177,15 +177,14 @@ Off, the arrows are not drawn and `POST /api/sessions/:id/files/upload` answers
 [Working With Files](Working-With-Files).
 
 **Retitle session from conversation** (under **Cross-session features**, synced, off by
-default) adds a **Retitle session** action to a session's ⋯ menu for local, non-adopted Claude
-sessions that updates both the Codeman tab name and Claude's own session title using an
-isolated Haiku one-shot (`--safe-mode --tools "" --strict-mcp-config --no-session-persistence`,
-requiring Claude Code 2.1.169+ for `--safe-mode`, keeping `settings.json` `env` for custom
-gateways while skipping `CLAUDE.md`, hooks, skills, plugins, and MCP servers and leaving
-no transcript behind). The ⋯ menu is on the active tab of the tab strip (only while this
-setting is on, only for a session that can be retitled, and not on phones), in the vertical rail (**Tab Orientation**), the expanded
-left sidebar (**Session List Layout**) and the header of each tile in the
-[Tile Grid](Tile-Grid). Typed titles are API-only via `POST /api/sessions/:id/retitle`.
+default) adds **Retitle session** to the actions menu on the active tab of the tab strip
+(only while this setting is on, only for a session that can be retitled, and not on
+phones), in the vertical rail (**Tab Orientation**), the expanded left sidebar (**Session
+List Layout**) and the header of each tile in the [Tile Grid](Tile-Grid). For a local,
+non-adopted session, it uses a Claude transcript, an owned Codex rollout or a masked tmux
+excerpt to name the tab with an isolated Haiku one-shot. Retitling can also update
+Claude's native title. A Codex retitle updates the Codeman tab only. Typed titles are
+API-only via `POST /api/sessions/:id/retitle`.
 Off, the route answers `403 FORBIDDEN` naming `retitleSessionEnabled`.
 
 ### Appearance

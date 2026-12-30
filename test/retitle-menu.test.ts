@@ -7,18 +7,13 @@ const PUBLIC = resolve(import.meta.dirname, '../src/web/public');
 const sessionUiJs = readFileSync(resolve(PUBLIC, 'session-ui.js'), 'utf8');
 const tabRailResizeJs = readFileSync(resolve(PUBLIC, 'tab-rail-resize.js'), 'utf8');
 
-function loadAppProto(windowCatalog?: Array<{ id: string; transcript?: string }>) {
+function loadAppProto() {
   const appended: Array<{ children: Array<{ textContent?: string }> }> = [];
   const ctx = vm.createContext({
     console,
     Set,
     encodeURIComponent,
     window: {
-      __codemanCliCatalog: windowCatalog ?? [
-        { id: 'claude', transcript: 'claude-jsonl' },
-        { id: 'codex', transcript: 'codex-rollout' },
-        { id: 'shell' },
-      ],
       innerWidth: 1280,
       innerHeight: 800,
       addEventListener: vi.fn(),
@@ -132,8 +127,8 @@ describe('retitleSession client helper', () => {
     expect(app.showToast).toHaveBeenCalledWith('Retitle failed: timeout', 'error');
   });
 
-  it('shows Retitle session only for local non-adopted claude-jsonl sessions when enabled', () => {
-    const openLabels = (retitleSessionEnabled: boolean, session: Record<string, unknown>) => {
+  it('shows Retitle session for local sessions with opt-in enabled', () => {
+    const openLabels = (retitleSessionEnabled: boolean | undefined, session: Record<string, unknown>) => {
       const { proto, appended } = loadAppProto();
       const app = {
         sessions: new Map([[session.id as string, session]]),
@@ -154,9 +149,10 @@ describe('retitleSession client helper', () => {
     };
 
     expect(openLabels(true, { id: 'c1', mode: 'claude' })).toContain('Retitle session');
+    expect(openLabels(undefined, { id: 'c1', mode: 'claude' })).not.toContain('Retitle session');
     expect(openLabels(false, { id: 'c1', mode: 'claude' })).not.toContain('Retitle session');
-    expect(openLabels(true, { id: 's1', mode: 'shell' })).not.toContain('Retitle session');
-    expect(openLabels(true, { id: 'x1', mode: 'codex' })).not.toContain('Retitle session');
+    expect(openLabels(true, { id: 's1', mode: 'shell' })).toContain('Retitle session');
+    expect(openLabels(true, { id: 'x1', mode: 'codex' })).toContain('Retitle session');
     expect(openLabels(true, { id: 'r1', mode: 'claude', remote: { host: 'h' } })).not.toContain('Retitle session');
     expect(openLabels(true, { id: 'd1', mode: 'claude', docker: { caseName: 'c' } })).not.toContain('Retitle session');
     // The wire shape of an adopted session (`SessionState.adopt`), never the server-only `isAdopted`.

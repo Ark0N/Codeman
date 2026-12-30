@@ -2739,20 +2739,16 @@ Object.assign(CodemanApp.prototype, {
     this.showToast(ok ? 'Path copied' : 'Copy failed', ok ? 'success' : 'error');
   },
 
-  /** True when the tab menu may offer model-written retitle (local, non-adopted Claude-format sessions). */
+  /** True when the tab menu may offer model-written retitle for a local session. */
   _canRetitleSession(sessionId) {
     const session = this.sessions?.get?.(sessionId);
     // The server publishes `adopt`; `isAdopted` is a getter that never reaches the browser.
-    if (!session || session.remote || session.docker || session.adopt) return false;
-    const catalog =
-      typeof window !== 'undefined' && Array.isArray(window.__codemanCliCatalog) ? window.__codemanCliCatalog : [];
-    return catalog.find((entry) => entry.id === session.mode)?.transcript === 'claude-jsonl';
+    return Boolean(session && !session.remote && !session.docker && !session.adopt);
   },
 
   /**
-   * Retitle: POST /api/sessions/:id/retitle writes a title from the conversation
-   * and applies it to the tab and Claude's own title. One request per session at
-   * a time; the toast names any surface left out of sync.
+   * Retitle uses the conversation or terminal to name the tab. A local Claude
+   * transcript also gets its native title. Allow one request per session.
    */
   async retitleSession(sessionId) {
     if (!sessionId || !this.sessions.has(sessionId)) return;
