@@ -467,17 +467,14 @@
       const ws = new WebSocket(this._socketUrl);
       this.ws = ws;
 
-      const timeoutMs =
-        Number.isFinite(this._connectTimeoutMs) && this._connectTimeoutMs > 0
-          ? this._connectTimeoutMs
-          : (global.CodemanWsReconnect?.CONNECT_TIMEOUT_MS ?? 8000);
       this._connectTimer = setTimeout(() => {
         this._connectTimer = null;
-        if (this.ws !== ws || this._wsReady) return;
+        // OPEN: opened, but `onopen` is still queued (see _connectWs in app.js).
+        if (this.ws !== ws || this._wsReady || ws.readyState === WebSocket.OPEN) return;
         this._detachSocket();
         if (this._destroyed) return;
         this._onSocketClosed({ code: 1006, reason: 'connect-timeout' });
-      }, timeoutMs);
+      }, global.CodemanWsReconnect?.CONNECT_TIMEOUT_MS ?? 8000);
 
       ws.onopen = () => {
         if (ws !== this.ws) return;

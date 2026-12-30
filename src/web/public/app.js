@@ -947,7 +947,6 @@ class CodemanApp {
     this._wsState = 'disconnected'; // connecting | connected | reconnecting | fallback | disconnected
     this._wsLastRecvAt = 0;     // ms timestamp of the last frame received on the active WS
     this._wsConnectTimer = null;
-    this._wsConnectTimeoutMs = window.CodemanWsReconnect?.CONNECT_TIMEOUT_MS ?? 8000;
     // Session whose socket dropped unintentionally, so output produced during
     // the outage is missing from its buffer. Output frames carry no sequence
     // number, so the only recovery is to refetch on the next successful open.
@@ -4337,13 +4336,11 @@ class CodemanApp {
     this._ws = ws;
     this._wsSessionId = sessionId;
 
-    const connectTimeoutMs =
-      Number.isFinite(this._wsConnectTimeoutMs) && this._wsConnectTimeoutMs > 0
-        ? this._wsConnectTimeoutMs
-        : (window.CodemanWsReconnect?.CONNECT_TIMEOUT_MS ?? 8000);
     this._wsConnectTimer = setTimeout(() => {
       this._wsConnectTimer = null;
-      if (this._ws !== ws || this._wsReady) return;
+      // readyState OPEN covers a tab waking from suspension: the socket has
+      // opened, but this timer runs before its queued `onopen` does.
+      if (this._ws !== ws || this._wsReady || ws.readyState === WebSocket.OPEN) return;
       // Detach handlers first so a late browser close event from the stalled
       // socket cannot double-run close handling or clobber the replacement.
       ws.onopen = null;
@@ -4356,7 +4353,7 @@ class CodemanApp {
         /* ignore */
       }
       this._handleWsClose(sessionId, ws, { code: 1006, reason: 'connect-timeout' });
-    }, connectTimeoutMs);
+    }, window.CodemanWsReconnect?.CONNECT_TIMEOUT_MS ?? 8000);
 
     ws.onopen = () => {
       // Only mark ready if this is still the intended session

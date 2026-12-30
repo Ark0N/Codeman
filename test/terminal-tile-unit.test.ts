@@ -42,6 +42,7 @@ type FakeTerminal = {
   buffer: { active: { type: string; viewportY: number; length: number } };
 };
 type FakeSocket = {
+  readyState?: number;
   onopen: unknown;
   onmessage: unknown;
   onclose: unknown;
@@ -1412,9 +1413,18 @@ describe('TerminalTile WS connect timeout', () => {
     (sockets[1].onopen as (() => void) | null)?.();
     expect(secondConnectTimer.cleared).toBe(true);
 
+    // A socket that has opened while its onopen is still queued (a tab waking
+    // from suspension) must survive its own overdue timer.
+    tile._openSocket();
+    sockets[2].readyState = 1;
+    localDeadlines.filter((t) => t.ms === 8000)[2].fn();
+    expect(sockets[2].close).not.toHaveBeenCalled();
+    (sockets[2].onopen as (() => void) | null)?.();
+    expect(tile._wsReady).toBe(true);
+
     // Opening another socket and destroying clears the pending connect timer.
     tile._openSocket();
-    const thirdConnectTimer = localDeadlines.filter((t) => t.ms === 8000)[2];
+    const thirdConnectTimer = localDeadlines.filter((t) => t.ms === 8000)[3];
     expect(thirdConnectTimer.cleared).toBe(false);
     tile.destroy();
     expect(thirdConnectTimer.cleared).toBe(true);

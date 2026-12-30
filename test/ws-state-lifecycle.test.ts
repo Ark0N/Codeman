@@ -323,6 +323,24 @@ describe('WS connect timeout -- self-heal stalled CONNECTING handshakes', () => 
     expect(app._wsReady).toBe(true);
   });
 
+  it('leaves a socket alone that has opened while its onopen is still queued', () => {
+    const { CodemanApp, timers } = loadHarness();
+    const { app } = makeApp(CodemanApp);
+
+    app._connectWs('s1');
+    const ws = FakeWebSocket.instances[0];
+    // A tab waking from suspension: the handshake finished, the overdue timer
+    // runs first, and the open event is dispatched after it.
+    ws.readyState = 1;
+    expect(fireNextTimer(timers).delay).toBe(8000);
+
+    expect(ws.closed).toBe(false);
+    expect(app._ws).toBe(ws);
+    ws.onopen?.();
+    expect(app._wsState).toBe('connected');
+    expect(FakeWebSocket.instances).toHaveLength(1);
+  });
+
   it('clears the connect timeout on normal open and on _disconnectWs', () => {
     const { CodemanApp, timers } = loadHarness();
     const { app } = makeApp(CodemanApp);

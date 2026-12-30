@@ -623,6 +623,11 @@ function r1(n) {
   return Math.round(n * 10) / 10;
 }
 
+// Bound a WebSocket handshake stuck in CONNECTING (e.g. a reverse proxy that
+// accepted TCP without completing the upgrade). Matches SSE's connect timeout
+// pattern so the client detaches and falls back to the normal reconnect ladder.
+const WS_CONNECT_TIMEOUT_MS = 8000;
+
 // COD-134 — Terminal WebSocket reconnect policy.
 //
 // Decide what to do after a terminal WebSocket closes, given the close `code`
@@ -636,11 +641,6 @@ function r1(n) {
 //     show the HTTP fallback but keep retrying on a bounded 5s timer so the
 //     transport returns to WS once the transient condition clears (un-stick).
 // Pure: no DOM, no side effects.
-// Bound a WebSocket handshake stuck in CONNECTING (e.g. a reverse proxy that
-// accepted TCP without completing the upgrade). Matches SSE's connect timeout
-// pattern so the client detaches and falls back to the normal reconnect ladder.
-const WS_CONNECT_TIMEOUT_MS = 8000;
-
 function planWsReconnect(code, attempt) {
   if (code === 4004 || code === 4009) {
     return { action: 'give-up', delayMs: 0 };
