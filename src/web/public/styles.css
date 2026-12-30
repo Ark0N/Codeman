@@ -12037,6 +12037,7 @@ html:is([data-skin="paper-gray"], [data-skin="solarized-light"], [data-skin="cat
 
   body:has(.main:not(.tiles-active, .webview-active) > .terminal-wrap) #filePreviewDockBtn {
     display: inline-flex;
+    align-items: center;
   }
 
   .main:not(.tiles-active, .webview-active) > .file-preview-overlay.is-docked {
