@@ -9,7 +9,6 @@ const REPORT = {
   tmux: {
     client: { path: '/opt/tmux/bin/tmux', version: 'tmux 3.8a', buildDate: '2026-12-26T00:00:00.000Z' },
     destinationSocket: 'codeman',
-    destinationClient: { path: '/opt/tmux/bin/tmux', version: 'tmux 3.8a', buildDate: '2026-12-26T00:00:00.000Z' },
     servers: [
       { socket: 'codeman', status: 'not running' },
       { socket: 'default', status: 'running', version: '3.6', pid: 123, paneCount: 2, versionMismatch: true },

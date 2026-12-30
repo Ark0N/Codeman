@@ -2040,8 +2040,8 @@ Only replies from `allowedUserIds`, in `guildId`, inside a thread the bridge cre
 When doctor finds an installed agent CLI that the Codeman service cannot resolve, its row has status `error`, the installed `path`, a `reason`, and an `installHint`. If doctor cannot determine the service environment, it uses its own environment for the result. The login shell lookups this needs share 5 s; a CLI left over after that is judged by doctor's own environment as well.
 
 When the report includes an installed tmux, `tmux.client` describes the executable on
-`PATH` and its full version. `tmux.destinationSocket` and `tmux.destinationClient`
-identify the socket and executable for new sessions, including when the socket is idle.
+`PATH`, which also starts new sessions, and its full version. `tmux.destinationSocket`
+names the socket new sessions use, including when it is idle.
 Client details include the resolved `path`, `version`, and, when available, `modifiedAt`
 and `buildDate`. A sibling `tmux.build.json` can provide the build date in its `builtAt` field.
 

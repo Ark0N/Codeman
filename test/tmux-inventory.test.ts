@@ -111,7 +111,7 @@ describe.skipIf(!process.getuid)('tmux runtime inventory', () => {
     const inventory = await readTmuxInventory(client);
     expect(inventory).toMatchObject({
       destinationSocket: 'fixture',
-      destinationClient: { path: executable, version: 'tmux 3.8a', buildDate: '2026-01-02T03:04:05.000Z' },
+      client: { path: executable, version: 'tmux 3.8a', buildDate: '2026-01-02T03:04:05.000Z' },
       servers: [{ socket: 'fixture', status: 'not running' }],
     });
     expect(execFile).toHaveBeenCalledTimes(1);
@@ -174,7 +174,7 @@ describe.skipIf(!process.getuid)('tmux runtime inventory', () => {
   it('withholds a mismatch verdict when the installed version is unavailable', async () => {
     stubTmux({ fixture: '3.8a|2000000000|0\n' }, new Error('could not run -V'));
     const inventory = await readTmuxInventory(client);
-    expect(inventory.destinationClient.version).toBeUndefined();
+    expect(inventory.client.version).toBeUndefined();
     expect(inventory.servers[0].versionMismatch).toBeUndefined();
   });
 

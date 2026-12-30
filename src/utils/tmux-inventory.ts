@@ -39,7 +39,6 @@ interface ServerDetails {
 export interface TmuxInventory {
   client: ClientDetails;
   destinationSocket: string;
-  destinationClient: ClientDetails;
   servers: ServerDetails[];
 }
 
@@ -209,8 +208,6 @@ export async function readTmuxInventory(path: string): Promise<TmuxInventory> {
   return {
     client,
     destinationSocket,
-    // This instance uses the PATH client for new sessions, including when idle.
-    destinationClient: client,
     servers: servers.map((server) =>
       installedVersion && server.version && server.version.replace(/^tmux +/, '') !== installedVersion
         ? { ...server, versionMismatch: true }
@@ -225,16 +222,17 @@ export function formatTmuxInventory(inventory: TmuxInventory): string[] {
     `    Build date: ${binary.buildDate ?? 'unavailable'}`,
     ...(binary.modifiedAt ? [`    File modified: ${binary.modifiedAt}`] : []),
   ];
-  const { destinationClient, destinationSocket } = inventory;
+  // New sessions are started by the PATH client, so its details describe them, also while idle.
+  const { client, destinationSocket } = inventory;
   return [
     'tmux runtime',
-    `  New sessions: ${destinationSocket} - ${destinationClient.version ?? 'version unavailable'}`,
-    ...binaryDetails(destinationClient),
+    `  New sessions: ${destinationSocket} - ${client.version ?? 'version unavailable'}`,
+    ...binaryDetails(client),
     ...inventory.servers.flatMap((server) => [
       `  Socket ${server.socket}: ${server.version ? `tmux ${server.version}` : server.status}`,
       ...(server.paneCount !== undefined ? [`    Panes: ${server.paneCount}`] : []),
       ...(server.versionMismatch
-        ? [`    Version mismatch: running server differs from the installed client (${inventory.client.version}).`]
+        ? [`    Version mismatch: running server differs from the installed client (${client.version}).`]
         : []),
       ...(server.pid ? [`    Server PID: ${server.pid}`] : []),
       ...(server.startedAt ? [`    Server started: ${server.startedAt}`] : []),

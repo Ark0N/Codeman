@@ -1927,7 +1927,7 @@ Object.assign(CodemanApp.prototype, {
         `${summary.ok} ok · ${summary.requiredMissing} required missing · ${summary.optionalMissing} optional missing` +
         ` (${platform.environment})`;
       out.replaceChildren(head, list);
-      if (tmux?.destinationClient && Array.isArray(tmux.servers)) {
+      if (tmux?.client && Array.isArray(tmux.servers)) {
         out.insertBefore(this._renderTmuxInventory(tmux), list);
       }
       out.style.display = 'block';
@@ -1970,9 +1970,9 @@ Object.assign(CodemanApp.prototype, {
       if (binary.modifiedAt) addDetail(entry, 'File modified:', binary.modifiedAt);
     };
     const destination = addEntry('New sessions:', tmux.destinationSocket);
-    if (tmux.destinationClient.version) addDetail(destination, 'Installed version:', tmux.destinationClient.version);
+    if (tmux.client.version) addDetail(destination, 'Installed version:', tmux.client.version);
     else addDetail(destination, 'Version unavailable');
-    addBinary(destination, tmux.destinationClient);
+    addBinary(destination, tmux.client);
     for (const server of tmux.servers) {
       const entry = addEntry('Socket:', server.socket);
       if (server.version) addDetail(entry, 'Server version:', server.version);

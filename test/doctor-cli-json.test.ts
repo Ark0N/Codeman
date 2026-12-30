@@ -115,7 +115,6 @@ describe('codeman doctor --json', () => {
       expect(report.tmux).toMatchObject({
         client,
         destinationSocket: 'doctor-fixture',
-        destinationClient: client,
         servers: [
           {
             socket: 'doctor-fixture',
