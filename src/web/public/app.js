@@ -4697,9 +4697,11 @@ class CodemanApp {
     // thing that must survive a crash, and a debounce puts it on the path most
     // likely to be lost. A counter that comes back BELOW the server's watermark
     // makes every later keystroke a silently-dropped duplicate (see _onWsInputAck).
-    this._persistReliableNow();
+    // After the drain, so the saved record says whether it was sent: a page
+    // that reloads before the ACK must know that (see _loadReliableState).
     this._updateConnectionIndicator();
     this._drainSession(sessionId);
+    this._persistReliableNow();
   }
 
   _nextSeq(sessionId) {
@@ -4719,16 +4721,19 @@ class CodemanApp {
     // the sweep force-reconnects (which resets sentAt=0 in _onWsReady).
     const sock = this._inputSocketFor(sessionId);
     if (sock) {
+      let sent = false;
       for (const rec of list) {
         if (rec.sentAt !== 0) continue;
         try {
           sock.ws.send(JSON.stringify({ t: 'i', d: rec.data, seq: rec.seq, cid: this._clientId }));
           rec.sentAt = Date.now();
           rec.tries++;
+          sent = true;
         } catch {
           break; // socket died mid-send — reconnect/POST drainer retries
         }
       }
+      if (sent) this._persistReliableState(); // keep `tries` true across a reload
       return;
     }
 
@@ -4969,7 +4974,10 @@ class CodemanApp {
                 data: r.data,
                 useMux: !!r.useMux,
                 ts: r.ts || Date.now(),
-                tries: 0,
+                // Kept, not reset: a record sent before the reload is a retry now,
+                // and a duplicate answer to it means it landed. Reset to 0, it read
+                // as lost and _onWsInputAck typed the prompt a second time.
+                tries: Number.isInteger(r.tries) && r.tries > 0 ? r.tries : 0,
                 sentAt: 0,
               }));
             if (kept.length) this._pendingDeliveries.set(s, kept);
