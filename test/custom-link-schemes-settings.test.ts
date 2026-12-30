@@ -1,5 +1,8 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import vm from 'node:vm';
 import { describe, expect, it } from 'vitest';
-import { SettingsUpdateSchema } from '../src/web/schemas.js';
+import { RESERVED_LINK_SCHEMES, SettingsUpdateSchema } from '../src/web/schemas.js';
 
 describe('custom desktop link scheme settings', () => {
   it('normalizes and deduplicates scheme names and preserves partial PUT semantics', () => {
@@ -50,5 +53,12 @@ describe('custom desktop link scheme settings', () => {
     ]) {
       expect(SettingsUpdateSchema.safeParse({ customLinkSchemes: input }).success, JSON.stringify(input)).toBe(false);
     }
+  });
+
+  it('reserves the same schemes in the browser as in the schema', () => {
+    const constants = readFileSync(resolve(import.meta.dirname, '../src/web/public/constants.js'), 'utf8');
+    const context = vm.createContext({});
+    const browserList = vm.runInContext(`${constants}\n[...RESERVED_LINK_SCHEMES].join()`, context) as string;
+    expect(browserList.split(',').sort()).toEqual([...RESERVED_LINK_SCHEMES].sort());
   });
 });

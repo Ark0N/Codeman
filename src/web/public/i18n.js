@@ -808,8 +808,8 @@
     Font: '字体',
     'Terminal font': '终端字体',
     'Desktop link schemes': '桌面应用链接协议',
-    'Enter up to 20 comma-separated schemes for apps you trust. Links open in apps on the device running this browser. Leave blank to disable desktop links.':
-      '输入最多 20 个受信任应用的链接协议，以逗号分隔。链接会在运行此浏览器的设备上打开对应应用。留空可禁用桌面应用链接。',
+    'Enter up to 20 comma-separated schemes for apps you trust. Links that start with scheme:// open in apps on the device running this browser. Leave blank to disable desktop links.':
+      '输入最多 20 个受信任应用的链接协议，以逗号分隔。以 scheme:// 开头的链接会在运行此浏览器的设备上打开对应应用。留空可禁用桌面应用链接。',
     'Enter up to 20 valid desktop link schemes. Use 1 to 32 characters, starting with a letter, and exclude reserved schemes.':
       '请输入最多 20 个有效的桌面应用链接协议。每个协议须为 1 至 32 个字符，以字母开头，且不能使用保留协议。',
     'Prepended to the built-in stack, so fallbacks (including bundled Nerd Font symbols) keep working. Must be installed on this device. Leave empty for the default.':

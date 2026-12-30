@@ -1544,7 +1544,8 @@ export const RebootRestoreRequestSchema = z
   })
   .strict();
 
-const RESERVED_LINK_SCHEMES = new Set([
+/** Same names as RESERVED_LINK_SCHEMES in constants.js (test/custom-link-schemes-settings.test.ts). */
+export const RESERVED_LINK_SCHEMES: ReadonlySet<string> = new Set([
   'javascript',
   'data',
   'vbscript',
