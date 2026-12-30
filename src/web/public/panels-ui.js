@@ -5988,11 +5988,10 @@ Object.assign(CodemanApp.prototype, {
       if (!this.filePreviewEdit?.dirty) return;
       ev.preventDefault();
       ev.returnValue = true; // older engines ignore preventDefault here
-      // A pop-out has just told the dashboard it is closing (_initWindowChannel). This runs once
-      // the prompt is answered: if the user stayed, take the session back, or two windows size one
-      // PTY. An answer slower than the dashboard's redock grace finds the pane already sized for
-      // the dashboard, so size it for this window again. If they left, pagehide announces the
-      // close again.
+      // This runs once the prompt is answered. A pop-out announces its close on pagehide only
+      // (_initWindowChannel), so one that stays is normally still marked; say so again, and size the
+      // pane for this window, in case the dashboard took it back while the prompt was open (a paused
+      // page answers no roll-call), or two windows size one PTY.
       if (this.isSoloWindow) {
         setTimeout(() => {
           if (this._soloReleased) return;
