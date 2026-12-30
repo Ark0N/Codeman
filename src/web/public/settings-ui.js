@@ -1870,7 +1870,7 @@ Object.assign(CodemanApp.prototype, {
   },
 
   /**
-   * Settings → System → Diagnostics: run `codeman doctor` on the server (GET /api/doctor) and list
+   * Settings > System > Diagnostics: run `codeman doctor` on the server (GET /api/doctor) and list
    * each tool. Built with DOM nodes and textContent: paths and versions come from the host.
    */
   async runDoctor() {
@@ -1891,7 +1891,7 @@ Object.assign(CodemanApp.prototype, {
         say(body?.error || 'The check failed.');
         return;
       }
-      const { tools, summary, platform } = body.data;
+      const { tools, summary, platform, tmux } = body.data;
       const glyph = { ok: '✓', missing: '✗', outdated: '!', error: '!', skipped: '–' };
       const list = document.createElement('ul');
       list.style.margin = '0';
@@ -1914,7 +1914,8 @@ Object.assign(CodemanApp.prototype, {
           p.textContent = t.path;
           li.append(p);
         }
-        if (t.status === 'missing' && t.installHint) {
+        // An `error` row carries a hint too: installed, but the service cannot find it.
+        if ((t.status === 'missing' || t.status === 'error') && t.installHint) {
           const h = document.createElement('div');
           h.textContent = `Install: ${t.installHint}`;
           li.append(h);
@@ -1926,10 +1927,64 @@ Object.assign(CodemanApp.prototype, {
         `${summary.ok} ok · ${summary.requiredMissing} required missing · ${summary.optionalMissing} optional missing` +
         ` (${platform.environment})`;
       out.replaceChildren(head, list);
+      if (tmux?.destinationClient && Array.isArray(tmux.servers)) {
+        out.insertBefore(this._renderTmuxInventory(tmux), list);
+      }
       out.style.display = 'block';
     } finally {
       if (btn) btn.disabled = false;
     }
+  },
+
+  _renderTmuxInventory(tmux) {
+    // #doctorResult is data-i18n-skip (host-supplied text), so the fixed labels are translated here.
+    const t = (text) => window.codemanT?.(text) ?? text;
+    const section = document.createElement('section');
+    const heading = document.createElement('h4');
+    heading.textContent = t('tmux runtime');
+    const list = document.createElement('dl');
+    const labeledValue = (element, label, value) => {
+      element.append(document.createTextNode(t(label)));
+      if (value !== undefined) {
+        const detail = document.createElement('code');
+        detail.textContent = value;
+        element.append(' ', detail);
+      }
+    };
+    const addEntry = (label, value) => {
+      const title = document.createElement('dt');
+      labeledValue(title, label, value);
+      const entry = document.createElement('dd');
+      list.append(title, entry);
+      return entry;
+    };
+    const addDetail = (entry, label, value) => {
+      const line = document.createElement('div');
+      labeledValue(line, label, value);
+      entry.append(line);
+    };
+    const addBinary = (entry, binary) => {
+      addDetail(entry, 'Executable:', binary.path);
+      if (binary.buildDate) addDetail(entry, 'Build date:', binary.buildDate);
+      else addDetail(entry, 'Build date unavailable');
+      if (binary.modifiedAt) addDetail(entry, 'File modified:', binary.modifiedAt);
+    };
+    const destination = addEntry('New sessions:', tmux.destinationSocket);
+    if (tmux.destinationClient.version) addDetail(destination, 'Installed version:', tmux.destinationClient.version);
+    else addDetail(destination, 'Version unavailable');
+    addBinary(destination, tmux.destinationClient);
+    for (const server of tmux.servers) {
+      const entry = addEntry('Socket:', server.socket);
+      if (server.version) addDetail(entry, 'Server version:', server.version);
+      else addDetail(entry, server.status === 'not running' ? 'Server is not running' : 'Server status unavailable');
+      if (server.paneCount !== undefined) addDetail(entry, 'Panes:', server.paneCount);
+      if (server.versionMismatch) addDetail(entry, 'Version mismatch: running server differs from the installed client.');
+      if (server.pid) addDetail(entry, 'Server PID:', server.pid);
+      if (server.startedAt) addDetail(entry, 'Server started:', server.startedAt);
+      if (server.binary) addBinary(entry, server.binary);
+    }
+    section.append(heading, list);
+    return section;
   },
 
   _setUpdateResult(html) {

@@ -8,10 +8,22 @@
 
 import { execFileSync } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
-import { isAbsolute, join } from 'node:path';
+import { homedir } from 'node:os';
+import { delimiter, dirname, isAbsolute, join, sep } from 'node:path';
+import {
+  NODE_VERSION_BIN_DIRS,
+  type PathResolver,
+  type ProbeEnvironment,
+  type ToolCategory,
+  type ToolDependency,
+} from '../config/dependency-registry.js';
 import { EXEC_TIMEOUT_MS } from '../config/exec-timeout.js';
-import { isExecutableRegularFile } from './cli-executable-resolver.js';
-import type { ProbeEnvironment, ToolCategory, ToolDependency } from '../config/dependency-registry.js';
+import {
+  createCliExecutableResolver,
+  isExecutableRegularFile,
+  type CliResolverHost,
+} from './cli-executable-resolver.js';
+import { createServiceCliHost, readServiceEnv } from './service-cli-host.js';
 
 export interface EnvDetectionInputs {
   platform: NodeJS.Platform;
@@ -69,9 +81,13 @@ export interface ProbeHost {
   runVersion(bin: string, args: string[]): string | null;
   windowsProgramRoots(): string[];
   windowsFileVersion(winPath: string): string | null;
+  /** Existing bin folders of installed Node versions. */
+  nodeVersionBinDirs?(): string[];
+  /** The service's CLI lookup, or null when its environment is unknown. */
+  service?(): CliResolverHost | null;
 }
 
-/** The reason on the one error row the checker itself makes: a minimum version, and no version to compare. */
+/** The error reason for a tool with a minimum version and no parseable version. */
 export const VERSION_UNPARSED_REASON = 'version required but could not be parsed';
 
 function finalize(
@@ -85,6 +101,68 @@ function finalize(
     if (compareVersions(version, tool.minVersion) < 0) return { ...base, status: 'outdated', path, version };
   }
   return { ...base, status: 'ok', path, version };
+}
+
+/** A null result is a definite miss. An undefined result means the lookup could not finish. */
+function findAsService(
+  bin: string,
+  resolver: PathResolver,
+  host: ProbeHost,
+  service: CliResolverHost
+): string | null | undefined {
+  const { searchDirs, versionArg, versionRegex, requireVersionMatch } = resolver;
+  try {
+    const lookup = createCliExecutableResolver(
+      {
+        binary: bin,
+        searchDirs: searchDirs ?? [],
+        validateCandidate: (path) => ({
+          accepted:
+            !requireVersionMatch ||
+            !!extractVersion(host.runVersion(path, [versionArg ?? '--version']) ?? '', versionRegex),
+        }),
+      },
+      service
+    );
+    return lookup.resolve()?.binaryPath ?? null;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * A folder where a link makes the service find the CLI: one that its lookup really covers,
+ * i.e. the CLI's own search dirs or the service's PATH. `~/.local/bin` is preferred, then any
+ * other folder below home (no root needed), then whatever is left.
+ */
+function linkFolder(searchDirs: string[], service: CliResolverHost): string | undefined {
+  const covered = [...searchDirs, ...service.processPath.split(delimiter)].filter((dir) => isAbsolute(dir));
+  const home = homedir();
+  return (
+    covered.find((dir) => dir === join(home, '.local/bin')) ??
+    covered.find((dir) => dir.startsWith(home + sep)) ??
+    covered[0]
+  );
+}
+
+const shellQuote = (text: string): string => `'${text.replaceAll("'", "'\\''")}'`;
+
+function unreachableRow(
+  row: ToolResult,
+  bin: string,
+  path: string,
+  folder: string | undefined,
+  underNodeVersion: boolean
+): ToolResult {
+  const link = folder
+    ? `link it into ${folder} (ln -s ${shellQuote(path)} ${shellQuote(join(folder, bin))})`
+    : `add ${dirname(path)} to the PATH of the Codeman service`;
+  return {
+    ...row,
+    status: 'error',
+    reason: `installed at ${path}, but the Codeman service cannot find it there`,
+    installHint: underNodeVersion ? `${link}, or install it under the default Node version` : link,
+  };
 }
 
 export function checkTool(tool: ToolDependency, host: ProbeHost): ToolResult {
@@ -101,7 +179,9 @@ export function checkTool(tool: ToolDependency, host: ProbeHost): ToolResult {
   if (!spec) return { ...base, status: 'skipped', reason: `not applicable on ${host.environment}` };
 
   if (spec.resolver.kind === 'path') {
-    const { bins, versionArg, versionRegex, requireVersionMatch, searchDirs } = spec.resolver;
+    const { bins, versionArg, versionRegex, requireVersionMatch, searchDirs = [], launchedByServer } = spec.resolver;
+    const service = launchedByServer ? host.service?.() : null;
+    const nodeDirs = service ? (host.nodeVersionBinDirs?.() ?? []) : [];
     for (const bin of bins) {
       // The same candidate order and the same per-candidate test as the run mode's resolver
       // (createCliExecutableResolver): the `which` hit (the PATH), then each search dir. Under
@@ -112,12 +192,19 @@ export function checkTool(tool: ToolDependency, host: ProbeHost): ToolResult {
       const candidates: string[] = [];
       const onPath = host.which(bin);
       if (onPath && isAbsolute(onPath)) candidates.push(onPath);
-      for (const dir of searchDirs ?? []) {
+      for (const dir of searchDirs) {
         const candidate = join(dir, bin);
         if (candidates.includes(candidate)) continue; // a search dir that is also on the PATH
         if (isAbsolute(candidate) && host.isExecutableFile(candidate)) candidates.push(candidate);
       }
-      for (const candidate of candidates) {
+      const ownCandidates = candidates.length;
+      if (service) {
+        const versionCandidates = nodeDirs.map((dir) => join(dir, bin)).filter((path) => host.isExecutableFile(path));
+        for (const path of [service.findOnProcessPath(bin), ...versionCandidates]) {
+          if (path && !candidates.includes(path)) candidates.push(path);
+        }
+      }
+      for (const [index, candidate] of candidates.entries()) {
         // Run the RESOLVED path: a bare name would miss the same binary `which` just missed.
         const out = host.runVersion(candidate, [versionArg ?? '--version']);
         const version = out ? extractVersion(out, versionRegex) : undefined;
@@ -127,7 +214,21 @@ export function checkTool(tool: ToolDependency, host: ProbeHost): ToolResult {
         // rejects, or missing one it accepts (an npm squatter on the PATH in front of the
         // real grok in ~/.grok/bin), which reads as "the mode is broken".
         if (requireVersionMatch && !version) continue;
-        return finalize(base, tool, candidate, version);
+        const row = finalize(base, tool, candidate, version);
+        if (!service) return row;
+
+        const found = findAsService(bin, spec.resolver, host, service);
+        if (found === undefined) {
+          if (index < ownCandidates) return row;
+          break;
+        }
+        if (found === null) {
+          const folder = linkFolder(searchDirs, service);
+          return unreachableRow(row, bin, candidate, folder, nodeDirs.includes(dirname(candidate)));
+        }
+        if (found === candidate) return row;
+        const foundOut = host.runVersion(found, [versionArg ?? '--version']);
+        return finalize(base, tool, found, foundOut ? extractVersion(foundOut, versionRegex) : undefined);
       }
     }
     return { ...base, status: 'missing', installHint };
@@ -228,12 +329,31 @@ function readWindowsFileVersion(winPath: string): string | null {
   }
 }
 
+function listNodeVersionBinDirs(): string[] {
+  const home = homedir();
+  return NODE_VERSION_BIN_DIRS.flatMap((pattern) => {
+    const [root, binDir] = pattern.split('/*/');
+    const base = join(home, root);
+    if (!binDir) return [base];
+    try {
+      // Newest first, compared as numbers: as text, v9 would come before v24.
+      return readdirSync(base)
+        .sort((a, b) => b.localeCompare(a, 'en', { numeric: true }))
+        .map((version) => join(base, version, binDir));
+    } catch {
+      return [];
+    }
+  });
+}
+
 export function createRealHost(): ProbeHost {
   const environment = detectEnvironment({
     platform: process.platform,
     procVersion: readProcVersion(),
     hasWindowsInterop: safeWhich('cmd.exe') !== null || safeWhich('powershell.exe') !== null,
   });
+  let nodeVersionBinDirs: string[] | undefined;
+  let service: CliResolverHost | null | undefined;
   return {
     environment,
     which: safeWhich,
@@ -242,5 +362,13 @@ export function createRealHost(): ProbeHost {
     runVersion: safeRunVersion,
     windowsProgramRoots: listWindowsProgramRoots,
     windowsFileVersion: readWindowsFileVersion,
+    nodeVersionBinDirs: () => (nodeVersionBinDirs ??= listNodeVersionBinDirs()),
+    service: () => {
+      if (service === undefined) {
+        const env = readServiceEnv();
+        service = env && createServiceCliHost(env);
+      }
+      return service;
+    },
   };
 }

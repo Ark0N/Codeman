@@ -592,9 +592,9 @@ describe('trusted-proxy sign-in', () => {
   });
 
   it('ignores a username header that comes without the secret (normal auth applies)', async () => {
-    const res = await me(proxied('alice', null));
-    expect(res.status).toBe(401);
-    expect(res.headers.get('www-authenticate')).toMatch(/Basic/);
+    const res = await injectMe(appOf(server), '127.0.0.1', proxied('alice', null));
+    expect(res.statusCode).toBe(401);
+    expect(res.headers['www-authenticate']).toMatch(/Basic/);
   });
 
   it('refuses a wrong secret outright, even alongside valid Basic credentials', async () => {

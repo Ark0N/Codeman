@@ -267,18 +267,20 @@
          killed and is asking whether to rebuild them. Populated by
          reboot-restore-ui.js; nothing is created until the user clicks. -->
     <div class="reboot-restore-banner" id="rebootRestoreBanner" role="status" hidden>
-      <span class="reboot-restore-banner-icon" aria-hidden="true">↺</span>
-      <span class="reboot-restore-banner-text" id="rebootRestoreBannerText"></span>
-      <span class="reboot-restore-banner-detail" id="rebootRestoreBannerDetail"></span>
-      <span class="reboot-restore-banner-note">Conversations return; terminal history does not.</span>
-      <button
-        class="reboot-restore-banner-accept"
-        id="rebootRestoreBannerAccept"
-        onclick="app.restoreRebootSessions()"
-      >
-        Restore
-      </button>
-      <button class="reboot-restore-banner-dismiss" onclick="app.dismissRebootRestore()">Dismiss</button>
+      <div class="reboot-restore-banner-row">
+        <span class="reboot-restore-banner-icon" aria-hidden="true">↺</span>
+        <span class="reboot-restore-banner-text" id="rebootRestoreBannerText"></span>
+        <span class="reboot-restore-banner-detail" id="rebootRestoreBannerDetail"></span>
+        <span class="reboot-restore-banner-note">Conversations return; terminal history does not.</span>
+        <button
+          class="reboot-restore-banner-accept"
+          id="rebootRestoreBannerAccept"
+          onclick="app.restoreRebootSessions()"
+        >
+          Restore
+        </button>
+        <button class="reboot-restore-banner-dismiss" onclick="app.dismissRebootRestore()">Dismiss</button>
+      </div>
     </div>
 
     <!-- Timer Banner (shown when timed run is active) -->
@@ -4500,7 +4502,7 @@
       <h2 class="offline-overlay-title" id="offlineOverlayTitle">Can't reach the Codeman server</h2>
       <p class="offline-overlay-body" id="offlineOverlayBody"></p>
       <div class="offline-overlay-host" id="offlineOverlayHost"></div>
-      <ul class="offline-overlay-hints">
+      <ul class="offline-overlay-hints" id="offlineOverlayHints">
         <li>Check Wi-Fi or mobile data</li>
         <li>Check your VPN / Tailscale is connected</li>
         <li>Check the Codeman server is still running</li>

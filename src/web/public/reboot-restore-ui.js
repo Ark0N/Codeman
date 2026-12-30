@@ -33,9 +33,15 @@
 function rebootSkipReason(reason) {
   switch (reason) {
     case 'workspace-missing':
-      return 'workspace is gone';
+      return 'workspace is missing';
     case 'workspace-forbidden':
       return 'workspace is outside your space';
+    case 'conversation-unknown':
+      return 'conversation could not be matched';
+    case 'unsupported-mode':
+      return 'mode is not supported';
+    case 'no-working-dir':
+      return 'no working directory';
     case 'already-live':
       return 'already open';
     case 'capacity-reached':
@@ -49,13 +55,23 @@ function rebootSkipReason(reason) {
   }
 }
 
+/** Short user-facing label for a skipped session row. */
+function rebootSkipLabel(item) {
+  if (item.name) return item.name;
+  const folder = item.workingDir?.split(/[\\/]/).filter(Boolean).pop();
+  if (folder) return folder;
+  return item.id.slice(0, 8);
+}
+
 Object.assign(CodemanApp.prototype, {
   /** Ask the server whether a reboot left anything on offer, and show the banner if so. */
   async initRebootRestoreBanner() {
     const data = await this._apiJson('/api/reboot-restore');
     const sessions = data?.sessions ?? [];
-    if (sessions.length === 0) return;
+    const skipped = data?.skipped ?? [];
+    if (sessions.length === 0 && skipped.length === 0) return;
     this._rebootRestoreSessions = sessions;
+    this._rebootRestoreSkipped = skipped;
     this.renderRebootRestoreBanner();
   },
 
@@ -63,7 +79,8 @@ Object.assign(CodemanApp.prototype, {
     const banner = this.$('rebootRestoreBanner');
     if (!banner) return;
     const sessions = this._rebootRestoreSessions ?? [];
-    if (sessions.length === 0) {
+    const skipped = this._rebootRestoreSkipped ?? [];
+    if (sessions.length === 0 && skipped.length === 0) {
       banner.hidden = true;
       return;
     }
@@ -71,21 +88,58 @@ Object.assign(CodemanApp.prototype, {
     const text = this.$('rebootRestoreBannerText');
     if (text) {
       const noun = count === 1 ? 'session' : 'sessions';
-      text.textContent = `Restore ${count} ${noun} from before the reboot`;
+      text.textContent = count
+        ? `Restore ${count} ${noun} from before the reboot`
+        : 'Some sessions could not be restored';
     }
     const detail = this.$('rebootRestoreBannerDetail');
     if (detail) {
-      // Names, so the user can tell what they are about to relaunch.
-      const names = sessions
-        .map((s) => s.name || s.workingDir?.split('/').pop() || s.id.slice(0, 8))
-        .slice(0, 4)
-        .join(', ');
-      detail.textContent = count > 4 ? `${names}, …` : names;
-      detail.title = sessions.map((s) => `${s.name || s.id}\n${s.workingDir}`).join('\n\n');
+      if (count > 0) {
+        // Names, so the user can tell what they are about to relaunch.
+        const names = sessions
+          .map((s) => s.name || s.workingDir?.split('/').pop() || s.id.slice(0, 8))
+          .slice(0, 4)
+          .join(', ');
+        detail.textContent = count > 4 ? `${names}, ...` : names;
+        detail.title = sessions.map((s) => `${s.name || s.id}\n${s.workingDir}`).join('\n\n');
+        detail.hidden = false;
+      } else {
+        detail.textContent = '';
+        detail.title = '';
+        detail.hidden = true;
+      }
     }
     const accept = this.$('rebootRestoreBannerAccept');
-    // The note is hidden at phone width, so the warning travels on the button too.
-    if (accept) accept.title = 'Conversations return; terminal history does not.';
+    if (accept) {
+      accept.hidden = count === 0;
+      // The note is hidden at phone width, so the warning travels on the button too.
+      accept.title = 'Conversations return; terminal history does not.';
+    }
+    const note = banner.querySelector?.('.reboot-restore-banner-note');
+    if (note) note.hidden = count === 0;
+    let skippedDetails = this.$('rebootRestoreSkipped');
+    if (skipped.length > 0) {
+      if (!skippedDetails) {
+        skippedDetails = document.createElement('div');
+        skippedDetails.id = 'rebootRestoreSkipped';
+        skippedDetails.className = 'reboot-restore-skipped';
+        banner.append(skippedDetails);
+      }
+      skippedDetails.hidden = false;
+      skippedDetails.replaceChildren();
+      for (const item of skipped) {
+        const row = document.createElement('div');
+        row.className = 'reboot-restore-skipped-item';
+        const description = document.createElement('span');
+        description.textContent = `${rebootSkipLabel(item)}: ${rebootSkipReason(item.reason)}${item.workingDir ? ` - ${item.workingDir}` : ''}`;
+        description.title = item.id;
+        row.append(description);
+        skippedDetails.append(row);
+      }
+    } else if (skippedDetails) {
+      skippedDetails.replaceChildren();
+      skippedDetails.hidden = true;
+    }
     banner.hidden = false;
   },
 
@@ -132,12 +186,14 @@ Object.assign(CodemanApp.prototype, {
   async refreshRebootRestoreBanner() {
     const data = await this._apiJson('/api/reboot-restore');
     this._rebootRestoreSessions = data?.sessions ?? [];
+    this._rebootRestoreSkipped = data?.skipped ?? [];
     this.renderRebootRestoreBanner();
   },
 
   /** Drop the offer. The Resume list still reaches every one of these conversations. */
   async dismissRebootRestore() {
     this._rebootRestoreSessions = [];
+    this._rebootRestoreSkipped = [];
     this.renderRebootRestoreBanner();
     await this._apiPost('/api/reboot-restore/dismiss', {});
   },

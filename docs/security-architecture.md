@@ -139,9 +139,20 @@ loopback bind matters. The auth pipeline (`src/web/middleware/auth.ts`,
 3. **HTTP Basic** check — correct credentials short‑circuit to allow and clear
    that IP's failure counter.
 4. **No `Authorization` header** — return `401` with the `WWW-Authenticate`
-   challenge, **without counting it** and even while the IP is locked out (both
+   challenge for top-level navigations and clients that send none of the
+   following headers, such as curl (plain `401`
+   without `WWW-Authenticate` when `Sec-Fetch-Mode` is present and not
+   `navigate`, `X-Requested-With` is non-empty, or `Accept` includes
+   `text/event-stream`), **without counting it** and even while the IP is locked out (both
    modes; in multi-user mode this comes before the pre-verify gates and the
-   verify, which a missing header could never pass). Such a request is no guess
+   verify, which a missing header could never pass). On plain HTTP LAN origins
+   where browsers omit `Sec-Fetch-Mode`, `_api()`, top-level polling/boot
+   requests (`loadState()`, `fetchSystemStats()`, boot `/api/settings`, and the
+   SSE-failure `/api/status` probe), queued-input retries, the remote-host
+   poll and the crash-diagnostics heartbeat send
+   `X-Requested-With: fetch`; remaining direct raw `fetch()` calls do not. When an SSE failure probe gets
+   `401`, the UI stops reconnecting and prompts the user to reload to sign in.
+   Such a request is no guess
    and runs no password check. Counting it let an open tab's background requests
    after a restart (cookie sessions live in memory) fill the bucket in seconds,
    and a `429` carries no challenge, so the browser never showed its login dialog

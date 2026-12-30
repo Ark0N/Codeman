@@ -25,6 +25,7 @@ import { Session } from '../src/session.js';
 import { TmuxManager } from '../src/tmux-manager.js';
 import type { SessionState } from '../src/types.js';
 import {
+  isActionableRebootSkip,
   looksLikeHostReboot,
   newestPersistedActivity,
   planRebootRestore,
@@ -194,7 +195,7 @@ describe('a CLI whose conversation lives in its own store (codex)', () => {
     // answer is null; the reason the user can act on is the folder.
     const persisted = { c: persistedSession({ id: 'c', mode: 'codex' }) };
     const plan = planRebootRestore(['c'], persisted, () => false, new Map([['c', null]]));
-    expect(plan.skipped).toEqual([{ sessionId: 'c', reason: 'workspace-missing' }]);
+    expect(plan.skipped).toEqual([{ sessionId: 'c', reason: 'workspace-missing', workingDir: '/tmp/spike' }]);
   });
 
   it('still leaves a remote or docker codex session alone, even with a conversation named', () => {
@@ -280,7 +281,46 @@ describe('a workspace that is no longer on disk', () => {
     const persisted = { gone: persistedSession({ id: 'gone', workingDir: '/tmp/deleted-repo' }) };
     const plan = planRebootRestore(['gone'], persisted, () => false);
     expect(plan.restore).toEqual([]);
-    expect(plan.skipped).toEqual([{ sessionId: 'gone', reason: 'workspace-missing' }]);
+    expect(plan.skipped).toEqual([{ sessionId: 'gone', reason: 'workspace-missing', workingDir: '/tmp/deleted-repo' }]);
+  });
+
+  it('preserves owner and name on skipped entries and sets workingDir only for workspace-missing', () => {
+    const persisted = {
+      gone: persistedSession({ id: 'gone', name: 'deleted-app', owner: 'alice', workingDir: '/tmp/deleted-repo' }),
+      stopped: persistedSession({ id: 'stopped', name: 'ended-app', owner: 'bob', status: 'stopped' }),
+      unknown: persistedSession({
+        id: 'unknown',
+        name: 'codex-app',
+        owner: 'alice',
+        mode: 'codex',
+        workingDir: '/tmp/existing-codex',
+      }),
+      shell: persistedSession({
+        id: 'shell',
+        name: 'plain-shell',
+        owner: 'alice',
+        mode: 'shell',
+        workingDir: '/tmp/shell-dir',
+      }),
+    };
+    const plan = planRebootRestore(
+      ['gone', 'stopped', 'unknown', 'shell'],
+      persisted,
+      (dir) => dir !== '/tmp/deleted-repo',
+      new Map([['unknown', null]])
+    );
+    expect(plan.skipped).toEqual([
+      {
+        sessionId: 'gone',
+        name: 'deleted-app',
+        owner: 'alice',
+        workingDir: '/tmp/deleted-repo',
+        reason: 'workspace-missing',
+      },
+      { sessionId: 'stopped', name: 'ended-app', owner: 'bob', reason: 'intentionally-ended' },
+      { sessionId: 'unknown', name: 'codex-app', owner: 'alice', reason: 'conversation-unknown' },
+      { sessionId: 'shell', name: 'plain-shell', owner: 'alice', reason: 'unsupported-mode' },
+    ]);
   });
 
   it('is judged per session, not for the batch', () => {
@@ -379,6 +419,60 @@ describe('the plan the banner spends', () => {
     registry.set([entryFor('a'), entryFor('b')]);
     expect(registry.clear(all)).toBe(2);
     expect(registry.list(all)).toEqual([]);
+  });
+
+  it('stores, scopes, removes, clears, and expires skipped records alongside entries', () => {
+    const registry = new RebootRestoreRegistry();
+    registry.set(
+      [],
+      [
+        { sessionId: 'mine', owner: 'alice', workingDir: '/tmp/missing-a', reason: 'workspace-missing' },
+        { sessionId: 'theirs', owner: 'bob', workingDir: '/tmp/missing-b', reason: 'workspace-missing' },
+      ]
+    );
+    const asAlice = (owner: string | undefined) => owner === 'alice';
+    expect(registry.listSkipped(asAlice).map((item) => item.sessionId)).toEqual(['mine']);
+
+    registry.remove(['mine']);
+    expect(registry.listSkipped(all).map((item) => item.sessionId)).toEqual(['theirs']);
+
+    expect(registry.clear(asAlice)).toBe(0);
+    expect(registry.clear(all)).toBe(1);
+    expect(registry.listSkipped(all)).toEqual([]);
+
+    registry.set([], [{ sessionId: 'old', workingDir: '/tmp/old', reason: 'workspace-missing' }]);
+    const dayLater = Date.now() + 25 * HOUR;
+    const realNow = Date.now;
+    Date.now = () => dayLater;
+    try {
+      expect(registry.listSkipped(all)).toEqual([]);
+    } finally {
+      Date.now = realNow;
+    }
+  });
+
+  it('keeps skipped items alive even when entries are empty', () => {
+    const registry = new RebootRestoreRegistry();
+    registry.set([], [{ sessionId: 'only-skip', workingDir: '/tmp/missing', reason: 'workspace-missing' }]);
+    expect(registry.list(all)).toEqual([]);
+    expect(registry.listSkipped(all)).toEqual([
+      { sessionId: 'only-skip', workingDir: '/tmp/missing', reason: 'workspace-missing' },
+    ]);
+  });
+
+  it('copies skipped items so caller mutation does not alter the registry', () => {
+    const registry = new RebootRestoreRegistry();
+    const skipped = [{ sessionId: 'a', workingDir: '/tmp/a', reason: 'workspace-missing' as const }];
+    registry.set([], skipped);
+    skipped[0].workingDir = '/tmp/mutated';
+    expect(registry.listSkipped(all)[0].workingDir).toBe('/tmp/a');
+  });
+
+  it('keeps builtAt cleared after removing the last skipped item', () => {
+    const registry = new RebootRestoreRegistry();
+    registry.set([], [{ sessionId: 'a', workingDir: '/tmp/a', reason: 'workspace-missing' }]);
+    registry.remove(['a']);
+    expect(registry.listSkipped(all)).toEqual([]);
   });
 
   it('forgets a plan nobody took for a day', () => {
@@ -523,5 +617,24 @@ describe('the recovery construction path can create a resumed pane', () => {
 
     expect(session.owner).toBe('alice');
     expect(mux.getSessions()[0].owner).toBe('alice');
+  });
+
+  it('distinguishes actionable reboot skips from intentional stops, exits, and unsupported modes', () => {
+    expect(isActionableRebootSkip('workspace-missing')).toBe(true);
+    expect(isActionableRebootSkip('workspace-forbidden')).toBe(true);
+    expect(isActionableRebootSkip('conversation-unknown')).toBe(true);
+    expect(isActionableRebootSkip('unsupported-mode')).toBe(false);
+    expect(isActionableRebootSkip('no-working-dir')).toBe(true);
+    expect(isActionableRebootSkip('local-model-not-ready')).toBe(true);
+    expect(isActionableRebootSkip('intentionally-ended')).toBe(false);
+    expect(isActionableRebootSkip('agent-exited')).toBe(false);
+    expect(isActionableRebootSkip('not-running')).toBe(false);
+    expect(isActionableRebootSkip('no-persisted-record')).toBe(false);
+    expect(isActionableRebootSkip('remote-or-docker')).toBe(false);
+    expect(isActionableRebootSkip('respawn-blocked')).toBe(false);
+    expect(isActionableRebootSkip('adopted')).toBe(false);
+    expect(isActionableRebootSkip('already-live')).toBe(false);
+    expect(isActionableRebootSkip('capacity-reached')).toBe(false);
+    expect(isActionableRebootSkip('rebuild-failed')).toBe(false);
   });
 });

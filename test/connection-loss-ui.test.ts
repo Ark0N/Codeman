@@ -17,7 +17,7 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import vm from 'node:vm';
-import { describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 type LossInput = {
   isOnline?: boolean;
@@ -28,11 +28,12 @@ type LossInput = {
   nextRetryAt?: number | null;
   overlayDismissed?: boolean;
   retryPending?: boolean;
+  signedOut?: boolean;
 };
 
 type LossState = {
   mode: 'hidden' | 'banner' | 'overlay';
-  kind: 'connected' | 'connecting' | 'offline' | 'unreachable';
+  kind: 'connected' | 'connecting' | 'offline' | 'unreachable' | 'signed-out';
   title: string;
   detail: string;
   retryInSec: number | null;
@@ -167,5 +168,312 @@ describe('connection-loss UI policy', () => {
   it('tolerates an empty input', () => {
     const { compute } = loadPolicy();
     expect(compute({}).mode).toBe('hidden');
+  });
+
+  it('returns signed-out immediately when signedOut is true and disconnected', () => {
+    const { compute } = loadPolicy();
+    const banner = compute({
+      isOnline: true,
+      status: 'disconnected',
+      everLoaded: true,
+      downSince: T0,
+      now: T0,
+      signedOut: true,
+    });
+    expect(banner.mode).toBe('banner');
+    expect(banner.kind).toBe('signed-out');
+    expect(banner.title).toBe('Session expired');
+    expect(banner.detail).toBe('You have been signed out. Reload the page to sign in again.');
+    expect(banner.retryInSec).toBeNull();
+
+    const overlay = compute({
+      isOnline: true,
+      status: 'reconnecting',
+      everLoaded: false,
+      downSince: T0,
+      now: T0,
+      signedOut: true,
+    });
+    expect(overlay.mode).toBe('overlay');
+    expect(overlay.kind).toBe('signed-out');
+    expect(overlay.retryInSec).toBeNull();
+
+    // Still hidden if status is connected.
+    expect(compute({ isOnline: true, status: 'connected', signedOut: true }).mode).toBe('hidden');
+  });
+});
+
+class FakeProbeEventSource {
+  static CONNECTING = 0;
+  static OPEN = 1;
+  static CLOSED = 2;
+  static all: FakeProbeEventSource[] = [];
+  readyState = FakeProbeEventSource.CONNECTING;
+  closed = false;
+  onopen: (() => void) | null = null;
+  onerror: (() => void) | null = null;
+  constructor(public url: string) {
+    FakeProbeEventSource.all.push(this);
+  }
+  addEventListener() {}
+  removeEventListener() {}
+  close() {
+    this.closed = true;
+    this.readyState = FakeProbeEventSource.CLOSED;
+  }
+  open() {
+    this.readyState = FakeProbeEventSource.OPEN;
+    this.onopen?.();
+  }
+  fail() {
+    this.onerror?.();
+  }
+}
+
+type FakeElement = {
+  hidden: boolean;
+  textContent: string;
+  classList: { toggle: (cls: string, force?: boolean) => void };
+};
+
+function makeEl(): FakeElement {
+  return {
+    hidden: true,
+    textContent: '',
+    classList: { toggle: vi.fn() },
+  };
+}
+
+function loadAppHarness(fetchImpl: (url: string, init?: RequestInit) => Promise<{ status: number }>) {
+  const elements = new Map<string, FakeElement>([
+    ['offlineBanner', makeEl()],
+    ['offlineBannerText', makeEl()],
+    ['offlineBannerDetail', makeEl()],
+    ['offlineBannerRetry', makeEl()],
+    ['offlineOverlay', makeEl()],
+    ['offlineOverlayTitle', makeEl()],
+    ['offlineOverlayBody', makeEl()],
+    ['offlineOverlayHost', makeEl()],
+    ['offlineOverlayHints', makeEl()],
+    ['offlineOverlayRetry', makeEl()],
+    ['offlineOverlayStatus', makeEl()],
+  ]);
+  const reload = vi.fn();
+  const bodyToggle = vi.fn();
+  const windowStub: Record<string, unknown> = {
+    addEventListener: vi.fn(),
+    removeEventListener: vi.fn(),
+    location: { reload },
+  };
+  const read = (f: string) => readFileSync(resolve(import.meta.dirname, `../src/web/public/${f}`), 'utf8');
+  const fetchSpy = vi.fn(fetchImpl);
+  const context = vm.createContext({
+    console: { ...console, log: vi.fn(), debug: vi.fn(), warn: vi.fn(), error: vi.fn() },
+    performance: { now: () => 0 },
+    setInterval: () => 1,
+    clearInterval: () => {},
+    setTimeout: (fn: () => void, ms?: number) => globalThis.setTimeout(fn, ms),
+    clearTimeout: (id: ReturnType<typeof setTimeout>) => globalThis.clearTimeout(id),
+    HTMLCanvasElement: class {},
+    EventSource: FakeProbeEventSource,
+    URLSearchParams,
+    fetch: fetchSpy,
+    AbortController,
+    CodemanBase: { base: '', url: (p: string) => p },
+    navigator: { onLine: true },
+    location: { protocol: 'http:', host: 'codeman.test', pathname: '/', search: '', hash: '', reload },
+    document: {
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      body: { classList: { toggle: bodyToggle } },
+      documentElement: { dataset: {} },
+      getElementById: (id: string) => elements.get(id) ?? null,
+      querySelector: () => null,
+      querySelectorAll: () => [],
+    },
+    localStorage: { getItem: () => null, setItem: () => {}, removeItem: () => {} },
+    window: windowStub,
+    MobileDetection: { isTouchDevice: () => false, isHandheldDevice: () => false, getDeviceType: () => 'desktop' },
+  });
+  vm.runInContext(`${read('constants.js')}\n${read('app.js')}\nglobalThis.__CodemanApp = CodemanApp;`, context);
+  const CodemanApp = (context as unknown as { __CodemanApp: { prototype: object } }).__CodemanApp;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const app = Object.create(CodemanApp.prototype) as Record<string, any>;
+  app._clientId = 'client-1';
+  app.activeSessionId = null;
+  app.reconnectAttempts = 0;
+  app.maxReconnectAttempts = 10;
+  app.sseReconnectTimeout = null;
+  app._sseListenerCleanup = null;
+  app._sseStaleWatchdog = null;
+  app._sseConnectTimeout = null;
+  app._sseConnectTimeoutMs = 15000;
+  app._sseLastMessageAt = 0;
+  app._nextSseRetryAt = null;
+  app._connDownSince = null;
+  app._initGeneration = 1;
+  app._offlineOverlayDismissed = false;
+  app._offlineRetryPending = false;
+  app._offlineUiTicker = null;
+  app._lastOfflineUiKey = '';
+  app._signedOut = false;
+  app._sseAuthProbeInFlight = false;
+  app._connectionStatus = 'connected';
+  app.isOnline = true;
+  app.eventSource = null;
+  app.$ = (id: string) => elements.get(id) ?? null;
+  app._updateConnectionIndicator = vi.fn();
+  app._redeliverSweep = vi.fn();
+  return { app, elements, fetchSpy, reload, bodyToggle };
+}
+
+async function flushMicrotasks() {
+  await Promise.resolve();
+  await Promise.resolve();
+  await Promise.resolve();
+}
+
+describe('SSE failure 401 probe and signed-out UI', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    FakeProbeEventSource.all = [];
+  });
+  afterEach(() => {
+    vi.clearAllTimers();
+    vi.useRealTimers();
+  });
+
+  it('probes /api/status with X-Requested-With on SSE failure and switches banner to signed-out on 401', async () => {
+    const { app, elements, fetchSpy, reload } = loadAppHarness(async () => ({ status: 401 }));
+    app.connectSSE();
+    FakeProbeEventSource.all[0].fail();
+
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    expect(fetchSpy).toHaveBeenCalledWith(
+      '/api/status',
+      expect.objectContaining({ headers: { 'X-Requested-With': 'fetch' } })
+    );
+
+    await flushMicrotasks();
+
+    expect(app._signedOut).toBe(true);
+    expect(app.sseReconnectTimeout).toBeNull();
+    expect(app._nextSseRetryAt).toBeNull();
+    expect(elements.get('offlineBanner')!.hidden).toBe(false);
+    expect(elements.get('offlineBannerText')!.textContent).toBe('Session expired');
+    expect(elements.get('offlineBannerDetail')!.textContent).toBe(
+      'You have been signed out. Reload the page to sign in again.'
+    );
+    expect(elements.get('offlineBannerRetry')!.textContent).toBe('Reload to sign in');
+
+    // No reconnect fires even after backoff expires.
+    vi.advanceTimersByTime(60_000);
+    expect(FakeProbeEventSource.all).toHaveLength(1);
+
+    // Calling connectSSE() directly while signed out stays stopped.
+    app.connectSSE();
+    expect(FakeProbeEventSource.all).toHaveLength(1);
+
+    // Action button reloads the page instead of retrying SSE.
+    app.retryConnection();
+    expect(reload).toHaveBeenCalledTimes(1);
+  });
+
+  it('shows signed-out overlay without network hints when no server state has loaded yet', async () => {
+    const { app, elements } = loadAppHarness(async () => ({ status: 401 }));
+    app._initGeneration = 0;
+    app.connectSSE();
+    FakeProbeEventSource.all[0].fail();
+    await flushMicrotasks();
+
+    expect(elements.get('offlineOverlay')!.hidden).toBe(false);
+    expect(elements.get('offlineOverlayTitle')!.textContent).toBe('Session expired');
+    expect(elements.get('offlineOverlayBody')!.textContent).toBe(
+      'You have been signed out. Reload the page to sign in again.'
+    );
+    expect(elements.get('offlineOverlayRetry')!.textContent).toBe('Reload to sign in');
+    expect(elements.get('offlineOverlayHints')!.hidden).toBe(true);
+    expect(elements.get('offlineOverlayStatus')!.textContent).toBe('');
+  });
+
+  it('keeps normal reconnect UI when the probe returns a non-401 status', async () => {
+    const { app, elements, reload } = loadAppHarness(async () => ({ status: 503 }));
+    app.connectSSE();
+    FakeProbeEventSource.all[0].fail();
+    await flushMicrotasks();
+
+    expect(app._signedOut).toBe(false);
+    expect(app.sseReconnectTimeout).not.toBeNull();
+
+    // Advance past grace window and confirm normal unreachable banner + Retry now label.
+    app._connDownSince = Date.now() - 3000;
+    app._updateConnectionLossUi();
+    expect(elements.get('offlineBanner')!.hidden).toBe(false);
+    expect(elements.get('offlineBannerText')!.textContent).toBe("Can't reach the Codeman server");
+    expect(elements.get('offlineBannerRetry')!.textContent).toBe('Retry now');
+    expect(reload).not.toHaveBeenCalled();
+  });
+
+  it('guards against duplicate in-flight probes on repeated SSE failures', async () => {
+    let resolveProbe!: (v: { status: number }) => void;
+    const { app, fetchSpy } = loadAppHarness(
+      () =>
+        new Promise<{ status: number }>((resolve) => {
+          resolveProbe = resolve;
+        })
+    );
+    app.connectSSE();
+    FakeProbeEventSource.all[0].fail();
+    vi.advanceTimersByTime(200); // second SSE attempt starts while first probe is still in flight
+    FakeProbeEventSource.all[1].fail();
+
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+
+    resolveProbe({ status: 503 });
+    await flushMicrotasks();
+    expect(app._sseAuthProbeInFlight).toBe(false);
+  });
+
+  it('gives up on a probe that is never answered, so the next SSE failure can probe again', async () => {
+    const { app, fetchSpy } = loadAppHarness(
+      (_url, init) =>
+        new Promise((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => reject(new Error('aborted')));
+        })
+    );
+    app._connectionStatus = 'reconnecting';
+    app._probeSseAuthFailure();
+    await vi.advanceTimersByTimeAsync(9_000);
+    expect(app._sseAuthProbeInFlight).toBe(true);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(app._sseAuthProbeInFlight).toBe(false);
+    expect(app._signedOut).toBe(false);
+
+    fetchSpy.mockResolvedValueOnce({ status: 401 });
+    app._probeSseAuthFailure();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(app._signedOut).toBe(true);
+  });
+
+  it('resets signed-out state when SSE opens cleanly', () => {
+    const { app, elements } = loadAppHarness(async () => ({ status: 200 }));
+    app.connectSSE();
+    const es = FakeProbeEventSource.all[0];
+    app._markSignedOut();
+    expect(elements.get('offlineBanner')!.hidden).toBe(false);
+    expect(elements.get('offlineBannerRetry')!.textContent).toBe('Reload to sign in');
+    app._sseAuthProbeInFlight = true;
+    es.open();
+
+    expect(app._signedOut).toBe(false);
+    expect(app._sseAuthProbeInFlight).toBe(false);
+    expect(elements.get('offlineBanner')!.hidden).toBe(true);
+
+    // On a later unreachable outage, the banner renders the normal retry label again.
+    app._connectionStatus = 'reconnecting';
+    app._connDownSince = Date.now() - 3000;
+    app._lastOfflineUiKey = '';
+    app._updateConnectionLossUi();
+    expect(elements.get('offlineBannerRetry')!.textContent).toBe('Retry now');
   });
 });

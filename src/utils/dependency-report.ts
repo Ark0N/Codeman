@@ -14,6 +14,7 @@ import { columnWidths, padStyled } from '../cli-style.js';
 import type { ProbeEnvironment, ToolCategory } from '../config/dependency-registry.js';
 import { VERSION_UNPARSED_REASON, type ToolResult, type ToolStatus } from './dependency-checker.js';
 import type { OfficeConverterVerdict } from '../office-converter-runtime.js';
+import type { TmuxInventory } from './tmux-inventory.js';
 
 const CATEGORY_ORDER: ToolCategory[] = ['core', 'office', 'other'];
 
@@ -125,9 +126,14 @@ export interface DependencyReportJson {
   platform: { environment: ProbeEnvironment };
   summary: { ok: number; requiredMissing: number; optionalMissing: number; exitCode: number };
   tools: ToolResult[];
+  tmux?: TmuxInventory;
 }
 
-export function renderJson(results: ToolResult[], environment: ProbeEnvironment): DependencyReportJson {
+export function renderJson(
+  results: ToolResult[],
+  environment: ProbeEnvironment,
+  tmux?: TmuxInventory
+): DependencyReportJson {
   const byStatus = (s: ToolStatus) => results.filter((r) => r.status === s).length;
   return {
     platform: { environment },
@@ -138,5 +144,6 @@ export function renderJson(results: ToolResult[], environment: ProbeEnvironment)
       exitCode: computeExitCode(results),
     },
     tools: results,
+    ...(tmux ? { tmux } : {}),
   };
 }

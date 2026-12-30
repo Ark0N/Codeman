@@ -10,6 +10,7 @@
  *
  * Port: ephemeral (`new WebServer(0, …)`, read back through `boundPort`)
  */
+import http from 'node:http';
 import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach, vi } from 'vitest';
 import { WebServer } from '../src/web/server.js';
 import { TmuxManager } from '../src/tmux-manager.js';
@@ -24,6 +25,20 @@ vi.spyOn(TmuxManager, 'isTmuxAvailable').mockReturnValue(true);
 
 function basicAuthHeader(user: string, pass: string): string {
   return 'Basic ' + Buffer.from(`${user}:${pass}`).toString('base64');
+}
+
+/** Use node:http so Sec-Fetch-Mode is sent verbatim (undici fetch forces `cors`). */
+function rawHttpGet(
+  urlStr: string,
+  headers: Record<string, string> = {}
+): Promise<{ status: number; headers: http.IncomingHttpHeaders }> {
+  return new Promise((resolve, reject) => {
+    const req = http.get(urlStr, { headers }, (res) => {
+      res.resume();
+      res.on('end', () => resolve({ status: res.statusCode ?? 0, headers: res.headers }));
+    });
+    req.on('error', reject);
+  });
 }
 
 async function startAuthServer(): Promise<{ server: WebServer; baseUrl: string }> {
@@ -247,13 +262,23 @@ describe('Auth Security', () => {
 
     it('should not count requests without credentials (restart with a tab open)', async () => {
       // After a restart the open tab's background requests carry only a dead cookie.
+      // Node fetch() sends Sec-Fetch-Mode: cors, so WWW-Authenticate is suppressed
+      // to avoid repeated browser Basic Auth prompts.
       for (let i = 0; i < AUTH_FAILURE_MAX * 3; i++) {
         const res = await fetch(`${rateBaseUrl}/api/status`, {
           headers: { Cookie: 'codeman_session=stale-from-before-restart' },
         });
         expect(res.status).toBe(401);
-        expect(res.headers.get('www-authenticate')).toBe('Basic realm="Codeman"');
+        expect(res.headers.get('www-authenticate')).toBeNull();
       }
+
+      // A top-level browser navigation still receives the Basic challenge.
+      const nav = await rawHttpGet(`${rateBaseUrl}/`, {
+        Cookie: 'codeman_session=stale-from-before-restart',
+        'Sec-Fetch-Mode': 'navigate',
+      });
+      expect(nav.status).toBe(401);
+      expect(nav.headers['www-authenticate']).toBe('Basic realm="Codeman"');
 
       // None of them were guesses: the wrong-password bucket is still empty.
       await exhaustAuthFailures(rateBaseUrl, 'cod-no-creds');
@@ -262,10 +287,15 @@ describe('Auth Security', () => {
     it('should keep challenging requests without credentials during lockout', async () => {
       await exhaustAuthFailures(rateBaseUrl, 'cod-challenge');
 
-      // A 429 never makes a browser show its login dialog; a 401 challenge does.
-      const res = await fetch(`${rateBaseUrl}/api/status`);
-      expect(res.status).toBe(401);
-      expect(res.headers.get('www-authenticate')).toBe('Basic realm="Codeman"');
+      // A 429 never makes a browser show its login dialog; a 401 navigation challenge does.
+      const nav = await rawHttpGet(`${rateBaseUrl}/`, { 'Sec-Fetch-Mode': 'navigate' });
+      expect(nav.status).toBe(401);
+      expect(nav.headers['www-authenticate']).toBe('Basic realm="Codeman"');
+
+      // Background fetch requests still return 401 without WWW-Authenticate during lockout.
+      const bg = await fetch(`${rateBaseUrl}/api/status`);
+      expect(bg.status).toBe(401);
+      expect(bg.headers.get('www-authenticate')).toBeNull();
 
       const wrong = await fetch(`${rateBaseUrl}/api/status`, {
         headers: { Authorization: basicAuthHeader(TEST_USER, 'still-wrong') },

@@ -150,7 +150,9 @@ Object.assign(CodemanApp.prototype, {
     if (!state || !state.sessionId) return;
     const sessionId = state.sessionId;
     try {
-      const res = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}/reachability${force ? '?force=1' : ''}`);
+      const res = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}/reachability${force ? '?force=1' : ''}`, {
+        headers: { 'X-Requested-With': 'fetch' },
+      });
       const data = await res.json();
       if (!data.success) return;
       // The tab may have changed while this was in flight.

@@ -61,7 +61,16 @@ payload return `{ "success": true, "data": {} }`.
 
 ⚠️ **A `401` is not an envelope.** Authentication is rejected
 in a request hook, before any handler runs, and it replies with the bare string
-`Unauthorized` plus `WWW-Authenticate: Basic realm="Codeman"` (on the hook path it is
+`Unauthorized`. It carries `WWW-Authenticate: Basic realm="Codeman"` unless the
+request has a `Sec-Fetch-Mode` other than `navigate`, a non-empty
+`X-Requested-With`, or an `Accept` containing `text/event-stream`. So top-level
+navigations and clients that send none of these headers, such as curl, get the
+challenge; browser background requests do not, and neither does Node's built-in
+`fetch`, which sends `Sec-Fetch-Mode: cors`: send credentials with the first
+request there. (On plain HTTP LAN origins, where browsers omit `Sec-Fetch-Mode`,
+Codeman's page sends `X-Requested-With: fetch` from `_api()`, its polling and boot
+calls, queued-input retries and the crash-diagnostics heartbeat; its remaining direct `fetch()` calls
+do not. On the hook path the body is
 `Unauthorized: hook secret required`, without that header). With trusted-proxy sign-in on (experimental,
 see [Authentication](#authentication)) the same hook has more plain-text replies: a `401`
 without `WWW-Authenticate`, a `403` and a `503` for a refused proxy identity, and a `403`
@@ -1577,22 +1586,34 @@ drops it and the offer is gone; the conversations themselves are unaffected,
 since they live in the CLI's own transcript store and stay reachable from the
 Resume list. A plan nobody spends expires after 24 hours.
 
-- `GET /api/v1/reboot-restore` → `{ sessions: RestorableSession[],
-  scrollbackRestored: false }`, ownership-scoped in multi-user mode.
-  `RestorableSession`: `{ id, name?, workingDir, mode, owner? }`. The persisted
-  record itself is never sent. `scrollbackRestored` is always `false` and exists
-  so a client states it: a restored session is a NEW pane, so the conversation
-  continues and the terminal history does not.
+- `GET /api/v1/reboot-restore` -> `{ sessions: RestorableSession[],
+  skipped: SkippedRebootSession[], scrollbackRestored: false }`, ownership-scoped
+  in multi-user mode. Entries whose session id or conversation id matches a live
+  session's current `claudeSessionId` (which already reflects its resume id or
+  chain tail and updates on `/clear`) are dropped from the registry on read.
+  Superseded ids from `claudeSessionChain` or launch-time resume fields are not
+  treated as live. `RestorableSession`: `{ id, name?, workingDir, mode, owner? }`.
+  `SkippedRebootSession`: `{ id, name?, reason, workingDir? }` for actionable
+  boot-time rejections from the planner (`workspace-missing`,
+  `conversation-unknown`, `no-working-dir`; `workingDir` is included only for
+  `workspace-missing`, and `unsupported-mode` is excluded because plain shell
+  and unsupported CLIs are expected). `workspace-forbidden` and
+  `local-model-not-ready` are produced only by `POST /api/v1/reboot-restore/restore`,
+  never at boot. The persisted record itself is never sent. `scrollbackRestored`
+  is always `false` and exists so a client states it: a restored session is a NEW
+  pane, so the conversation continues and the terminal history does not.
 - `POST /api/v1/reboot-restore/restore` with `{ sessionIds?: string[] }` (omit
-  to restore everything the caller can see) → `{ restored: RestorableSession[],
-  skipped: { sessionId, reason }[] }`. `reason` is one of `workspace-missing`
+  to restore everything the caller can see) -> `{ restored: RestorableSession[],
+  skipped: { sessionId, reason, workingDir? }[] }`. `reason` is one of `workspace-missing`
   (the directory is gone, is no longer a directory, or sits on a mount that did
-  not answer a bounded probe; the entry stays on offer), `workspace-forbidden` (in multi-user mode it is
+  not answer a bounded probe; includes `workingDir` and stays on offer), `workspace-forbidden` (in multi-user mode it is
   outside the workspace of the user the session belongs to, re-checked against
-  that owner's current grant rather than the caller's), `already-live` (the conversation is already
-  open, typically resumed by hand from the Resume list), `capacity-reached`
-  (the global or per-user session cap), or `rebuild-failed` (the agent would not
-  start, most often a CLI binary missing from the server's PATH).
+  that owner's current grant rather than the caller's), `local-model-not-ready`
+  (the session ran on a local model whose runtime cannot be started right now),
+  `already-live` (the conversation is already open, typically resumed by hand
+  from the Resume list), `capacity-reached` (the global or per-user session
+  cap), or `rebuild-failed` (the agent would not start, most often a CLI binary
+  missing from the server's PATH).
   `409 CONFLICT` when that caller already has a restore running. Entries are
   removed from the plan before any pane is built, so a double-click cannot put
   two panes on one conversation; anything that never became a pane goes back on
@@ -2015,6 +2036,22 @@ Only replies from `allowedUserIds`, in `guildId`, inside a thread the bridge cre
 ## Diagnostics
 
 `GET /api/doctor[?category=core|office|other]` returns the `codeman doctor --json` report (`platform`, `summary`, `tools[]` with `status` `ok` \| `missing` \| `outdated` \| `skipped` \| `error`, `version`, `path`, `installHint`). A LibreOffice that answers `--version` is also given a test conversion; when no PDF comes out (LibreOffice exits 0 on a failed conversion) its row is `error` with the reason in `reason`. The probe engine is synchronous, so it runs in a child process of the same entry script, never on the server's event loop (30 s timeout). It names install paths and versions, so it is admin only in multi-user mode (`403`). `400` for an unknown category, `500` if the child produces no report.
+
+When doctor finds an installed agent CLI that the Codeman service cannot resolve, its row has status `error`, the installed `path`, a `reason`, and an `installHint`. If doctor cannot determine the service environment, it uses its own environment for the result. The login shell lookups this needs share 5 s; a CLI left over after that is judged by doctor's own environment as well.
+
+When the report includes an installed tmux, `tmux.client` describes the executable on
+`PATH` and its full version. `tmux.destinationSocket` and `tmux.destinationClient`
+identify the socket and executable for new sessions, including when the socket is idle.
+Client details include the resolved `path`, `version`, and, when available, `modifiedAt`
+and `buildDate`. A sibling `tmux.build.json` can provide the build date in its `builtAt` field.
+
+`tmux.servers[]` reports the configured socket and checks up to 64 other named sockets in
+the same local tmux socket directory. Each entry has a `socket` and a `status` of
+`running`, `not running`, or `unavailable`. Other sockets confirmed to have no server
+are omitted. Running entries include `version`, `pid`, and `paneCount`. They include
+`startedAt` and the server's `binary` details when available. `versionMismatch: true`
+means the running version differs from the installed client. The probes are read-only
+and the runtime report preserves the dependency check's exit code.
 
 ## Local model
 

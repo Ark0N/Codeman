@@ -16,15 +16,30 @@
 Object.assign(CodemanApp.prototype, {
   /**
    * Send a JSON API request. Handles Content-Type, JSON serialization, and error swallowing.
+   * Sends X-Requested-With: fetch so plain HTTP LAN servers can suppress Basic Auth prompts.
    * @param {string} path - API path (e.g., '/api/sessions/123/input')
-   * @param {object} [opts] - { method, body, signal }
+   * @param {object} [opts] - { method, body, signal, headers }
    * @returns {Promise<Response|null>} Response or null on error
    */
   async _api(path, opts = {}) {
-    const { method = 'GET', body, signal } = opts;
-    const fetchOpts = { method, signal };
+    const { method = 'GET', body, signal, headers: extraHeaders } = opts;
+    const headers = { 'X-Requested-With': 'fetch' };
+    if (extraHeaders) {
+      if (typeof Headers !== 'undefined' && extraHeaders instanceof Headers) {
+        extraHeaders.forEach((value, key) => {
+          headers[key] = value;
+        });
+      } else if (Array.isArray(extraHeaders)) {
+        for (const [key, value] of extraHeaders) headers[key] = value;
+      } else {
+        Object.assign(headers, extraHeaders);
+      }
+    }
+    const fetchOpts = { method, signal, headers };
     if (body !== undefined) {
-      fetchOpts.headers = { 'Content-Type': 'application/json' };
+      if (!Object.keys(headers).some((key) => key.toLowerCase() === 'content-type')) {
+        headers['Content-Type'] = 'application/json';
+      }
       fetchOpts.body = JSON.stringify(body);
     }
     try {

@@ -30,8 +30,11 @@ no bearer token and no login endpoint for session control. The hook-secret bypas
 (`X-Codeman-Hook-Secret`) covers `POST /api/hook-event` and `POST /api/status-telemetry`
 only and can never drive a session.
 
-**The 401 is plain text.** It is the literal body `Unauthorized` with a
-`WWW-Authenticate: Basic realm="Codeman"` header, not the JSON envelope, so `jq` dies
+**The 401 is plain text.** It is the literal body `Unauthorized`, with a
+`WWW-Authenticate: Basic realm="Codeman"` header on top-level navigations and
+clients that send none of these headers, such as curl (plain `401` without it on requests
+with a non-`navigate` `Sec-Fetch-Mode`, non-empty `X-Requested-With`, or `Accept`
+containing `text/event-stream`), not the JSON envelope, so `jq` dies
 with a parse error and `.errorCode` is simply absent (see
 [symptom 6](#6-jq-parse-error-instead-of-an-errorcode)). Ten failed attempts from one
 IP then get a plain-text `429 Too Many Requests` with `Retry-After`, decaying over 15
@@ -129,7 +132,8 @@ Every JSON response: `{"success":true,"data":…}` or
 
 ⚠️ **The guards that run before any handler answer in PLAIN TEXT, not this envelope**,
 so `jq` reports a parse error and `.errorCode` is simply absent. All of them:
-`401 Unauthorized` (Basic auth, carries `WWW-Authenticate`), `401 Unauthorized: hook
+`401 Unauthorized` (Basic auth; carries `WWW-Authenticate` on navigations and
+for clients like curl, omitted on browser background requests), `401 Unauthorized: hook
 secret required`, `403 Forbidden: host not allowed` (Host allowlist), `403 Forbidden:
 cross-site request blocked` (Origin/CSRF guard), the auth rate limiter's
 `429 Too Many Requests` (with `Retry-After`; distinct from the JSON `RATE_LIMITED`
