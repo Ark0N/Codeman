@@ -2,4 +2,4 @@
 "aicodeman": patch
 ---
 
-Keep `_lastResizeDims.cols` in sync when the server confirms the terminal's own width after a stale earlier report and refit, preventing the next layout tick from falsely detecting a size change and clearing the screen.
+A newly opened terminal no longer goes blank when nothing about its size has changed. A new pane first reports 120 columns, and Codeman could keep that number after the terminal was back at its own width, so the next layout check took it for a resize and cleared the screen with no redraw to follow.
