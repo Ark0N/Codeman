@@ -830,7 +830,31 @@ describe('Markdown preview :line suffixes and trailing-slash folder links', () =
       vm.runInNewContext(publicFile(name), { module: mod, exports: mod.exports, window: dom.window });
       return mod.exports;
     };
-    const fetchMock = vi.fn(async (url: string) => {
+    const folderCalls: string[] = [];
+    const folderFailures = new Set<string>();
+    const fetchMock = vi.fn(async (url: string, init?: { body?: string }) => {
+      if (url.endsWith('/folders')) {
+        const folderPath = JSON.parse(init?.body || '{}').path as string;
+        folderCalls.push(folderPath);
+        if (folderFailures.has(folderPath)) {
+          return {
+            ok: false,
+            status: 404,
+            json: async () => ({ success: false, error: 'Folder not found' }),
+            text: async () => '',
+          };
+        }
+        return jsonResponse({
+          success: true,
+          data: {
+            folderId: 'fld_1',
+            path: folderPath,
+            files: [{ name: 'a.md', extension: 'md', attachmentType: 'text', size: 12, mtimeMs: 1 }],
+            folders: [],
+            truncated: false,
+          },
+        });
+      }
       const path = decodeURIComponent(new URL(url, 'http://x').searchParams.get('path') || '');
       const content =
         path === 'docs/README.md' ? 'Open [note](./note.md:12:3), [sub](sub/), and [out](/tmp/out/).\n' : '# Note\n';
@@ -852,6 +876,7 @@ describe('Markdown preview :line suffixes and trailing-slash folder links', () =
       clearTimeout,
       requestAnimationFrame: vi.fn(),
       HTMLCanvasElement: class HTMLCanvasElement {},
+      CodemanBase: { url: (p: string) => p },
       document,
       NodeFilter: dom.window.NodeFilter,
       localStorage: { length: 0, key: vi.fn(), getItem: () => null, setItem: vi.fn(), removeItem: vi.fn() },
@@ -872,30 +897,67 @@ describe('Markdown preview :line suffixes and trailing-slash folder links', () =
     );
     const CodemanApp = (context as { __CodemanApp: { prototype: object } }).__CodemanApp;
     mountPreviewDom();
+    document.body.insertAdjacentHTML(
+      'beforeend',
+      `<div id="folderGridOverlay">
+        <span id="folderGridTitle"></span>
+        <button id="folderGridUpBtn"></button>
+        <div id="folderGridFolders"></div>
+        <div id="folderGridBody"></div>
+        <div id="folderGridFooter"></div>
+      </div>`
+    );
     const shipped = Object.create(CodemanApp.prototype) as Record<string, any>;
     shipped.$ = (id: string) => document.getElementById(id);
     shipped.sessions = new Map([['s1', { workingDir: '/home/alice/repo' }]]);
     shipped.filePreviewContent = '';
     shipped.formatFileSize = (n: number) => `${n} B`;
+    shipped.showToast = vi.fn();
+    shipped._resetFilePreviewEdit = () => {};
     shipped._recordFilePreviewHistory = () => {};
     shipped._bindFilePreviewChrome = () => {};
     shipped._applyFilePreviewExpanded = () => {};
     shipped._updateFolderPreviewNav = () => {};
-    shipped.openFolderGrid = vi.fn();
+    shipped._updateFilePreviewHistoryNav = () => {};
 
-    await shipped.openFilePreview('docs/README.md', 's1');
+    const previewOverlay = document.getElementById('filePreviewOverlay')!;
+    const gridOverlay = document.getElementById('folderGridOverlay')!;
+    const gridTitle = document.getElementById('folderGridTitle')!;
     const byText = (label: string) =>
       Array.from(document.querySelectorAll<HTMLAnchorElement>('#filePreviewBody a.rv-path')).find(
         (a) => a.textContent === label
       )!;
 
-    byText('sub').dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true, cancelable: true }));
-    byText('out').dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true, cancelable: true }));
-    expect(shipped.openFolderGrid.mock.calls).toEqual([
-      ['/home/alice/repo/docs/sub', 's1'],
-      ['/tmp/out', 's1'],
-    ]);
+    await shipped.openFilePreview('docs/README.md', 's1');
+    expect(previewOverlay.classList.contains('visible')).toBe(true);
 
+    // Dashboard: opening a folder link shows the grid and closes the preview underneath.
+    byText('sub').dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true, cancelable: true }));
+    await vi.waitFor(() => expect(gridOverlay.classList.contains('visible')).toBe(true));
+    expect(previewOverlay.classList.contains('visible')).toBe(false);
+    expect(gridTitle.textContent).toBe('/home/alice/repo/docs/sub');
+
+    // Failed folder listing: preview stays open and an error toast is shown.
+    shipped.closeFolderGrid();
+    await shipped.openFilePreview('docs/README.md', 's1');
+    expect(previewOverlay.classList.contains('visible')).toBe(true);
+    folderFailures.add('/home/alice/repo/docs/sub');
+    byText('sub').dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true, cancelable: true }));
+    await vi.waitFor(() => expect(shipped.showToast).toHaveBeenCalled());
+    expect(previewOverlay.classList.contains('visible')).toBe(true);
+    expect(gridOverlay.classList.contains('visible')).toBe(false);
+    expect(shipped.showToast).toHaveBeenCalledWith(expect.stringContaining('Folder not found'), 'error');
+
+    // File preview tab: the preview stays open while the grid opens over it.
+    shipped.isFilePreviewPage = true;
+    byText('out').dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true, cancelable: true }));
+    await vi.waitFor(() => expect(gridOverlay.classList.contains('visible')).toBe(true));
+    expect(previewOverlay.classList.contains('visible')).toBe(true);
+    expect(gridTitle.textContent).toBe('/tmp/out');
+
+    expect(folderCalls).toEqual(['/home/alice/repo/docs/sub', '/home/alice/repo/docs/sub', '/tmp/out']);
+
+    shipped.isFilePreviewPage = false;
     byText('note').dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true, cancelable: true }));
     await new Promise((r) => setTimeout(r, 20));
     expect(fetchMock.mock.calls.some(([url]) => url.includes('/file-content?path=docs%2Fnote.md'))).toBe(true);

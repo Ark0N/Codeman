@@ -4793,6 +4793,7 @@ Object.assign(CodemanApp.prototype, {
       this.showToast(`Cannot open folder ${folderPath}: ${reason}`, 'error');
       return;
     }
+    if (!this.isFilePreviewPage && this.$('filePreviewOverlay')?.classList.contains('visible')) this.closeFilePreview();
     this.folderGrid = { sessionId, ...result.data, index: null };
     this._renderFolderGrid();
     overlay.classList.add('visible');
