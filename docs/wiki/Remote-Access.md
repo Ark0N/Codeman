@@ -271,14 +271,14 @@ Notes and current limits:
 The first browser navigation prompts for HTTP Basic credentials. On success the server
 issues a `codeman_session` cookie with a 24-hour idle lifetime. Active sign-ins
 survive a restart in `auth-sessions.json` (mode `0600` in the instance data directory).
-When a sign-in expires or is revoked, the next unauthenticated API call pauses browser
-updates and offers **Reload to sign in**. Ten failed password attempts from one IP
+Revocation ends the sign-in's terminal and event streams. An unauthenticated API call
+pauses browser updates and offers **Reload to sign in**. A browser signed in with the HTTP Basic password dialog signs back in automatically until you close the browser or change the password. Ten failed password attempts from one IP
 produce a `429` with a 15-minute decay. A request with no credentials does not count
 toward that limit.
 
 Use the Tunnel panel or **App Settings > System > Browser sign-ins** to manage these
 sessions. On the host, `codeman auth list` shows session IDs and
-`codeman auth revoke [id]` revokes one ID, or all sessions when no ID is given.
+`codeman auth revoke` requires an ID, `--user <name>`, or `--all`.
 The commands are experimental and use the same data directory as the web process.
 [API reference](https://github.com/Ark0N/Codeman/blob/master/docs/api-reference.md#experimental-browser-session-management).
 

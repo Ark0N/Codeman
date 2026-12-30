@@ -1466,7 +1466,7 @@ authCmd
 
 authCmd
   .command('revoke [id]')
-  .description('Revoke a session ID, or all sessions when no ID is given')
+  .description('Revoke browser sign-ins by ID, --user <name>, or --all')
   .option('--all', 'Revoke all auth sessions')
   .option('--user <name>', 'Revoke all sessions for one multi-user account')
   .option('--json', 'Output as JSON')
@@ -1474,14 +1474,23 @@ authCmd
     const { AuthSessionIdSchema, revokePersistedAuthSessions } = await import('./web/auth-session-store.js');
     const { isValidUsername, normalizeUsername } = await import('./user-store.js');
     const username = options.user === undefined ? undefined : normalizeUsername(options.user);
-    if (Number(id !== undefined) + Number(!!options.all) + Number(username !== undefined) > 1) {
-      throw new Error('Choose one of a session ID, --all, or --user.');
+    if (Number(id !== undefined) + Number(!!options.all) + Number(username !== undefined) !== 1) {
+      console.error('Usage: codeman auth revoke <id> | --user <name> | --all [--json]. Choose exactly one target.');
+      process.exitCode = 4;
+      return;
     }
     if (id !== undefined && !AuthSessionIdSchema.safeParse(id).success) {
       throw new Error('Use a session ID from codeman auth list.');
     }
     if (username !== undefined && !isValidUsername(username)) throw new Error('Invalid username.');
-    const result = revokePersistedAuthSessions({ sessionId: id?.toLowerCase(), username });
+    let result: ReturnType<typeof revokePersistedAuthSessions>;
+    try {
+      result = revokePersistedAuthSessions({ sessionId: id?.toLowerCase(), username });
+    } catch (error) {
+      console.error(`Could not persist session revocation: ${getErrorMessage(error)}`);
+      process.exitCode = 1;
+      return;
+    }
     if (options.json) {
       console.log(JSON.stringify(result));
     } else if (id && result.revoked === 0) {

@@ -1492,21 +1492,24 @@ Tests: `test/mobile-prompt-composer.test.ts` (in the CI gate, deliberately not u
 
 ### Persistent browser sessions
 
-`PersistentAuthSessionStore` in `src/web/auth-session-store.ts` writes
+`PersistentAuthSessionStore` writes SHA-256 token digests to
 `dataPath('auth-sessions.json')` through a mode `0600` temporary file and an
-atomic rename. The server and `codeman auth revoke [id]` take a short exclusive
-file lock around read-modify-write. If an interrupted writer leaves
-`auth-sessions.json.lock` behind, remove that lock only after stopping the web
-process and any running `codeman auth` commands. Each cookie lookup checks the
-file identity and timestamps. A touch flush or shutdown reloads the snapshot
-under the lock before writing, so it preserves revocations. Access timestamps
-are batched once a minute and flushed during normal shutdown.
+atomic rename. The server and `codeman auth revoke` hold an exclusive lock
+around read-modify-write. A lock whose owner process has exited is recovered
+automatically. A legacy regular lockfile is recovered after 30 seconds.
+Each cookie lookup checks the file identity and timestamps. A touch flush or
+shutdown reloads the snapshot under the lock before writing, so it preserves
+external revocations. Access timestamps are batched once a minute and flushed
+during normal shutdown.
 
 A single-user credential change replaces the saved snapshot. Multi-user
 validation compares the saved password digest and reads the account's current
-role on every authenticated request. File routes block the session snapshot
-and temporary files. The experimental API and `codeman auth list` project
-allowlisted metadata and opaque session IDs.
+role on every authenticated request. Self-service password changes register
+the new digest for the caller's cookie before writing the user store. Live
+cookie-authenticated terminal sockets and event streams close when their digest
+is removed or its account password changes. File routes block the session
+snapshot and temporary files. The session list API and `codeman auth list`
+show allowlisted metadata and opaque session IDs.
 
 ## Performance and limits
 

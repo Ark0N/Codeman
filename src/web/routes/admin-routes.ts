@@ -154,7 +154,7 @@ export function registerAdminRoutes(
       // cookie snapshots role, so a stale cookie could otherwise retain old privileges
       // (a demoted admin staying admin). Idempotent, affects only the target, and
       // forces a re-auth that re-snapshots the new record.
-      revokeUserSessions(ctx.authSessions, user.username);
+      revokeUserSessions(ctx.authSessions, user.username, undefined, false);
       audit(req, 'user.update', user.username, parsed.data);
       ctx.broadcast(SseEvent.AdminUsersChanged, {});
       return { success: true, data: { user: toPublicUser(user) } };
@@ -173,7 +173,7 @@ export function registerAdminRoutes(
     const oneTime = generateOneTimePassword();
     try {
       await setPassword(username, oneTime, { mustChangePassword: true });
-      revokeUserSessions(ctx.authSessions, username);
+      revokeUserSessions(ctx.authSessions, username, undefined, false);
       audit(req, 'user.reset-password', username);
       ctx.broadcast(SseEvent.AdminUsersChanged, {});
       return { success: true, data: { oneTimePassword: oneTime } };
@@ -211,7 +211,7 @@ export function registerAdminRoutes(
       for (const id of owned) {
         await ctx.cleanupSession(id, true, 'admin_delete_user').catch(() => {});
       }
-      revokeUserSessions(ctx.authSessions, username);
+      revokeUserSessions(ctx.authSessions, username, undefined, false);
       webviewCapabilities.revokeOwner(normalizeUsername(username));
       htmlViewCapabilities.revokeOwner(normalizeUsername(username));
       if (deleteSpace) await deleteUserSpace(username);

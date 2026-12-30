@@ -17,7 +17,7 @@ import { MAX_CONCURRENT_SESSIONS } from '../config/map-limits.js';
 import { parseRalphLoopConfig, extractCompletionPhrase } from '../ralph-config.js';
 import { SseEvent } from './sse-events.js';
 import { isSensitivePath } from './sensitive-path.js';
-import { isAuthSessionFile, PersistentAuthSessionStore } from './auth-session-store.js';
+import { authSessionKey, isAuthSessionFile, PersistentAuthSessionStore } from './auth-session-store.js';
 import { isServerLockFile } from '../server-lock.js';
 import type { SessionPort } from './ports/session-port.js';
 import type { EventPort } from './ports/event-port.js';
@@ -401,18 +401,21 @@ export function sessionCapacityMessage(sessions: ReadonlyMap<string, Session>, o
 export function revokeUserSessions(
   authSessions: StaleExpirationMap<string, AuthSessionRecord> | null,
   username: string,
-  exceptToken?: string
+  exceptToken?: string,
+  strict = true
 ): number {
   const norm = username.trim().toLowerCase();
-  return revokeAuthSessions(authSessions, (token, record) => record.username === norm && token !== exceptToken);
+  const exceptKey = exceptToken === undefined ? undefined : authSessionKey(authSessions, exceptToken);
+  return revokeAuthSessions(authSessions, (key, record) => record.username === norm && key !== exceptKey, strict);
 }
 
 export function revokeAuthSessions(
   authSessions: StaleExpirationMap<string, AuthSessionRecord> | null,
-  matches: (token: string, record: AuthSessionRecord) => boolean
+  matches: (key: string, record: AuthSessionRecord) => boolean,
+  strict = true
 ): number {
   if (!authSessions) return 0;
-  if (authSessions instanceof PersistentAuthSessionStore) return authSessions.revoke(matches);
+  if (authSessions instanceof PersistentAuthSessionStore) return authSessions.revoke(matches, strict);
   let removed = 0;
   for (const [token, record] of authSessions) {
     if (matches(token, record) && authSessions.delete(token)) removed++;

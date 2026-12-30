@@ -5,7 +5,7 @@
  */
 
 import { claudeProjectDirName } from '../../case-rename.js';
-import { FastifyInstance, type FastifyRequest } from 'fastify';
+import { FastifyInstance, type FastifyRequest, type FastifyReply } from 'fastify';
 import { z } from 'zod';
 import { join, dirname, extname, basename, isAbsolute, resolve as resolvePath } from 'node:path';
 import { homedir } from 'node:os';
@@ -1175,7 +1175,7 @@ export function registerSessionRoutes(
 
   // ========== Logout ==========
 
-  app.post('/api/logout', async (req, reply) => {
+  const logout = async (req: FastifyRequest, reply: FastifyReply) => {
     // Invalidate server-side session token (not just the browser cookie)
     const sessionToken = req.cookies[AUTH_COOKIE_NAME];
     if (sessionToken) {
@@ -1188,7 +1188,9 @@ export function registerSessionRoutes(
     htmlViewCapabilities.revokeOwner(ownerFor(req));
     reply.clearCookie(AUTH_COOKIE_NAME, { path: '/' });
     return {};
-  });
+  };
+  app.post('/api/logout', logout);
+  app.post('/api/auth/logout', logout);
 
   // ═══════════════════════════════════════════════════════════════
   // Session CRUD (list, create, rename, color, delete, detail)

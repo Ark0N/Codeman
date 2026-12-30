@@ -70,15 +70,27 @@ export function registerMeRoutes(app: FastifyInstance, ctx: AuthPort): void {
       reply.code(403);
       return createErrorResponse(ApiErrorCode.FORBIDDEN, 'Current password is incorrect');
     }
-    const updated = await setPassword(username, parsed.data.newPassword, { mustChangePassword: false });
-
-    // Revoke this user's OTHER cookie sessions; keep the caller's own session alive
-    // and clear its mustChangePassword snapshot so they aren't re-locked immediately.
     const currentToken = req.authSessionToken;
-    if (currentToken && ctx.authSessions instanceof PersistentAuthSessionStore) {
-      ctx.authSessions.updatePassword(username, currentToken, computeUserPasswordDigest(updated.password));
-    } else {
-      revokeUserSessions(ctx.authSessions, username, currentToken);
+    const sessions = ctx.authSessions;
+    let clearPending: (() => void) | undefined;
+    try {
+      const updated = await setPassword(username, parsed.data.newPassword, {
+        mustChangePassword: false,
+        beforeWrite: (password) => {
+          if (currentToken && sessions instanceof PersistentAuthSessionStore) {
+            clearPending = sessions.preparePasswordChange(currentToken, computeUserPasswordDigest(password));
+          }
+        },
+      });
+
+      // Keep this cookie and remove the account's other sessions after the password is saved.
+      if (currentToken && sessions instanceof PersistentAuthSessionStore) {
+        sessions.updatePassword(username, currentToken, computeUserPasswordDigest(updated.password));
+      } else {
+        revokeUserSessions(sessions, username, currentToken, false);
+      }
+    } finally {
+      clearPending?.();
     }
     return { success: true };
   });

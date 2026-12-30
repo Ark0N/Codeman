@@ -2557,6 +2557,7 @@ class CodemanApp {
     }
     this._disconnectWs();
     for (const { tile } of this._tileGrid?.tiles.values() ?? []) tile.pauseForSignOut();
+    this._splitPane?.pauseForSignOut();
     this.setConnectionStatus('disconnected');
     this._lastOfflineUiKey = '';
     this._updateConnectionLossUi();

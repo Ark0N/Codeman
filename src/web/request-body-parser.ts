@@ -22,6 +22,17 @@ import { errorCodes, type FastifyInstance, type FastifyRequest } from 'fastify';
 import type { Readable } from 'node:stream';
 
 export function installEmptyApiPostParser(app: FastifyInstance): void {
+  // An explicitly empty JSON body is also a valid selector for the revoke route.
+  const parseJson = app.getDefaultJsonParser('error', 'error');
+  app.removeContentTypeParser('application/json');
+  app.addContentTypeParser('application/json', { parseAs: 'string' }, (req, body, done) => {
+    if (req.method === 'POST' && req.routeOptions.url === '/api/auth/revoke' && body === '') {
+      done(null, undefined);
+      return;
+    }
+    parseJson(req, body as string, done);
+  });
+
   // Existing JSON, text and multipart parsers take precedence. The webview
   // proxy installs its own parser in an encapsulated scope.
   app.addContentTypeParser('*', async (req: FastifyRequest, payload: Readable) => {

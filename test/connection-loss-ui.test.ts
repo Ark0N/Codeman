@@ -496,6 +496,19 @@ describe('SSE failure 401 probe and signed-out UI', () => {
     expect(app._signedOut).toBe(true);
   });
 
+  it('pauses split pane B along with grid tiles on sign-out', () => {
+    const { app } = loadAppHarness(async () => ({ status: 200 }));
+    const pauseTile = vi.fn();
+    const pauseSplit = vi.fn();
+    app._tileGrid = { tiles: new Map([['tile', { tile: { pauseForSignOut: pauseTile } }]]) };
+    app._splitPane = { pauseForSignOut: pauseSplit };
+
+    app._markSignedOut();
+
+    expect(pauseTile).toHaveBeenCalledOnce();
+    expect(pauseSplit).toHaveBeenCalledOnce();
+  });
+
   it('ignores a late SSE open from a stream closed on sign-out', () => {
     const { app, elements } = loadAppHarness(async () => ({ status: 200 }));
     app.connectSSE();

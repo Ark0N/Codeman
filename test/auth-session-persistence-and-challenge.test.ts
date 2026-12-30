@@ -1,10 +1,15 @@
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdtemp, readFile, rename, rm, stat, utimes, writeFile } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+import { once } from 'node:events';
+import { get, type IncomingMessage } from 'node:http';
+import { chmod, mkdir, mkdtemp, readFile, rename, rm, stat, utimes, writeFile } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { FastifyInstance } from 'fastify';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AUTH_SESSION_TTL_MS } from '../src/config/auth-config.js';
+import WebSocket from 'ws';
+import * as userStore from '../src/user-store.js';
 import { createUser, invalidateUsersCache, setPassword, updateUser } from '../src/user-store.js';
 import { WebServer } from '../src/web/server.js';
 import { validateSessionFilePath } from '../src/web/route-helpers.js';
@@ -12,8 +17,12 @@ import { isSensitivePath } from '../src/web/sensitive-path.js';
 import type { TunnelManager } from '../src/tunnel-manager.js';
 import { getLifecycleLog } from '../src/session-lifecycle-log.js';
 
+const cookieToken = (cookie: string) => cookie.split('=')[1];
+const cookieDigest = (cookie: string) => createHash('sha256').update(cookieToken(cookie)).digest('hex');
+
 const PASSWORD = 'testing-password-1';
 const NEW_PASSWORD = 'testing-password-2';
+const setPasswordOriginal = setPassword;
 const lifecycleLog = getLifecycleLog(join(homedir(), 'session-lifecycle.jsonl'));
 const basic = (user: string, password = PASSWORD) => 'Basic ' + Buffer.from(`${user}:${password}`).toString('base64');
 
@@ -37,6 +46,7 @@ beforeEach(async () => {
 
 afterEach(async () => {
   await server?.stop();
+  vi.restoreAllMocks();
   await (lifecycleLog as unknown as { writeQueue: Promise<void> }).writeQueue;
   server = undefined;
   invalidateUsersCache();
@@ -89,6 +99,13 @@ function cli(...args: string[]): string {
   });
 }
 
+function runCli(...args: string[]) {
+  return spawnSync(process.execPath, ['--import', 'tsx', 'src/index.ts', 'auth', ...args], {
+    env: { ...process.env, CODEMAN_DATA_DIR: directory },
+    encoding: 'utf8',
+  });
+}
+
 async function startMultiUser() {
   vi.stubEnv('CODEMAN_MULTIUSER', '1');
   vi.stubEnv('CODEMAN_PASSWORD', undefined);
@@ -99,14 +116,181 @@ async function startMultiUser() {
 }
 
 describe('persistent auth sessions', () => {
-  it('keeps an active cookie after restart and stores the file with mode 0600', async () => {
+  it('stores only the token digest with mode 0600 and accepts the cookie after restart', async () => {
     await start();
     const cookie = await login();
     expect((await stat(path)).mode & 0o777).toBe(0o600);
+    const contents = await readFile(path, 'utf8');
+    expect(contents).not.toContain(cookieToken(cookie));
+    expect(JSON.parse(contents)).toMatchObject({ version: 2, sessions: [{ digest: cookieDigest(cookie) }] });
     const before = (await list(cookie)).sessions[0];
     await restart();
     expect((await check(cookie)).statusCode).toBe(200);
     expect((await list(cookie)).sessions[0]).toMatchObject({ id: before.id, current: true, method: 'basic' });
+  });
+
+  it('discards legacy snapshots containing raw bearer tokens', async () => {
+    await start();
+    const cookie = await login();
+    await server!.stop();
+    const file = JSON.parse(await readFile(path, 'utf8'));
+    const { digest: _digest, ...entry } = file.sessions[0];
+    await writeFile(
+      path,
+      JSON.stringify({ ...file, version: 1, sessions: [{ ...entry, token: cookieToken(cookie) }] })
+    );
+    await start();
+    expect((await check(cookie)).statusCode).toBe(401);
+    expect(await readFile(path, 'utf8')).not.toContain(cookieToken(cookie));
+    expect((await check(await login())).statusCode).toBe(200);
+  });
+
+  it('automatically recovers an abandoned legacy session lock before saving a login', async () => {
+    await start();
+    const lock = path + '.lock';
+    await writeFile(lock, '');
+    const stale = new Date(Date.now() - 120_000);
+    await utimes(lock, stale, stale);
+    const cookie = await login();
+    await expect(stat(lock)).rejects.toHaveProperty('code', 'ENOENT');
+    expect(await readFile(path, 'utf8')).toContain(cookieDigest(cookie));
+  });
+
+  it('recovers a dead process lock and preserves a live process lock even when it is old', async () => {
+    await start();
+    const lock = path + '.lock';
+    await mkdir(lock);
+    const liveOwner = join(lock, `owner-${process.pid}-test`);
+    await writeFile(liveOwner, '');
+    const stale = new Date(Date.now() - 120_000);
+    await utimes(lock, stale, stale);
+    const local = await login();
+    expect((await check(local)).statusCode).toBe(200);
+    await expect(stat(liveOwner)).resolves.toBeDefined();
+    await expect(stat(path)).rejects.toHaveProperty('code', 'ENOENT');
+
+    await rm(liveOwner);
+    const exited = spawnSync(process.execPath, ['-e', '']);
+    expect(exited.status).toBe(0);
+    await writeFile(join(lock, `owner-${exited.pid}-test`), '');
+    const next = await login();
+    await expect(stat(lock)).rejects.toHaveProperty('code', 'ENOENT');
+    expect(await readFile(path, 'utf8')).toContain(cookieDigest(local));
+    expect(await readFile(path, 'utf8')).toContain(cookieDigest(next));
+  });
+
+  it('allows login in memory and warns when the data directory is unwritable', async () => {
+    await start();
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    await chmod(directory, 0o500);
+    try {
+      const cookie = await login();
+      expect((await check(cookie)).statusCode).toBe(200);
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('Could not save persisted browser sessions'));
+      await expect(stat(path)).rejects.toHaveProperty('code', 'ENOENT');
+    } finally {
+      await chmod(directory, 0o700);
+    }
+  });
+
+  it.each(['stale lock', 'unwritable directory'])('boots after a password change with a %s', async (failure) => {
+    await start();
+    const cookie = await login();
+    await server!.stop();
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    if (failure === 'stale lock') {
+      await writeFile(path + '.lock', '');
+      const stale = new Date(Date.now() - 120_000);
+      await utimes(path + '.lock', stale, stale);
+    } else {
+      await chmod(directory, 0o500);
+    }
+    try {
+      vi.stubEnv('CODEMAN_PASSWORD', NEW_PASSWORD);
+      await start();
+      expect((await check(cookie)).statusCode).toBe(401);
+      expect((await check(await login('admin', NEW_PASSWORD))).statusCode).toBe(200);
+      if (failure === 'unwritable directory') {
+        expect(warn).toHaveBeenCalledWith(expect.stringContaining('Could not save persisted browser sessions'));
+      }
+    } finally {
+      await chmod(directory, 0o700);
+    }
+  });
+
+  it('clears the cookie and invalidates logout in memory when a live lock blocks saving', async () => {
+    await start();
+    const cookie = await login();
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    await writeFile(path + '.lock', '');
+    try {
+      const logout = await app.inject({ method: 'POST', url: '/api/auth/logout', headers: { cookie } });
+      expect(logout.statusCode).toBe(200);
+      expect(logout.cookies).toContainEqual(expect.objectContaining({ name: 'codeman_session', value: '' }));
+      expect((await check(cookie)).statusCode).toBe(401);
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('Could not save persisted browser sessions'));
+      expect(await readFile(path, 'utf8')).toContain(cookieDigest(cookie));
+    } finally {
+      await rm(path + '.lock');
+    }
+  });
+
+  it('reports an explicit API and CLI revoke failure without deleting the saved session', async () => {
+    await start();
+    const cookie = await login();
+    const activeLock = path + '.lock';
+    await writeFile(activeLock, '');
+    try {
+      const result = await revoke(cookie);
+      expect(result.statusCode).toBe(500);
+      expect(result.body).toContain('Could not persist session revocation');
+      const cliResult = runCli('revoke', '--all', '--json');
+      expect(cliResult.status).toBe(1);
+      expect(cliResult.stderr).toContain('Could not persist session revocation');
+      expect((await check(cookie)).statusCode).toBe(200);
+      expect(await readFile(path, 'utf8')).toContain(cookieDigest(cookie));
+    } finally {
+      await rm(activeLock);
+    }
+  });
+
+  it('merges local logins and logouts with external revocation after a failed write', async () => {
+    await start();
+    const saved = await login();
+    const signedOut = await login();
+    const lock = path + '.lock';
+    await writeFile(lock, '');
+    let local: string;
+    try {
+      local = await login();
+      expect(
+        (await app.inject({ method: 'POST', url: '/api/logout', headers: { cookie: signedOut } })).statusCode
+      ).toBe(200);
+    } finally {
+      await rm(lock);
+    }
+    cli('revoke', cookieDigest(saved).slice(0, 12));
+    expect((await check(local)).statusCode).toBe(200);
+    expect((await check(signedOut)).statusCode).toBe(401);
+    expect((await check(saved)).statusCode).toBe(401);
+    await login();
+    await restart();
+    expect((await check(local)).statusCode).toBe(200);
+    expect((await check(signedOut)).statusCode).toBe(401);
+    expect((await check(saved)).statusCode).toBe(401);
+  });
+
+  it.each([
+    { name: 'missing body' },
+    { name: 'empty JSON body', payload: '', headers: { 'content-type': 'application/json' } },
+    { name: 'JSON null', payload: 'null', headers: { 'content-type': 'application/json' } },
+    { name: 'empty object', payload: {} },
+  ])('accepts $name as a bulk revocation selector', async ({ payload, headers }) => {
+    await start();
+    const cookie = await login();
+    const res = await app.inject({ method: 'POST', url: '/api/auth/revoke', headers: { ...headers, cookie }, payload });
+    expect(res.statusCode).toBe(200);
+    expect((await check(cookie)).statusCode).toBe(401);
   });
 
   it('invalidates every single-user session when the credentials change', async () => {
@@ -147,7 +331,7 @@ describe('persistent auth sessions', () => {
     const keep = await login();
     expect((await check(cookie)).statusCode).toBe(200);
     const file = JSON.parse(await readFile(path, 'utf8'));
-    file.sessions = file.sessions.filter(({ token }: { token: string }) => cookie !== `codeman_session=${token}`);
+    file.sessions = file.sessions.filter(({ digest }: { digest: string }) => digest !== cookieDigest(cookie));
     const previous = await stat(path);
     const next = path + '.replacement';
     await writeFile(next, JSON.stringify(file), { mode: 0o600 });
@@ -187,6 +371,26 @@ describe('persistent auth sessions', () => {
     expect((await check(current)).statusCode).toBe(401);
   });
 
+  it('continues to accept the stable raw sessionToken selector', async () => {
+    await start();
+    const current = await login();
+    const target = await login();
+    expect((await revoke(current, { sessionToken: cookieToken(target) })).statusCode).toBe(200);
+    expect((await check(current)).statusCode).toBe(200);
+    expect((await check(target)).statusCode).toBe(401);
+  });
+
+  it('refuses bare CLI revoke and preserves every session', async () => {
+    await start();
+    const cookies = [await login(), await login()];
+    const before = await readFile(path, 'utf8');
+    const result = runCli('revoke');
+    expect(result.status).toBe(4);
+    expect(result.stderr).toContain('codeman auth revoke <id> | --user <name> | --all');
+    expect(await readFile(path, 'utf8')).toBe(before);
+    for (const cookie of cookies) expect((await check(cookie)).statusCode).toBe(200);
+  });
+
   it('runs auth list and targeted and bulk CLI revocation against the live instance', async () => {
     await start();
     const first = await login();
@@ -210,6 +414,92 @@ describe('persistent auth sessions', () => {
     expect(JSON.parse(cli('revoke', '--all', '--json'))).toEqual({ revoked: 1, remaining: 0 });
     expect((await check(second)).statusCode).toBe(401);
   });
+});
+
+async function connectTransports(cookie: string) {
+  const created = await app.inject({
+    method: 'POST',
+    url: '/api/sessions',
+    headers: { cookie },
+    payload: { workingDir: directory, mode: 'shell' },
+  });
+  expect(created.statusCode).toBe(200);
+  const { id } = created.json<{ data: { session: { id: string } } }>().data.session;
+  const port = server!.boundPort;
+  const ws = new WebSocket(`ws://127.0.0.1:${port}/ws/sessions/${id}/terminal`, { headers: { cookie } });
+  let wsClose: number | undefined;
+  ws.once('close', (code) => {
+    wsClose = code;
+  });
+  let ended = false;
+  const request = get(`http://127.0.0.1:${port}/api/events`, { headers: { cookie } });
+  try {
+    const [[stream]] = await Promise.all([once(request, 'response') as Promise<[IncomingMessage]>, once(ws, 'open')]);
+    expect(stream.statusCode).toBe(200);
+    stream.once('end', () => {
+      ended = true;
+    });
+    stream.resume();
+    return {
+      closed: () => ({ wsClose, ended }),
+      dispose: () => {
+        request.destroy();
+        ws.terminate();
+      },
+    };
+  } catch (error) {
+    request.destroy();
+    ws.terminate();
+    throw error;
+  }
+}
+
+describe('live browser transports', () => {
+  it.each(['API revoke', 'CLI revoke', 'external password change'])(
+    'closes only the affected terminal socket and SSE stream after %s',
+    async (operation) => {
+      if (operation === 'external password change') {
+        await startMultiUser();
+        await updateUser('bob', { role: 'admin' });
+      } else {
+        await start();
+      }
+      const target = await login();
+      const keep = await login(operation === 'external password change' ? 'bob' : 'admin');
+      const targetTransports = await connectTransports(target);
+      try {
+        const keptTransports = await connectTransports(keep);
+        try {
+          expect(targetTransports.closed()).toEqual({ wsClose: undefined, ended: false });
+          expect(keptTransports.closed()).toEqual({ wsClose: undefined, ended: false });
+          const id = cookieDigest(target).slice(0, 12);
+          switch (operation) {
+            case 'API revoke':
+              expect((await revoke(keep, { sessionId: id })).statusCode).toBe(200);
+              break;
+            case 'CLI revoke':
+              expect(JSON.parse(cli('revoke', id, '--json')).revoked).toBe(1);
+              break;
+            case 'external password change':
+              await setPassword('admin', NEW_PASSWORD);
+              break;
+          }
+          // No follow-up HTTP lookup with the revoked cookie is needed.
+          await vi.waitFor(
+            () => {
+              expect(targetTransports.closed()).toEqual({ wsClose: 4001, ended: true });
+            },
+            { timeout: 3500 }
+          );
+          expect(keptTransports.closed()).toEqual({ wsClose: undefined, ended: false });
+        } finally {
+          keptTransports.dispose();
+        }
+      } finally {
+        targetTransports.dispose();
+      }
+    }
+  );
 });
 
 describe('multi-user persistent auth sessions', () => {
@@ -239,6 +529,39 @@ describe('multi-user persistent auth sessions', () => {
     expect(res.statusCode).toBe(200);
     await restart();
     expect((await check(alice)).statusCode).toBe(200);
+    expect((await check(other)).statusCode).toBe(401);
+  });
+
+  it('accepts concurrent requests with the kept cookie before and after the new password is visible', async () => {
+    await startMultiUser();
+    const current = await login('alice');
+    const other = await login('alice');
+    const duringChange: number[] = [];
+    vi.spyOn(userStore, 'setPassword').mockImplementationOnce(async (username, password, opts) => {
+      let before: Promise<void> | undefined;
+      const updated = await setPasswordOriginal(username, password, {
+        ...opts,
+        beforeWrite: (hash) => {
+          opts?.beforeWrite?.(hash);
+          before = Promise.all(Array.from({ length: 8 }, () => check(current))).then((results) => {
+            duringChange.push(...results.map(({ statusCode }) => statusCode));
+          });
+        },
+      });
+      const after = await Promise.all(Array.from({ length: 8 }, () => check(current)));
+      duringChange.push(...after.map(({ statusCode }) => statusCode));
+      await before;
+      return updated;
+    });
+    const response = await app.inject({
+      method: 'POST',
+      url: '/api/me/password',
+      headers: { cookie: current },
+      payload: { currentPassword: PASSWORD, newPassword: NEW_PASSWORD },
+    });
+    expect(response.statusCode).toBe(200);
+    expect(duringChange).toEqual(Array(16).fill(200));
+    expect((await check(current)).statusCode).toBe(200);
     expect((await check(other)).statusCode).toBe(401);
   });
 

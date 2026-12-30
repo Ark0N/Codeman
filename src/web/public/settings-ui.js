@@ -2758,7 +2758,11 @@ Object.assign(CodemanApp.prototype, {
     // Auth sessions detail
     if (info.authEnabled) {
       const empty = auth ? 'No active browser sessions.' : 'Could not load browser sessions.';
-      html += `<div class="tunnel-panel-section">${this._authSessionRows(sessions) || escapeHtml(t(empty))}</div>`;
+      const basicNote = t('A browser signed in with the HTTP Basic password dialog signs back in automatically until you close the browser or change the password.');
+      html += `<div class="tunnel-panel-section">
+        ${this._authSessionRows(sessions) || escapeHtml(t(empty))}
+        <p>${escapeHtml(basicNote)}</p>
+      </div>`;
     }
 
     // Actions

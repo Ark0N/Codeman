@@ -12,12 +12,10 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { posix } from 'node:path';
 import { StaleExpirationMap } from '../../utils/index.js';
-import type { AuthSessionRecord } from '../ports/auth-port.js';
 import { computeUserPasswordDigest, PersistentAuthSessionStore } from '../auth-session-store.js';
 import { isAllowedRequestHost, isAllowedRequestOrigin, type HostPolicy } from '../network-auth-policy.js';
 import {
   AUTH_SESSION_TTL_MS,
-  MAX_AUTH_SESSIONS,
   AUTH_FAILURE_MAX,
   AUTH_IP_FAILURE_MAX,
   AUTH_FAILURE_WINDOW_MS,
@@ -68,7 +66,7 @@ export const AUTH_COOKIE_NAME = 'codeman_session';
 
 /** State returned from registerAuthMiddleware for cleanup in server stop() */
 interface AuthState {
-  authSessions: StaleExpirationMap<string, AuthSessionRecord> | null;
+  authSessions: PersistentAuthSessionStore | null;
   authFailures: StaleExpirationMap<string, number> | null;
   qrAuthFailures: StaleExpirationMap<string, number> | null;
   hookSecretFailures: StaleExpirationMap<string, number> | null;
@@ -724,12 +722,6 @@ export function registerAuthMiddleware(app: FastifyInstance, https: boolean, bas
       // Issue session token cookie so browser doesn't need to re-send credentials
       const token = randomBytes(32).toString('hex');
 
-      // Evict oldest if at capacity (prevent unbounded growth)
-      if (authSessions.size >= MAX_AUTH_SESSIONS) {
-        const oldestKey = authSessions.keys().next().value;
-        if (oldestKey !== undefined) authSessions.delete(oldestKey);
-      }
-
       authSessions.set(token, {
         ip: clientIp,
         ua: req.headers['user-agent'] ?? '',
@@ -789,7 +781,7 @@ export function registerAuthMiddleware(app: FastifyInstance, https: boolean, bas
 function registerMultiUserAuthHook(
   app: FastifyInstance,
   https: boolean,
-  authSessions: StaleExpirationMap<string, AuthSessionRecord>,
+  authSessions: PersistentAuthSessionStore,
   authFailures: StaleExpirationMap<string, number>,
   hookSecretFailures: StaleExpirationMap<string, number>,
   userFailures: StaleExpirationMap<string, number>,
@@ -809,27 +801,6 @@ function registerMultiUserAuthHook(
       maxAge: AUTH_SESSION_TTL_MS / 1000,
       path: '/',
     });
-
-  // Evict the oldest cookie session of the SAME user first (so one user logging in
-  // 100 times cannot flush everyone else's sessions), falling back to global-oldest.
-  const evictForCapacity = (username: string) => {
-    let userKey: string | undefined;
-    let userTs = Infinity;
-    let globalKey: string | undefined;
-    let globalTs = Infinity;
-    for (const [k, v] of authSessions) {
-      if (v.createdAt < globalTs) {
-        globalTs = v.createdAt;
-        globalKey = k;
-      }
-      if (v.username === username && v.createdAt < userTs) {
-        userTs = v.createdAt;
-        userKey = k;
-      }
-    }
-    const key = userKey ?? globalKey;
-    if (key !== undefined) authSessions.delete(key);
-  };
 
   const enforcePasswordChange = (req: FastifyRequest, reply: FastifyReply, mustChange: boolean): boolean => {
     if (mustChange && !isPasswordChangeExempt(req)) {
@@ -885,7 +856,6 @@ function registerMultiUserAuthHook(
     if (outcome.user) {
       const { user } = outcome;
       const token = randomBytes(32).toString('hex');
-      if (authSessions.size >= MAX_AUTH_SESSIONS) evictForCapacity(user.username);
       authSessions.set(token, {
         ip: req.ip,
         ua: req.headers['user-agent'] ?? '',
@@ -952,28 +922,31 @@ function registerMultiUserAuthHook(
     // 1. Cookie session, checked against the live account.
     const sessionToken = req.cookies[AUTH_COOKIE_NAME];
     const record = sessionToken ? authSessions.get(sessionToken) : undefined;
-    if (record && record.username) {
+    if (sessionToken && record?.username) {
       // Security: re-validate the cookie identity against the store on every request so
       // an out-of-band mutation the in-memory map can't see (the `codeman users` CLI,
       // a separate process, deleting/disabling/demoting a user) takes effect promptly
       // instead of riding the 24h cookie. findUser is cached ~1s, so this is cheap.
-      const live = await findUser(record.username);
-      if (!live || live.disabled || record.passwordHashDigest !== computeUserPasswordDigest(live.password)) {
-        authSessions.delete(sessionToken!);
+      let live = await findUser(record.username);
+      // If the binding changed while the user lookup was in flight, read the fresh account.
+      if (authSessions.peek(sessionToken)?.passwordHashDigest !== record.passwordHashDigest) {
+        live = await findUser(record.username);
+      }
+      if (
+        !live ||
+        live.disabled ||
+        !authSessions.acceptsPassword(sessionToken, computeUserPasswordDigest(live.password))
+      ) {
+        authSessions.delete(sessionToken);
         reply.clearCookie(AUTH_COOKIE_NAME, { path: '/' });
         reply.code(401).send('Unauthorized');
-        return 'replied';
-      }
-      if (!authSessions.has(sessionToken!)) {
-        reply.clearCookie(AUTH_COOKIE_NAME, { path: '/' });
-        challengeBasicAuth(req, reply);
         return 'replied';
       }
       // Trust the LIVE role/mustChangePassword, not the (possibly stale) cookie snapshot
       // (also defends #9/#13: a CLI demotion is reflected without a revoke).
       req.authUser = { username: live.username, role: live.role };
       req.authSessionToken = sessionToken;
-      setSessionCookie(reply, sessionToken!); // sliding re-issue
+      setSessionCookie(reply, sessionToken); // sliding re-issue
       return enforcePasswordChange(req, reply, !!live.mustChangePassword) ? 'replied' : 'allow';
     }
 

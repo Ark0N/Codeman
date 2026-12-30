@@ -329,7 +329,10 @@ also lists browser sign-ins and their revoke actions.
 
 Active sign-ins survive web server restarts in `auth-sessions.json` (mode
 `0600`). On the host, use the experimental `codeman auth list` and
-`codeman auth revoke [id]` commands with the same instance data directory.
+`codeman auth revoke` commands with the same instance data directory.
+Revocation requires an ID, `--user <name>`, or `--all`.
+A browser signed in with the HTTP Basic password dialog signs back in
+automatically until you close the browser or change the password.
 [API reference](https://github.com/Ark0N/Codeman/blob/master/docs/api-reference.md#experimental-browser-session-management).
 
 ## Session Options

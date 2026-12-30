@@ -1933,7 +1933,8 @@ The same multi-user rule covers the operations that act on the whole server. For
 | `POST` | `/api/system/span-displays`   | `403 FORBIDDEN` (opens a window on the server's desktop) |
 | `POST` | `/api/tunnel/qr/regenerate`   | `403 FORBIDDEN` (it clears every user's outstanding QR login code) |
 | `POST` | `/api/cleanup-state`          | `403 FORBIDDEN` (drops every user's stale session records) |
-| `GET` / `POST` | `/api/auth/sessions` / `/api/auth/revoke` | Experimental. A non-admin can list and revoke their own browser sign-ins. See [browser session management](#experimental-browser-session-management). |
+| `GET` | `/api/auth/sessions` | Experimental. List browser sign-ins in scope. See [browser session management](#experimental-browser-session-management). |
+| `POST` | `/api/auth/revoke` | Stable. Revoke browser sign-ins in scope. See [browser session management](#experimental-browser-session-management). |
 | `GET`  | `/api/tunnel/info`            | `authSessions` lists only the caller's own logins |
 
 ## CLI management
@@ -2212,29 +2213,31 @@ answered by the hook before any credential is looked at: plain-text `403` for a 
 
 ### Experimental browser session management
 
-`GET /api/auth/sessions`, `POST /api/auth/revoke`, their `/api/v1` aliases, and
-the `codeman auth list` and `codeman auth revoke [id]` CLI commands are
-**experimental**. Their shapes can change under item 3 of the
-[versioning policy](versioning-policy.md#what-semver-does-not-cover-internal-surfaces--may-change-in-any-release).
+`GET /api/auth/sessions` and the CLI commands `codeman auth list` and
+`codeman auth revoke` are **experimental** under item 3 of the
+[versioning policy](versioning-policy.md#experimental-browser-session-management).
+`POST /api/auth/revoke` is stable. Both routes also have `/api/v1` aliases.
 
 - `GET /api/auth/sessions` returns `{ authEnabled, multiUser, sessions }` in
-  the standard success envelope. Each row
-  includes the opaque `id`, `method` (`basic` or `qr`), `ip`, `ua`, `createdAt`
-  (Unix milliseconds), `remainingTtlMs`, `current`, and `username` when applicable.
-  The response uses `Cache-Control: no-store`.
-- `POST /api/auth/revoke` accepts `{ "sessionId": "<id>" }` for a single sign-in,
-  `{ "othersOnly": true }` to keep the caller's current cookie, or `{}` to revoke
-  all sign-ins in scope. An empty body also revokes all in scope. Existing callers
-  may still pass a single `sessionToken` selector. A successful request returns
-  an empty data object and clears the browser cookie if it was revoked. Invalid selectors return
-  `400`. An unknown or out-of-scope session ID returns `404`. The usual Origin
-  guard applies, including on requests arriving over loopback.
-- A regular multi-user account can manage its own sessions. Admins and single-user
-  installations can manage all browser sessions. The local CLI uses the server's
-  data directory and can manage all sessions. Use `--json` for structured output,
-  `--all` for explicit bulk revocation, or `--user <name>` to revoke one account's
-  sessions. A revoke command with no selector revokes all. A running server
-  observes the CLI change on the next authenticated request.
+  the standard success envelope. Each row includes the opaque `id`, `method`
+  (`basic` or `qr`), `ip`, `ua`, `createdAt` (Unix milliseconds),
+  `remainingTtlMs`, `current`, and `username` when applicable. The response
+  uses `Cache-Control: no-store`.
+- `POST /api/auth/revoke` accepts a legacy `sessionToken` selector. An empty
+  body, JSON `null`, or `{}` revokes all sign-ins in scope. The experimental
+  selectors are `{ "sessionId": "<id>" }` for a listed sign-in and
+  `{ "othersOnly": true }` to keep the caller's current cookie. Success returns
+  an empty data object and clears the cookie if it was revoked. Invalid
+  selectors return `400`, an unknown or out-of-scope session ID returns `404`,
+  and a failed save returns `500`. The usual Origin guard applies.
+- Regular multi-user accounts can manage their own sign-ins. Admins and
+  single-user installations can manage all of them. The local CLI uses the
+  server's data directory. `codeman auth revoke` requires an ID,
+  `--user <name>`, or `--all`. Use `--json` for structured output.
+- Revocation closes the affected terminal WebSockets and event streams. A running
+  web server detects CLI changes on the next cookie lookup or live connection check.
+  A browser signed in with the HTTP Basic password dialog signs back in automatically until you close the browser or change the password.
+  The server cannot clear the browser's cached Basic credentials.
 
 ## SSE event channel
 

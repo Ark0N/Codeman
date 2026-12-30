@@ -165,15 +165,18 @@ export function canRunPrivilegedCommands(grant: { role: UserRole; canBypassPermi
 // ─────────────────────────────── IO layer ───────────────────────────────
 
 let cache: { users: UserRecord[]; ts: number } | null = null;
+let cacheGeneration = 0;
 
 /** Drop the in-process cache (called after every write; exported for tests). */
 export function invalidateUsersCache(): void {
   cache = null;
+  cacheGeneration++;
 }
 
 export async function readUsers(force = false): Promise<UserRecord[]> {
   const now = Date.now();
   if (!force && cache && now - cache.ts < CACHE_TTL_MS) return cache.users;
+  const generation = cacheGeneration;
   let raw: string;
   try {
     raw = await fs.readFile(dataPath(USERS_FILE), 'utf-8');
@@ -183,6 +186,7 @@ export async function readUsers(force = false): Promise<UserRecord[]> {
     // empty store — do NOT cache [] and do NOT let it look empty, or a following
     // createUser/bootstrap would overwrite users.json and destroy every account.
     if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
+      if (generation !== cacheGeneration) return readUsers();
       cache = { users: [], ts: now };
       return [];
     }
@@ -190,6 +194,8 @@ export async function readUsers(force = false): Promise<UserRecord[]> {
   }
   // A present-but-corrupt file (invalid JSON) must also fail loud rather than
   // read as empty, so mutators/bootstrap abort instead of clobbering it.
+  // An older in-flight read must not replace the cache after a successful write.
+  if (generation !== cacheGeneration) return readUsers();
   const parsed = JSON.parse(raw) as Partial<UsersFile>;
   const users = Array.isArray(parsed.users) ? parsed.users : [];
   cache = { users, ts: now };
@@ -215,6 +221,7 @@ async function writeUsers(users: UserRecord[]): Promise<void> {
     throw err;
   }
   cache = { users, ts: Date.now() };
+  cacheGeneration++;
 }
 
 /**
@@ -321,7 +328,7 @@ export async function createUser(opts: CreateUserOptions): Promise<UserRecord> {
 export async function setPassword(
   username: string,
   password: string,
-  opts: { mustChangePassword?: boolean } = {}
+  opts: { mustChangePassword?: boolean; beforeWrite?: (password: PasswordHash) => void } = {}
 ): Promise<UserRecord> {
   if (!password || password.length < 8) {
     throw new UserStoreError('Password must be at least 8 characters', 'INVALID_INPUT');
@@ -331,10 +338,11 @@ export async function setPassword(
     const users = await readUsers(true);
     const record = users.find((u) => u.username === norm);
     if (!record) throw new UserStoreError(`User "${norm}" not found`, 'USER_NOT_FOUND');
-    record.password = await hashPassword(password);
-    if (opts.mustChangePassword !== undefined) record.mustChangePassword = opts.mustChangePassword;
-    await writeUsers(users);
-    return record;
+    const updated = { ...record, password: await hashPassword(password) };
+    if (opts.mustChangePassword !== undefined) updated.mustChangePassword = opts.mustChangePassword;
+    opts.beforeWrite?.(updated.password);
+    await writeUsers(users.map((user) => (user === record ? updated : user)));
+    return updated;
   });
 }
 

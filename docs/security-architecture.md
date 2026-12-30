@@ -170,8 +170,18 @@ changes, disables, deletes, and demotions take effect without restarting.
 
 Manage sign-ins in App Settings > System > Browser sign-ins, in the Tunnel
 panel, or locally with the experimental commands `codeman auth list` and
-`codeman auth revoke [id]`. Lists expose an opaque ID. The private snapshot
-contains bearer cookies and must stay in the instance's data directory. See
+`codeman auth revoke`. Revocation requires a listed ID, `--user <name>`, or
+`--all` and closes the affected terminal and event streams. A browser signed in with the HTTP Basic password dialog signs back in automatically until you close the browser or change the password.
+The private snapshot stores SHA-256 token digests and invalidates legacy
+snapshots that contained raw tokens.
+
+If a write fails, the server logs a warning and keeps sign-ins and logout
+changes in memory. On later writes it merges those changes with the current
+snapshot. An externally removed saved session stays removed. A sign-in
+created while the disk is unavailable is local to the running server until a
+save succeeds, so the CLI cannot revoke it during that window. A logout that
+cannot be saved may still be present on disk if the server exits before it can
+retry. Explicit revocation reports save failures. See
 [the session management API](api-reference.md#experimental-browser-session-management).
 
 ### Rate limiting / lockout recovery

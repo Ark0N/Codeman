@@ -20,7 +20,12 @@ import { isExplicitlyEnabled, isUnauthenticatedTunnelAcknowledged } from '../net
 import { isMultiUserMode } from '../../config/multiuser.js';
 import { findUser, canUsernameRunPrivilegedCommands } from '../../user-store.js';
 import { getAuthUser, isAdmin, requireAdmin, canAccessOwned, revokeAuthSessions, ownerFor } from '../route-helpers.js';
-import { authSessionId, computeUserPasswordDigest } from '../auth-session-store.js';
+import {
+  authSessionId,
+  authSessionKey,
+  computeUserPasswordDigest,
+  PersistentAuthSessionStore,
+} from '../auth-session-store.js';
 import { leadsToServerLockFile } from '../../server-lock.js';
 import {
   ConfigUpdateSchema,
@@ -413,22 +418,27 @@ export function registerSystemRoutes(
     return {};
   });
 
-  // ========== Experimental Auth Session Management ==========
+  // ========== Auth Session Management ==========
 
   app.get('/api/auth/sessions', async (req, reply) => {
     reply.header('Cache-Control', 'no-store');
     const onlyUser = isAdmin(req) ? undefined : getAuthUser(req).username;
-    const sessions = Array.from(ctx.authSessions ?? [])
+    const { authSessions } = ctx;
+    const currentKey = req.authSessionToken ? authSessionKey(authSessions, req.authSessionToken) : undefined;
+    const sessions = Array.from(authSessions ?? [])
       .filter(([, record]) => onlyUser === undefined || record.username === onlyUser)
-      .map(([token, record]) => ({
-        id: authSessionId(token),
+      .map(([key, record]) => ({
+        id: authSessionId(key, authSessions),
         ip: record.ip,
         ua: record.ua,
         createdAt: record.createdAt,
-        remainingTtlMs: ctx.authSessions?.getRemainingTtl(token) ?? 0,
+        remainingTtlMs:
+          (authSessions instanceof PersistentAuthSessionStore
+            ? authSessions.getRemainingTtlForKey(key)
+            : authSessions?.getRemainingTtl(key)) ?? 0,
         method: record.method,
         ...(record.username ? { username: record.username } : {}),
-        current: token === req.authSessionToken,
+        current: key === currentKey,
       }))
       .filter((session) => session.remainingTtlMs > 0)
       .sort((a, b) => b.createdAt - a.createdAt);
@@ -436,25 +446,35 @@ export function registerSystemRoutes(
   });
 
   app.post('/api/auth/revoke', async (req, reply) => {
-    const result = RevokeSessionSchema.safeParse(req.body === undefined ? {} : req.body);
+    const result = RevokeSessionSchema.safeParse(req.body ?? {});
     if (!result.success) {
       return reply.code(400).send(createErrorResponse(ApiErrorCode.INVALID_INPUT, 'Invalid session selector'));
     }
     const onlyUser = isAdmin(req) ? undefined : getAuthUser(req).username;
     const { sessionToken, sessionId, othersOnly } = result.data;
     const id = sessionId?.toLowerCase();
-    const currentToken = req.authSessionToken;
+    const { authSessions } = ctx;
+    const currentKey = req.authSessionToken ? authSessionKey(authSessions, req.authSessionToken) : undefined;
+    const selectedKey = sessionToken ? authSessionKey(authSessions, sessionToken) : undefined;
     let revokedCurrent = false;
-    const revoked = revokeAuthSessions(ctx.authSessions, (token, record) => {
-      if (onlyUser !== undefined && record.username !== onlyUser) return false;
-      if (sessionToken && token !== sessionToken) return false;
-      if (id && authSessionId(token) !== id) return false;
-      if (token === currentToken) {
-        if (othersOnly) return false;
-        revokedCurrent = true;
-      }
-      return true;
-    });
+    let revoked: number;
+    try {
+      revoked = revokeAuthSessions(authSessions, (key, record) => {
+        if (onlyUser !== undefined && record.username !== onlyUser) return false;
+        if (selectedKey && key !== selectedKey) return false;
+        if (id && authSessionId(key, authSessions) !== id) return false;
+        if (key === currentKey) {
+          if (othersOnly) return false;
+          revokedCurrent = true;
+        }
+        return true;
+      });
+    } catch (error) {
+      console.warn('[auth] Could not persist session revocation:', getErrorMessage(error));
+      return reply
+        .code(500)
+        .send(createErrorResponse(ApiErrorCode.OPERATION_FAILED, 'Could not persist session revocation'));
+    }
     if (id && revoked === 0) {
       return reply.code(404).send(createErrorResponse(ApiErrorCode.NOT_FOUND, 'Auth session not found'));
     }
