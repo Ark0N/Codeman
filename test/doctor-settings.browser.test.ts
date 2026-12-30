@@ -45,6 +45,18 @@ const REPORT = {
       status: 'missing',
       installHint: 'https://claude.ai/download',
     },
+    {
+      id: 'codex',
+      label: 'Codex CLI',
+      category: 'core',
+      required: false,
+      usedBy: [],
+      status: 'error',
+      version: '0.179.0',
+      path: '/opt/node/bin/codex',
+      reason: 'installed at /opt/node/bin/codex, but the Codeman service cannot find it there',
+      installHint: 'link it into /home/u/.local/bin',
+    },
     // Host-supplied strings must be rendered as text, never as markup.
     {
       id: 'x',

@@ -1457,15 +1457,16 @@ program
     // `--version` is not capability: LibreOffice prints a version on installs that
     // cannot convert anything, and exits 0 when a conversion fails. So a green
     // LibreOffice row is confirmed by a real test conversion (a PDF must appear).
-    let officeVerdict = null;
-    if (checked.some((r) => r.id === 'libreoffice' && r.status === 'ok')) {
-      const { probeOfficeConverter } = await import('./office-converter-runtime.js');
-      officeVerdict = await probeOfficeConverter();
-    }
-    const results = applyOfficeConverterProbe(checked, officeVerdict);
-    const tmuxPath = results.find((result) => result.id === 'tmux')?.path;
+    const { probeOfficeConverter } = await import('./office-converter-runtime.js');
     const { readTmuxInventory, formatTmuxInventory } = await import('./utils/tmux-inventory.js');
-    const tmux = tmuxPath ? await readTmuxInventory(tmuxPath) : undefined;
+    const officeFound = checked.some((r) => r.id === 'libreoffice' && r.status === 'ok');
+    const tmuxPath = checked.find((r) => r.id === 'tmux')?.path;
+    // Side by side: each has its own timeout, and GET /api/doctor waits 30 s for the whole run.
+    const [officeVerdict, tmux] = await Promise.all([
+      officeFound ? probeOfficeConverter() : null,
+      tmuxPath ? readTmuxInventory(tmuxPath) : undefined,
+    ]);
+    const results = applyOfficeConverterProbe(checked, officeVerdict);
 
     if (options.json) {
       // Raw JSON, never styled: this output is parsed, not read.

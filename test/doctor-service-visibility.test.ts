@@ -3,13 +3,21 @@
  * from "not installed", judged by the SERVICE's PATH rather than doctor's own shell.
  * Everything runs through injected hosts: no real files, processes or login shells.
  */
+import { mkdirSync, rmSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { dependencyRegistry } from '../src/config/dependency-registry.js';
 import type { ToolDependency } from '../src/config/dependency-registry.js';
 import type { CliResolverHost } from '../src/utils/cli-executable-resolver.js';
 import { checkTool, createRealHost, type ProbeHost } from '../src/utils/dependency-checker.js';
 import { renderJson, renderTable } from '../src/utils/dependency-report.js';
-import { createServiceCliHost, readServiceEnv, type ServiceEnvIo } from '../src/utils/service-cli-host.js';
+import {
+  createServiceCliHost,
+  LOGIN_SHELL_BUDGET_MS,
+  readServiceEnv,
+  type ServiceEnvIo,
+} from '../src/utils/service-cli-host.js';
 
 const NVM_BIN = '/home/u/.nvm/versions/node/v24.13.1/bin';
 const CODEX = `${NVM_BIN}/codex`;
@@ -62,7 +70,7 @@ describe('checkTool judged by what the service can find', () => {
     path: CODEX,
     version: '0.179.0',
     reason: `installed at ${CODEX}, but the Codeman service cannot find it there`,
-    installHint: `link it into ~/.local/bin (ln -s '${CODEX}' ~/.local/bin/codex), or install it under the default Node version`,
+    installHint: `link it into /home/u/.local/bin (ln -s '${CODEX}' '/home/u/.local/bin/codex'), or install it under the default Node version`,
   };
 
   it('reports a CLI under a non-default Node version that the service cannot find', () => {
@@ -76,7 +84,23 @@ describe('checkTool judged by what the service can find', () => {
   it('suggests only the link for a CLI outside a Node version folder', () => {
     const path = '/home/u/my tools/codex';
     const result = checkTool(codexTool, host([path], serviceHost([path]), path));
-    expect(result.installHint).toBe(`link it into ~/.local/bin (ln -s '${path}' ~/.local/bin/codex)`);
+    expect(result.installHint).toBe(`link it into /home/u/.local/bin (ln -s '${path}' '/home/u/.local/bin/codex')`);
+  });
+
+  it('names a link folder that the lookup of this CLI covers', () => {
+    const hintFor = (searchDirs: string[], processPath: string) => {
+      const spec = codexTool.resolvers[0];
+      const tool = { ...codexTool, resolvers: [{ ...spec, resolver: { ...spec.resolver, searchDirs } }] };
+      return checkTool(tool as ToolDependency, host([CODEX], serviceHost([CODEX], { processPath }))).installHint;
+    };
+    const local = join(homedir(), '.local/bin');
+    const own = join(homedir(), 'tools/bin');
+    expect(hintFor(['/opt/x/bin', own, local], '/usr/bin')).toContain(`link it into ${local} (`);
+    expect(hintFor(['/opt/x/bin'], `/usr/bin:${local}`)).toContain(`link it into ${local} (`);
+    // A custom clis.json entry that searches neither: linking into ~/.local/bin would change nothing.
+    expect(hintFor(['/opt/x/bin', own], '/usr/bin')).toContain(`link it into ${own} (ln -s '${CODEX}' '${own}/codex')`);
+    expect(hintFor(['relative/bin', '/opt/x/bin'], '/usr/bin')).toContain('link it into /opt/x/bin (');
+    expect(hintFor([], '')).toContain(`add ${NVM_BIN} to the PATH of the Codeman service`);
   });
 
   it('is ok when the login shell of the service finds it', () => {
@@ -224,6 +248,19 @@ describe('readServiceEnv', () => {
     expect(readServiceEnv(io({ platform: 'darwin', readFile: () => `bplist00\0${plist('')}` }))).toBeNull();
   });
 
+  it('lists the Node versions newest first, compared as numbers', () => {
+    const versions = join(homedir(), '.nvm/versions/node');
+    try {
+      for (const v of ['v9.11.2', 'v24.2.0', 'v24.13.1', 'v18.0.0']) mkdirSync(join(versions, v), { recursive: true });
+      const dirs = createRealHost().nodeVersionBinDirs?.() ?? [];
+      expect(dirs.filter((dir) => dir.startsWith(versions))).toEqual(
+        ['v24.13.1', 'v24.2.0', 'v18.0.0', 'v9.11.2'].map((v) => join(versions, v, 'bin'))
+      );
+    } finally {
+      rmSync(versions, { recursive: true, force: true });
+    }
+  });
+
   it('is inert under vitest in the real host', () => {
     expect(createRealHost().service?.()).toBeNull();
   });
@@ -240,7 +277,28 @@ describe('createServiceCliHost', () => {
     });
     expect(service.findOnProcessPath('a')).toBe('/svc/bin/a');
     expect(service.findInLoginShell('codex')).toBe(CODEX);
-    expect(runCommand).toHaveBeenCalledWith('/bin/sh', expect.any(Array), expect.objectContaining({ env }));
+    // `detached`: with a terminal, an interactive shell takes over doctor's own.
+    expect(runCommand).toHaveBeenCalledWith(
+      '/bin/sh',
+      expect.any(Array),
+      expect.objectContaining({ env, cwd: '/home/u', detached: true })
+    );
+  });
+
+  it('gives all login shell lookups of one run a single time budget', () => {
+    let clock = 0;
+    const timeouts: number[] = [];
+    const runCommand = vi.fn((_file: string, _args: string[], options: { timeout: number }) => {
+      timeouts.push(options.timeout);
+      clock += LOGIN_SHELL_BUDGET_MS * 0.4; // a slow profile that succeeds
+      return '';
+    });
+    const service = createServiceCliHost(env, { runCommand, isExecutableFile: () => false, now: () => clock });
+    for (const bin of ['a', 'b', 'c']) expect(service.findInLoginShell(bin)).toBeNull();
+    // Used up: unknown from here on, without starting another shell.
+    expect(() => service.findInLoginShell('d')).toThrow();
+    expect(() => service.findInLoginShell('e')).toThrow();
+    expect(timeouts).toEqual([1, 0.6, 0.2].map((part) => Math.ceil(LOGIN_SHELL_BUDGET_MS * part)));
   });
 
   it('throws, and does not try again, once the login shell has failed', () => {

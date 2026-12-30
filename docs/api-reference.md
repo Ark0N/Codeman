@@ -2035,7 +2035,7 @@ Only replies from `allowedUserIds`, in `guildId`, inside a thread the bridge cre
 
 `GET /api/doctor[?category=core|office|other]` returns the `codeman doctor --json` report (`platform`, `summary`, `tools[]` with `status` `ok` \| `missing` \| `outdated` \| `skipped` \| `error`, `version`, `path`, `installHint`). A LibreOffice that answers `--version` is also given a test conversion; when no PDF comes out (LibreOffice exits 0 on a failed conversion) its row is `error` with the reason in `reason`. The probe engine is synchronous, so it runs in a child process of the same entry script, never on the server's event loop (30 s timeout). It names install paths and versions, so it is admin only in multi-user mode (`403`). `400` for an unknown category, `500` if the child produces no report.
 
-When doctor finds an installed agent CLI that the Codeman service cannot resolve, its row has status `error`, the installed `path`, a `reason`, and an `installHint`. If doctor cannot determine the service environment, it uses its own environment for the result.
+When doctor finds an installed agent CLI that the Codeman service cannot resolve, its row has status `error`, the installed `path`, a `reason`, and an `installHint`. If doctor cannot determine the service environment, it uses its own environment for the result. The login shell lookups this needs share 5 s; a CLI left over after that is judged by doctor's own environment as well.
 
 When the report includes an installed tmux, `tmux.client` describes the executable on
 `PATH` and its full version. `tmux.destinationSocket` and `tmux.destinationClient`

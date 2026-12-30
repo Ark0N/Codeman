@@ -28,6 +28,13 @@ import {
 } from './cli-executable-resolver.js';
 import { resolveLocalShell } from './shell-resolver.js';
 
+/**
+ * What all login shell lookups of one doctor run may take together. Each lookup starts the
+ * shell again, so a profile that needs seconds would otherwise be paid once per CLI, and
+ * `GET /api/doctor` gives up after 30 s with no report at all.
+ */
+export const LOGIN_SHELL_BUDGET_MS = EXEC_TIMEOUT_MS;
+
 const LAUNCHD_DEFAULT_PATH = '/usr/bin:/bin:/usr/sbin:/sbin';
 /** What launchd gives every job besides PATH, and what is the same in doctor's own shell. */
 const LAUNCHD_INHERITED = ['HOME', 'USER', 'LOGNAME', 'SHELL', 'TMPDIR'];
@@ -127,15 +134,19 @@ export function readServiceEnv(io?: ServiceEnvIo): Record<string, string> | null
  *
  * Unlike the server's host, `findInLoginShell` THROWS when the shell failed or timed out:
  * that is "unknown" to doctor, not "not found". It then keeps throwing without another
- * attempt, so a hanging shell profile costs doctor one timeout and not one per CLI.
+ * attempt, so a hanging shell profile costs doctor one timeout and not one per CLI. A
+ * profile that is slow but succeeds is bounded too: all lookups share `LOGIN_SHELL_BUDGET_MS`,
+ * and the CLIs left when it is used up are unknown as well.
  */
 export function createServiceCliHost(
   env: Record<string, string>,
-  io: Pick<ProductionCliResolverHostOptions, 'runCommand' | 'isExecutableFile'> = {}
+  io: Pick<ProductionCliResolverHostOptions, 'runCommand' | 'isExecutableFile'> & { now?: () => number } = {}
 ): CliResolverHost {
   const runCommand: CliResolverCommandRunner =
     io.runCommand ?? ((file, args, options) => execFileSync(file, args, options));
+  const now = io.now ?? (() => performance.now());
   let shellFailed = false;
+  let budgetMs = LOGIN_SHELL_BUDGET_MS;
   const host = createProductionCliResolverHost({
     processPath: env.PATH,
     shellPath: resolveLocalShell(env.SHELL ?? ''),
@@ -143,18 +154,29 @@ export function createServiceCliHost(
     runCommand: (file, args, options) => {
       // `detached` gives the interactive shell no terminal, as under the service. With one it
       // would take over the foreground of the terminal doctor was started from.
-      const asService = { ...options, env, cwd: env.HOME || homedir(), detached: true };
+      const asService = {
+        ...options,
+        // Never 0, which would mean no timeout.
+        timeout: Math.max(1, Math.min(options.timeout, Math.ceil(budgetMs))),
+        env,
+        cwd: env.HOME || homedir(),
+        detached: true,
+      };
+      const startedAt = now();
       try {
         return runCommand(file, args, asService);
       } catch (err) {
         shellFailed = true;
         throw err;
+      } finally {
+        budgetMs -= now() - startedAt;
       }
     },
   });
   return {
     ...host,
     findInLoginShell: (binary) => {
+      if (budgetMs <= 0) shellFailed = true;
       const found = shellFailed ? null : host.findInLoginShell(binary);
       if (shellFailed) throw new Error('the login shell did not answer');
       return found;

@@ -1914,7 +1914,8 @@ Object.assign(CodemanApp.prototype, {
           p.textContent = t.path;
           li.append(p);
         }
-        if (t.status === 'missing' && t.installHint) {
+        // An `error` row carries a hint too: installed, but the service cannot find it.
+        if ((t.status === 'missing' || t.status === 'error') && t.installHint) {
           const h = document.createElement('div');
           h.textContent = `Install: ${t.installHint}`;
           li.append(h);

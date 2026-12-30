@@ -9,7 +9,7 @@
 import { execFileSync } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { dirname, isAbsolute, join } from 'node:path';
+import { delimiter, dirname, isAbsolute, join, sep } from 'node:path';
 import {
   NODE_VERSION_BIN_DIRS,
   type PathResolver,
@@ -130,8 +130,33 @@ function findAsService(
   }
 }
 
-function unreachableRow(row: ToolResult, bin: string, path: string, underNodeVersion: boolean): ToolResult {
-  const link = `link it into ~/.local/bin (ln -s '${path.replaceAll("'", "'\\''")}' ~/.local/bin/${bin})`;
+/**
+ * A folder where a link makes the service find the CLI: one that its lookup really covers,
+ * i.e. the CLI's own search dirs or the service's PATH. `~/.local/bin` is preferred, then any
+ * other folder below home (no root needed), then whatever is left.
+ */
+function linkFolder(searchDirs: string[], service: CliResolverHost): string | undefined {
+  const covered = [...searchDirs, ...service.processPath.split(delimiter)].filter((dir) => isAbsolute(dir));
+  const home = homedir();
+  return (
+    covered.find((dir) => dir === join(home, '.local/bin')) ??
+    covered.find((dir) => dir.startsWith(home + sep)) ??
+    covered[0]
+  );
+}
+
+const shellQuote = (text: string): string => `'${text.replaceAll("'", "'\\''")}'`;
+
+function unreachableRow(
+  row: ToolResult,
+  bin: string,
+  path: string,
+  folder: string | undefined,
+  underNodeVersion: boolean
+): ToolResult {
+  const link = folder
+    ? `link it into ${folder} (ln -s ${shellQuote(path)} ${shellQuote(join(folder, bin))})`
+    : `add ${dirname(path)} to the PATH of the Codeman service`;
   return {
     ...row,
     status: 'error',
@@ -197,7 +222,10 @@ export function checkTool(tool: ToolDependency, host: ProbeHost): ToolResult {
           if (index < ownCandidates) return row;
           break;
         }
-        if (found === null) return unreachableRow(row, bin, candidate, nodeDirs.includes(dirname(candidate)));
+        if (found === null) {
+          const folder = linkFolder(searchDirs, service);
+          return unreachableRow(row, bin, candidate, folder, nodeDirs.includes(dirname(candidate)));
+        }
         if (found === candidate) return row;
         const foundOut = host.runVersion(found, [versionArg ?? '--version']);
         return finalize(base, tool, found, foundOut ? extractVersion(foundOut, versionRegex) : undefined);
@@ -308,9 +336,9 @@ function listNodeVersionBinDirs(): string[] {
     const base = join(home, root);
     if (!binDir) return [base];
     try {
+      // Newest first, compared as numbers: as text, v9 would come before v24.
       return readdirSync(base)
-        .sort()
-        .reverse()
+        .sort((a, b) => b.localeCompare(a, 'en', { numeric: true }))
         .map((version) => join(base, version, binDir));
     } catch {
       return [];
