@@ -4349,6 +4349,7 @@ Object.assign(CodemanApp.prototype, {
   _maybeCloseDockedFilePreviewOnEscape(event) {
     const overlay = this.$('filePreviewOverlay');
     if (!this._isFilePreviewDocked() || !overlay?.classList.contains('visible') || !overlay.contains(event.target)) return false;
+    this._filePreviewEscapeEvent = event;
     event.preventDefault();
     event.stopPropagation();
     this.closeFilePreview();
@@ -5146,6 +5147,11 @@ Object.assign(CodemanApp.prototype, {
         const gridOpen = this.$('folderGridOverlay')?.classList.contains('visible');
         const previewPaging = !!(this.isFilePreviewPage && previewOpen && grid.index !== null);
         if (!gridOpen && !previewPaging) return;
+        // The global Escape handler (app.js) listens on document too and runs first, and
+        // stopPropagation does not stop a second listener on the same node. When this very key
+        // already closed a preview layer, the grid beneath is the next Escape's. Keyed on the
+        // preview, not on defaultPrevented, so another layer that took Escape closes with the grid.
+        if (ev.key === 'Escape' && this._filePreviewEscapeEvent === ev) return;
         const t = ev.target;
         const typing =
           t && (t.isContentEditable || (/^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName) && !t.classList?.contains('xterm-helper-textarea')));
@@ -5959,8 +5965,33 @@ Object.assign(CodemanApp.prototype, {
   // File Viewer edit mode (issue #212 — docs/file-viewer-edit-plan.md)
   // ═══════════════════════════════════════════════════════════════
 
+  /**
+   * Browser prompt before a close, reload or navigation drops unsaved text. Listens only while the
+   * text is dirty: a standing `beforeunload` listener would keep the page out of the back/forward
+   * cache for nothing.
+   */
+  _syncFilePreviewUnloadGuard() {
+    if (!this.filePreviewEdit?.dirty && !this._filePreviewUnloadGuard) return;
+    this._filePreviewUnloadGuard ??= (ev) => {
+      if (!this.filePreviewEdit?.dirty) return;
+      ev.preventDefault();
+      ev.returnValue = true; // older engines ignore preventDefault here
+      // A pop-out has just told the dashboard it is closing (_initWindowChannel). This runs once
+      // the prompt is answered: if the user stayed, take the session back, or two windows size one
+      // PTY. If they left, pagehide announces the close again.
+      if (this.isSoloWindow) {
+        setTimeout(() => {
+          if (!this._soloReleased) this._postWindowMessage({ type: 'detached', id: this.soloSessionId });
+        }, 0);
+      }
+    };
+    if (this.filePreviewEdit?.dirty) window.addEventListener('beforeunload', this._filePreviewUnloadGuard);
+    else window.removeEventListener('beforeunload', this._filePreviewUnloadGuard);
+  },
+
   _resetFilePreviewEdit() {
     this.filePreviewEdit = null;
+    this._syncFilePreviewUnloadGuard?.();
     this.filePreviewEditTarget = null;
     const editBtn = this.$('filePreviewEditBtn');
     if (editBtn) editBtn.hidden = true;
@@ -6043,6 +6074,7 @@ Object.assign(CodemanApp.prototype, {
     const textarea = this.$('filePreviewBody')?.querySelector('textarea.file-preview-editor');
     if (!textarea) return;
     edit.dirty = textarea.value !== edit.original;
+    this._syncFilePreviewUnloadGuard?.();
     const dirtyEl = this.$('filePreviewDirty');
     if (dirtyEl) dirtyEl.hidden = !edit.dirty;
     const saveBtn = this.$('filePreviewSaveBtn');
