@@ -2354,12 +2354,6 @@ html.mobile-init .file-browser-panel {
     }
   }
 
-  .mobile-case-picker-header .modal-close {
-    width: 32px;
-    height: 32px;
-    font-size: 1.5rem;
-  }
-
   /* With the keyboard up the sheet is lifted above it (mobile-handlers.js), so
      what is left to fit is much shorter than 80dvh of the layout viewport. Cap
      the list rather than the sheet, so the search row and the Create button
@@ -3656,12 +3650,6 @@ html:is([data-skin="paper-gray"], [data-skin="solarized-light"], [data-skin="cat
   #createCaseModal .set-head-save.loading {
     opacity: 0.6;
     pointer-events: none;
-  }
-
-  :is(#appSettingsModal, #sessionOptionsModal, #createCaseModal) .set-head-actions .modal-close {
-    width: 36px;
-    height: 36px;
-    font-size: 1.35rem;
   }
 
   :is(#appSettingsModal, #sessionOptionsModal, #createCaseModal) .set-foot {

@@ -1,0 +1,149 @@
+/*
+ * The close button on every popup, dialog, or panel: one size and look for all of them.
+ *
+ * Loaded last. `.popup-close` marks the buttons whose own class is shared with other icon buttons;
+ * `.popup-close--compact` is for thin title bars and one-line messages. A button that removes a row
+ * or a chip is not one of these.
+ */
+button:is(
+    .popup-close,
+    .modal-close,
+    .btn-close,
+    .anim-lab-close,
+    .response-viewer-close,
+    .path-picker-close,
+    .path-preview-close,
+    .orchestrator-close-btn,
+    .approvals-close,
+    .uw-close,
+    .toast-close,
+    .center-status-close,
+    .security-notice-close,
+    .attachment-close-btn,
+    .history-trunc-dismiss
+  ):where(:not([hidden])) {
+  --popup-close-size: 36px;
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  width: var(--popup-close-size);
+  min-width: var(--popup-close-size);
+  height: var(--popup-close-size);
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--bg-hover);
+  color: var(--text);
+  font-size: 26px;
+  font-weight: 400;
+  line-height: 1;
+  opacity: 1;
+  cursor: pointer;
+}
+
+button:is(
+  .popup-close--compact,
+  .uw-close,
+  .toast-close,
+  .center-status-close,
+  .attachment-close-btn,
+  .history-trunc-dismiss
+) {
+  --popup-close-size: 30px;
+  border-radius: 7px;
+  font-size: 22px;
+}
+
+/* On the message's own colour, which can be any. */
+button:is(.toast-close, .center-status-close) {
+  margin-block: -5px;
+  border-color: transparent;
+  background: rgba(127, 127, 127, 0.2);
+  color: inherit;
+}
+
+button:is(
+    .popup-close,
+    .modal-close,
+    .btn-close,
+    .anim-lab-close,
+    .response-viewer-close,
+    .path-picker-close,
+    .path-preview-close,
+    .orchestrator-close-btn,
+    .approvals-close,
+    .uw-close,
+    .security-notice-close,
+    .attachment-close-btn,
+    .history-trunc-dismiss
+  ):hover {
+  border-color: var(--text-dim);
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+/* By the pointer, not the width: a tablet is wide and still used with a finger. */
+@media (pointer: coarse) {
+  button:is(
+    .popup-close,
+    .modal-close,
+    .btn-close,
+    .anim-lab-close,
+    .response-viewer-close,
+    .path-picker-close,
+    .path-preview-close,
+    .orchestrator-close-btn,
+    .approvals-close,
+    .security-notice-close
+  ) {
+    --popup-close-size: var(--touch-target-min);
+    font-size: 28px;
+  }
+
+  button:is(
+    .popup-close--compact,
+    .uw-close,
+    .toast-close,
+    .center-status-close,
+    .attachment-close-btn,
+    .history-trunc-dismiss
+  ) {
+    --popup-close-size: 38px;
+    font-size: 24px;
+  }
+}
+
+/* The floating windows are placed for a desktop: on a phone their close button was past the edge of the screen. */
+@media (max-width: 599px) {
+  .log-viewer-window,
+  .image-popup-window {
+    left: 8px !important;
+    width: calc(100vw - 16px);
+    min-width: 0;
+    max-width: none;
+  }
+
+  #lifecycleWindow {
+    width: calc(100vw - 16px) !important;
+    min-width: 0 !important;
+  }
+
+  #lifecycleWindowHeader {
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
+  #lifecycleWindowHeader > div {
+    flex: 1 1 100%;
+    justify-content: space-between;
+    min-width: 0;
+  }
+
+  #lifecycleWindowHeader > div > div {
+    flex: 1 1 auto;
+    flex-wrap: wrap !important;
+    min-width: 0;
+  }
+}
