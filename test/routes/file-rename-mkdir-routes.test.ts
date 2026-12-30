@@ -28,6 +28,9 @@ import {
 import { homedir, tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import fsp from 'node:fs/promises';
+import { EventEmitter } from 'node:events';
+import { ImageWatcher } from '../../src/image-watcher.js';
+import { _resetUserFileNotes } from '../../src/user-file-notes.js';
 import { createRouteTestHarness, type RouteTestHarness } from './_route-test-utils.js';
 import { registerFileRoutes, _resetFileManagerRateBuckets } from '../../src/web/routes/file-routes.js';
 import { SETTINGS_PATH } from '../../src/web/route-helpers.js';
@@ -60,6 +63,7 @@ describe('Files panel rename and new folder (real fs)', () => {
 
   beforeEach(async () => {
     _resetFileManagerRateBuckets();
+    _resetUserFileNotes();
     harness = await createRouteTestHarness(registerFileRoutes);
     base = realpathSync(mkdtempSync(join(tmpdir(), 'codeman-fileops-')));
     workDir = join(base, 'ws');
@@ -70,6 +74,7 @@ describe('Files panel rename and new folder (real fs)', () => {
   });
 
   afterEach(async () => {
+    _resetUserFileNotes();
     await harness.app.close();
     rmSync(base, { recursive: true, force: true });
     rmSync(SETTINGS_PATH, { force: true });
@@ -907,6 +912,42 @@ describe('Files panel rename and new folder (real fs)', () => {
         expect((await rename(join(sibling, 'src', 'feature.ts'), 'x.ts')).statusCode).toBe(404);
         expect((await mkdir(join(sibling, 'src'), 'x')).statusCode).toBe(404);
         expect(readdirSync(join(sibling, 'src'))).toEqual(['feature.ts']);
+      });
+    });
+
+    describe('image watcher integration', () => {
+      async function announced(dir: string, files: string[]): Promise<string[]> {
+        const watcher = new ImageWatcher();
+        const names: string[] = [];
+        watcher.on('attachment:detected', (event: { fileName: string }) => names.push(event.fileName));
+        watcher.on('image:detected', (event: { fileName: string }) => names.push(event.fileName));
+        watcher.watchSession('s', dir);
+        try {
+          const chokidar = (watcher as unknown as { sessionWatchers: Map<string, EventEmitter> }).sessionWatchers.get(
+            's'
+          );
+          for (const file of files) chokidar?.emit('add', join(dir, file));
+          await new Promise((done) => setTimeout(done, 400));
+          return names.sort();
+        } finally {
+          watcher.stop();
+        }
+      }
+
+      it('skips a renamed file under its new name while emitting an agent file beside it', async () => {
+        writeFileSync(join(workDir, 'draft.txt'), 'bytes');
+        expect((await rename('draft.txt', 'chosen.png')).statusCode).toBe(200);
+        writeFileSync(join(workDir, 'agent.png'), 'bytes');
+
+        expect(await announced(workDir, ['chosen.png', 'agent.png'])).toEqual(['agent.png']);
+      });
+
+      it('emits a renamed file again once modified in place afterwards', async () => {
+        writeFileSync(join(workDir, 'a.png'), 'original');
+        expect((await rename('a.png', 'b.png')).statusCode).toBe(200);
+        writeFileSync(join(workDir, 'b.png'), 'rewritten by agent');
+
+        expect(await announced(workDir, ['b.png'])).toEqual(['b.png']);
       });
     });
 

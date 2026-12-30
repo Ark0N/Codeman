@@ -31,6 +31,7 @@ vi.mock('node:fs', async (importOriginal) => {
 });
 
 import { ImageWatcher } from '../src/image-watcher.js';
+import * as userFileNotes from '../src/user-file-notes.js';
 import { watch } from 'chokidar';
 import { statSync } from 'node:fs';
 
@@ -417,6 +418,57 @@ describe('ImageWatcher', () => {
 
       // Restore
       vi.mocked(statSync).mockReturnValue({ size: 2048 } as ReturnType<typeof statSync>);
+    });
+  });
+
+  // ========== User-uploaded / Renamed File Suppression ==========
+
+  describe('user file suppression', () => {
+    afterEach(() => {
+      vi.restoreAllMocks();
+    });
+
+    it('skips attachment:detected and image:detected for user-noted files while emitting agent files', () => {
+      const attachmentHandler = vi.fn();
+      const imageHandler = vi.fn();
+      watcher.on('attachment:detected', attachmentHandler);
+      watcher.on('image:detected', imageHandler);
+
+      vi.spyOn(userFileNotes, 'isUserFile').mockImplementation((p) => p.includes('/user-'));
+
+      watcher.watchSession('session-1', '/home/user/project');
+      const chokidarWatcher = mockWatchers.get('/home/user/project')!;
+      chokidarWatcher.emit('add', '/home/user/project/user-upload.png');
+      chokidarWatcher.emit('add', '/home/user/project/user-upload.jpg');
+      chokidarWatcher.emit('add', '/home/user/project/user-upload.pdf');
+      chokidarWatcher.emit('add', '/home/user/project/agent.png');
+      chokidarWatcher.emit('add', '/home/user/project/agent.jpg');
+      vi.advanceTimersByTime(300);
+
+      expect(attachmentHandler).toHaveBeenCalledTimes(1);
+      expect(attachmentHandler.mock.calls[0][0].fileName).toBe('agent.png');
+      expect(imageHandler).toHaveBeenCalledTimes(1);
+      expect(imageHandler.mock.calls[0][0].fileName).toBe('agent.jpg');
+    });
+
+    it('does not count skipped user files against the burst limit', () => {
+      const imageHandler = vi.fn();
+      watcher.on('image:detected', imageHandler);
+      vi.spyOn(userFileNotes, 'isUserFile').mockImplementation((p) => p.includes('/user-'));
+
+      watcher.watchSession('session-1', '/home/user/project');
+      const chokidarWatcher = mockWatchers.get('/home/user/project')!;
+
+      for (let i = 0; i < 25; i++) {
+        chokidarWatcher.emit('add', `/home/user/project/user-${i}.jpg`);
+        vi.advanceTimersByTime(250);
+      }
+      expect(imageHandler).not.toHaveBeenCalled();
+
+      chokidarWatcher.emit('add', '/home/user/project/agent.jpg');
+      vi.advanceTimersByTime(300);
+      expect(imageHandler).toHaveBeenCalledTimes(1);
+      expect(imageHandler.mock.calls[0][0].fileName).toBe('agent.jpg');
     });
   });
 
