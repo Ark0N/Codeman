@@ -21,6 +21,7 @@ const POPUPS: Array<[string, string, string, 'compact'?]> = [
   ['local model', 'app.openLocalModelWindow()', '#localModelModal .modal-close'],
   ['case picker', 'app.showMobileCasePicker()', '#mobileCasePickerModal .modal-close'],
   ['help', 'app.showHelp()', '#helpModal .modal-close'],
+  ['keyboard shortcuts', 'app.showShortcutOverlay()', '#shortcutOverlayModal .modal-close'],
   ['files', 'app.toggleFileBrowserButton()', '#fileBrowserPanel .popup-close'],
   ['changes', 'app.toggleGitStatusPanel()', '#gitStatusPanel .popup-close'],
   ['attachments', 'app.openAttachmentHistory()', '#attachmentHistoryCloseBtn'],
@@ -105,6 +106,34 @@ describe.each([
         const modalBox = (await page.locator('#helpModal > .modal-content').boundingBox())!;
         expect(Math.round(modalBox.height)).toBe(options.viewport.height);
       }
+    } finally {
+      await page.close();
+    }
+  });
+
+  it('scrolls the lifecycle log to its last row, whatever its header takes', async () => {
+    page = await context.newPage();
+    try {
+      await page.goto(`http://localhost:${server.boundPort}`, { waitUntil: 'domcontentloaded' });
+      await page.waitForFunction(() => (window as any).app?.terminal);
+      const last = await page.evaluate(() => {
+        const app = (window as any).app;
+        app.loadLifecycleLog = () => {};
+        app.openLifecycleLog();
+        const rows = document.getElementById('lifecycleTableBody')!;
+        rows.innerHTML = Array.from({ length: 60 }, (_, i) => `<tr><td>row ${i}</td></tr>`).join('');
+        const body = document.getElementById('lifecycleTable')!.parentElement!;
+        body.scrollTop = body.scrollHeight;
+        const win = document.getElementById('lifecycleWindow')!;
+        return {
+          scrolled: body.scrollTop > 0,
+          row: rows.lastElementChild!.getBoundingClientRect().bottom,
+          // Inside the window's own 1px border.
+          window: win.getBoundingClientRect().bottom - 1,
+        };
+      });
+      expect(last.scrolled).toBe(true);
+      expect(last.row).toBeLessThanOrEqual(last.window);
     } finally {
       await page.close();
     }

@@ -2967,7 +2967,8 @@ Object.assign(CodemanApp.prototype, {
 
   openLifecycleLog() {
     const win = document.getElementById('lifecycleWindow');
-    win.style.display = 'block';
+    // A column, so the rows take what the header leaves: its height differs per device.
+    win.style.display = 'flex';
     // Reset transform so it appears centered initially
     if (!win._dragInitialized) {
       win.style.left = '50%';

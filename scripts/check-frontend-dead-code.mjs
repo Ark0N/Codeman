@@ -12,8 +12,8 @@
  * those files, `index.html` (inline handlers), the gesture overlay's source and the
  * tests. A name that appears nowhere but at its own definition is reported.
  *
- * CSS: every class and id selector in `styles.css` and `mobile.css`, checked against
- * the same text. A class built at runtime (`tab-state-${state}`) is recognised by its
+ * CSS: every class and id selector in `styles.css`, `mobile.css` and `popup-close.css`,
+ * checked against the same text. A class built at runtime (`tab-state-${state}`) is recognised by its
  * prefix and skipped, so the report holds only names no code can produce.
  *
  * Text matching is deliberately conservative: a mention in a comment does not count,

@@ -4438,7 +4438,7 @@
   </div>
 
   <!-- Session Lifecycle Audit Log (floating window) -->
-  <div id="lifecycleWindow" style="display:none;position:fixed;z-index:2000;top:60px;left:50%;transform:translateX(-50%);width:900px;max-width:95vw;min-width:400px;min-height:250px;height:520px;background:#111;border:1px solid #333;border-radius:8px;box-shadow:0 8px 32px rgba(0,0,0,0.6);resize:both;overflow:hidden">
+  <div id="lifecycleWindow" style="display:none;flex-direction:column;position:fixed;z-index:2000;top:60px;left:50%;transform:translateX(-50%);width:900px;max-width:95vw;min-width:400px;min-height:250px;height:520px;background:#111;border:1px solid #333;border-radius:8px;box-shadow:0 8px 32px rgba(0,0,0,0.6);resize:both;overflow:hidden">
     <div id="lifecycleWindowHeader" style="display:flex;align-items:center;justify-content:space-between;padding:6px 12px;background:#1a1a2e;border-bottom:1px solid #333;cursor:move;user-select:none;border-radius:8px 8px 0 0">
       <span style="color:#e0e0e0;font-size:13px;font-weight:600">Session Lifecycle Log</span>
       <div style="display:flex;gap:8px;align-items:center">
@@ -4461,7 +4461,7 @@
         <button class="popup-close popup-close--compact" onclick="app.closeLifecycleLog()" aria-label="Close">&times;</button>
       </div>
     </div>
-    <div style="overflow:auto;height:calc(100% - 36px);padding:4px 0">
+    <div style="overflow:auto;flex:1;min-height:0;padding:4px 0">
       <table id="lifecycleTable" style="width:100%;border-collapse:collapse;font-size:12px;font-family:monospace">
         <thead>
           <tr style="color:#888;text-align:left;border-bottom:1px solid #333;position:sticky;top:0;background:#111">
