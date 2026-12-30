@@ -364,10 +364,11 @@ Object.assign(CodemanApp.prototype, {
   /**
    * Right-click (or the menu key) on a web tab in the vertical rail opens its
    * actions (Focus, group moves, settings, close), the flat rail included, where it is
-   * the way in beside the row's "..." button. Everywhere else the browser keeps its own menu.
+   * the way in beside the row's "..." button. Like that button it needs no tab layout.
+   * Everywhere else the browser keeps its own menu.
    */
   handleWebviewTabContextMenu(event, id) {
-    if (!this._tabLayoutEditable?.()) return false;
+    if (this._tabOrientation?.() !== 'vertical') return false;
     return this.openTabWebviewMenu?.(event, id);
   },
 

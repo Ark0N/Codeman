@@ -341,6 +341,16 @@ describe('adding and removing', () => {
     expect(document.querySelectorAll('.tab-rail-action-menu')).toHaveLength(0);
   });
 
+  it('a web tab: right-click in the rail opens the menu without a tab layout too, as its "..." does', () => {
+    const app = makeApp(null);
+    const web = document.querySelector<HTMLElement>('#sessionTabs .session-tab[data-webview-id="w1"]')!;
+    const event = new win.MouseEvent('contextmenu', { bubbles: true, cancelable: true });
+    Object.defineProperty(event, 'currentTarget', { value: web });
+    app.handleWebviewTabContextMenu(event, 'w1');
+    expect(event.defaultPrevented).toBe(true);
+    expect(menuLabels()).toEqual(['Web tab settings', 'Close web tab']);
+  });
+
   it('right-click on a shortcut offers Remove from Focus only', async () => {
     const puts = installFetch();
     makeApp();
