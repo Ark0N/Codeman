@@ -55,8 +55,8 @@ Notable behaviours:
   immediately dies.
 - **`CODEMAN_PASSWORD` is never written into the unit file.** Add it yourself if the service
   needs authentication.
-- **It refuses when a server is already running** on that data directory, for the same reason
-  detached mode does.
+- **It refuses when a server is already running** on that data directory, checking the supervisor directly, the daemon pidfile, and `/api/status` on the requested address.
+- **Re-running it keeps your customizations.** Existing operator settings (such as `CODEMAN_PASSWORD`, `CODEMAN_ALLOWED_HOSTS`, extra `[Service]` directives, and custom plist entries) are backed up to `service-backup/` under the data dir and carried over into the rewritten file, with mode `0600`.
 - **It verifies rather than assumes.** `launchctl load` and a clean spawn are both silent
   about a server that starts and immediately exits, so the parent polls until the child
   answers or dies.
