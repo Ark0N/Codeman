@@ -100,8 +100,8 @@ function headerValues(value: string | string[] | undefined): string[] {
  * Suppresses the native Basic Auth dialog challenge on browser background requests
  * (fetch / EventSource / XHR) so an expired cookie does not trigger repeated browser
  * credential prompts. Top-level document navigations (`Sec-Fetch-Mode: navigate`) and
- * non-browser clients (curl, CLI, scripts without those headers) still receive the
- * Basic challenge.
+ * clients that send none of those headers (curl, the CLI) still receive the Basic
+ * challenge. Node's own `fetch` sends `Sec-Fetch-Mode: cors`, so it does not.
  */
 export function shouldSendBasicChallenge(req: Pick<FastifyRequest, 'headers'>): boolean {
   const secFetchModes = headerValues(req.headers['sec-fetch-mode']);

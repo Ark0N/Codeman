@@ -89,8 +89,46 @@ describe('api-client X-Requested-With header', () => {
     const panelsUi = read('panels-ui.js');
     expect(appJs).toContain("fetch('/api/status', { headers: { 'X-Requested-With': 'fetch' } })");
     expect(appJs).toContain("fetch('/api/settings', { headers: { 'X-Requested-With': 'fetch' } })");
+    // Timer-driven too: the queued-input sweep (2s) and the remote-host poll.
+    expect(appJs).toMatch(
+      /resp = await fetch\(`\/api\/sessions\/\$\{sessionId\}\/input`[\s\S]{0,220}'X-Requested-With': 'fetch'/
+    );
+    expect(read('host-wake-ui.js')).toMatch(/\/reachability[\s\S]{0,80}'X-Requested-With': 'fetch'/);
     expect(panelsUi).toMatch(
       /fetch\('\/api\/system\/stats'[\s\S]{0,120}headers:\s*\{\s*'X-Requested-With':\s*'fetch'\s*\}/
     );
+  });
+
+  it('sends the crash-diagnostics heartbeat with the header, in a request that outlives the page', () => {
+    // app.js up to the end of the diagnostics block, with the interval captured instead of armed.
+    const appJs = read('app.js');
+    const source = appJs.slice(0, appJs.indexOf("window.addEventListener('error'"));
+    const fetchSpy = vi.fn(async (_url: string, _init: RequestInit) => ({ ok: true }));
+    const sendBeacon = vi.fn();
+    const ticks: Array<() => void> = [];
+    const context = vm.createContext({
+      console: { log: vi.fn() },
+      fetch: fetchSpy,
+      navigator: { sendBeacon },
+      CodemanBase: { url: (p: string) => `/base${p}` },
+      localStorage: { getItem: () => 'old trail', setItem: () => {} },
+      document: { addEventListener: () => {}, visibilityState: 'visible' },
+      window: { addEventListener: () => {} },
+      setInterval: (fn: () => void) => ticks.push(fn),
+    });
+    vm.runInContext(source, context, { filename: 'app.js' });
+    for (const tick of ticks) tick();
+
+    // The previous page's trail once at load, then this page's on each tick.
+    expect(fetchSpy).toHaveBeenCalledTimes(2);
+    for (const [url, init] of fetchSpy.mock.calls) {
+      expect(url).toBe('/base/api/crash-diag');
+      expect(init).toMatchObject({ method: 'POST', keepalive: true, headers: { 'X-Requested-With': 'fetch' } });
+    }
+    const [previous, current] = fetchSpy.mock.calls.map(([, init]) => JSON.parse(String(init.body)));
+    expect(previous.data).toBe('old trail');
+    expect(previous.id).toBe(`${current.id}-prev`);
+    expect(current.data).toContain('PAGE LOAD');
+    expect(sendBeacon).not.toHaveBeenCalled();
   });
 });

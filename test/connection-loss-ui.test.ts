@@ -278,6 +278,7 @@ function loadAppHarness(fetchImpl: (url: string, init?: RequestInit) => Promise<
     EventSource: FakeProbeEventSource,
     URLSearchParams,
     fetch: fetchSpy,
+    AbortController,
     CodemanBase: { base: '', url: (p: string) => p },
     navigator: { onLine: true },
     location: { protocol: 'http:', host: 'codeman.test', pathname: '/', search: '', hash: '', reload },
@@ -348,7 +349,10 @@ describe('SSE failure 401 probe and signed-out UI', () => {
     FakeProbeEventSource.all[0].fail();
 
     expect(fetchSpy).toHaveBeenCalledTimes(1);
-    expect(fetchSpy).toHaveBeenCalledWith('/api/status', { headers: { 'X-Requested-With': 'fetch' } });
+    expect(fetchSpy).toHaveBeenCalledWith(
+      '/api/status',
+      expect.objectContaining({ headers: { 'X-Requested-With': 'fetch' } })
+    );
 
     await flushMicrotasks();
 
@@ -428,6 +432,27 @@ describe('SSE failure 401 probe and signed-out UI', () => {
     resolveProbe({ status: 503 });
     await flushMicrotasks();
     expect(app._sseAuthProbeInFlight).toBe(false);
+  });
+
+  it('gives up on a probe that is never answered, so the next SSE failure can probe again', async () => {
+    const { app, fetchSpy } = loadAppHarness(
+      (_url, init) =>
+        new Promise((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => reject(new Error('aborted')));
+        })
+    );
+    app._connectionStatus = 'reconnecting';
+    app._probeSseAuthFailure();
+    await vi.advanceTimersByTimeAsync(9_000);
+    expect(app._sseAuthProbeInFlight).toBe(true);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(app._sseAuthProbeInFlight).toBe(false);
+    expect(app._signedOut).toBe(false);
+
+    fetchSpy.mockResolvedValueOnce({ status: 401 });
+    app._probeSseAuthFailure();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(app._signedOut).toBe(true);
   });
 
   it('resets signed-out state when SSE opens cleanly', () => {

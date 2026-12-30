@@ -90,6 +90,21 @@ const _crashDiag = {
   }
 };
 
+// Send breadcrumbs to the server. `keepalive` lets the request outlive the page the way
+// navigator.sendBeacon does; sendBeacon itself cannot carry X-Requested-With, and without
+// that header a signed-out tab on plain HTTP got a Basic challenge every 2s, each one a
+// native login prompt. The string body keeps the text/plain content type the server reads.
+function _sendCrashDiag(data, id) {
+  try {
+    fetch(CodemanBase.url('/api/crash-diag'), {
+      method: 'POST',
+      keepalive: true,
+      headers: { 'X-Requested-With': 'fetch' },
+      body: JSON.stringify({ data, id }),
+    }).catch(() => {});
+  } catch {}
+}
+
 // Log previous crash breadcrumbs on startup, and re-beacon them under a
 // distinct page id — an iOS PWA reload wipes the in-memory trail, and without
 // this the fresh page's first beacon would be all the server ever sees.
@@ -97,18 +112,14 @@ try {
   const prev = localStorage.getItem('codeman-crash-diag');
   if (prev) {
     console.log('[CRASH-DIAG] Previous session breadcrumbs:\n' + prev);
-    navigator.sendBeacon(CodemanBase.url('/api/crash-diag'), JSON.stringify({ data: prev, id: _crashDiag._pageId + '-prev' }));
+    _sendCrashDiag(prev, _crashDiag._pageId + '-prev');
   }
 } catch {}
 _crashDiag.log('PAGE LOAD');
 
 // Heartbeat: send breadcrumbs to server every 2s so they survive tab freezes.
 function _crashDiagBeacon() {
-  try {
-    if (_crashDiag._entries.length > 0) {
-      navigator.sendBeacon(CodemanBase.url('/api/crash-diag'), JSON.stringify({ data: _crashDiag._entries.join('\n'), id: _crashDiag._pageId }));
-    }
-  } catch {}
+  if (_crashDiag._entries.length > 0) _sendCrashDiag(_crashDiag._entries.join('\n'), _crashDiag._pageId);
 }
 setInterval(() => {
   try { localStorage.setItem('codeman-crash-heartbeat', String(Date.now())); } catch {}
@@ -163,6 +174,9 @@ HTMLCanvasElement.prototype.getContext = function(type, ...args) {
   return ctx;
 };
 
+
+/** How long the 401 check after an SSE failure waits for an answer (`_probeSseAuthFailure`). */
+const SSE_AUTH_PROBE_TIMEOUT_MS = 10_000;
 
 // ═══════════════════════════════════════════════════════════════
 // SSE Handler Map — event-to-method routing table
@@ -2465,7 +2479,8 @@ class CodemanApp {
 
   /**
    * Check whether an SSE failure is actually a 401 signed-out session.
-   * Guarded so at most one probe is in flight at a time.
+   * Guarded so at most one probe is in flight at a time, and bounded, or a server that
+   * accepts the request and never answers would block every later probe.
    */
   _probeSseAuthFailure() {
     if (this._signedOut || this._sseAuthProbeInFlight || typeof fetch !== 'function') return;
@@ -2474,7 +2489,9 @@ class CodemanApp {
       typeof CodemanBase !== 'undefined' && CodemanBase && typeof CodemanBase.url === 'function'
         ? CodemanBase.url('/api/status')
         : '/api/status';
-    fetch(statusUrl, { headers: { 'X-Requested-With': 'fetch' } })
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), SSE_AUTH_PROBE_TIMEOUT_MS);
+    fetch(statusUrl, { headers: { 'X-Requested-With': 'fetch' }, signal: controller.signal })
       .then((res) => {
         if (res && res.status === 401 && this._connectionStatus !== 'connected') {
           this._markSignedOut();
@@ -2484,6 +2501,7 @@ class CodemanApp {
         // Network error or aborted probe: keep the normal reconnect loop running.
       })
       .finally(() => {
+        clearTimeout(timeout);
         this._sseAuthProbeInFlight = false;
       });
   }
@@ -4822,7 +4840,8 @@ class CodemanApp {
             if (rec.useMux) body.useMux = true;
             resp = await fetch(`/api/sessions/${sessionId}/input`, {
               method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
+              // The sweep repeats this every 2s, signed out or not: see _sendCrashDiag.
+              headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'fetch' },
               body: JSON.stringify(body),
               keepalive: rec.data.length < 65536,
             });
