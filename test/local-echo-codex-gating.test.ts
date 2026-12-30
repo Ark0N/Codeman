@@ -1,26 +1,29 @@
 /**
- * @fileoverview Local-echo gating and input-ordering helpers for codex
- * sessions (issues #218/#219/#220/#222).
+ * @fileoverview Local-echo gating and input-ordering helpers for Codex and OpenCode.
  *
  * Codex's composer is interactive per keystroke: typing "/" pops a
  * live-filtering command picker (#222), the composer grows as it wraps
  * (#220), pastes arrive bracketed (#219) and arrows edit server-side state
  * (#218). The buffer-until-Enter local echo overlay starves all of that, so
- * codex-mode sessions must use plain PTY echo like shell. The shared overlay
+ * Codex and OpenCode use predictive write-through echo. The shared overlay
  * branch (e.g. Claude and Gemini) additionally flushes typed-but-unsent text
  * before forwarding bracketed pastes and composer nav keys, and hands the
  * session to pass-through after a nav key.
  *
- * Loaded via `vm` with a stubbed context (no jsdom), mirroring
- * test/input-send-order.test.ts. End-to-end behavior was verified against a
- * real codex 0.147.0 TUI in tmux through a headless browser.
+ * The browser mixin runs in a VM, and the sidebar cases couple its gates
+ * to the real predictor, using xterm's parser and a jsdom overlay.
  */
 import { readFileSync } from 'node:fs';
 import { performance } from 'node:perf_hooks';
 import { resolve } from 'node:path';
 import vm from 'node:vm';
-import { describe, expect, it, vi } from 'vitest';
+import { JSDOM } from 'jsdom';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Mock } from 'vitest';
+import { PredictiveEchoAddon, type PredictRightEdge } from '../packages/xterm-zerolag-input/src/index.js';
+import { CELL_W, createReplayTerminal } from '../packages/xterm-zerolag-input/test/replay-helpers.js';
+import { isKnownPredictProfile } from '../src/config/cli-registry/profiles.js';
+import { STOCK_CLIS } from '../src/config/cli-registry/stock.js';
 
 type OverlayStub = {
   pendingText: string;
@@ -232,29 +235,34 @@ describe('insertTerminalText pass-through routing', () => {
 
 type PredictorStub = {
   predictChar: ReturnType<typeof vi.fn>;
+  predictText?: ReturnType<typeof vi.fn>;
   predictBackspace: ReturnType<typeof vi.fn>;
   clearPredictions: ReturnType<typeof vi.fn>;
   setPredictWhen: ReturnType<typeof vi.fn>;
+  setPredictRightEdge: ReturnType<typeof vi.fn>;
 };
 
-type PredictiveApp = AppInstance & {
+type PredictiveApp<Predictor = PredictorStub> = AppInstance & {
   _localEchoPolicy?: string;
-  _predictiveEcho?: PredictorStub | null;
-  _predictHookOnData(data: string): void;
+  _predictiveEcho?: Predictor | null;
+  _predictHookOnData(data: string, isPaste?: boolean): void;
 };
 
 function makePredictor(): PredictorStub {
   return {
     predictChar: vi.fn().mockReturnValue(true),
+    predictText: vi.fn().mockReturnValue(true),
     predictBackspace: vi.fn().mockReturnValue(true),
     clearPredictions: vi.fn(),
     setPredictWhen: vi.fn(),
+    setPredictRightEdge: vi.fn(),
   };
 }
 
 const classifyPredictInput = terminalInput.classifyPredictInput as (data: string) => string;
 const isCodexComposerRow = terminalInput.isCodexComposerRow as (t: unknown) => boolean;
 const isOpencodeComposerRow = terminalInput.isOpencodeComposerRow as (t: unknown) => boolean;
+const opencodeComposerRightEdge = terminalInput.opencodeComposerRightEdge as PredictRightEdge;
 
 describe('CodemanTerminalInput.classifyPredictInput', () => {
   it.each([
@@ -275,7 +283,7 @@ describe('CodemanTerminalInput.classifyPredictInput', () => {
     ['\x1b[3~', 'clear'], // Delete
     ['\x1b[200~hi\x1b[201~', 'clear'], // bracketed paste
     ['\x1b[<0;10;5M', 'clear'], // mouse SGR report
-    ['abc', 'text'], // plain multi-char paste
+    ['abc', 'text'], // multi-character commit
     ['👨‍👩‍👧', 'text'], // ZWJ emoji cluster
     ['\r\n', 'clear'],
   ])('classifies %j as %s', (data, expected) => {
@@ -283,13 +291,14 @@ describe('CodemanTerminalInput.classifyPredictInput', () => {
   });
 });
 
-function terminalWithCursorRow(text: string | null) {
+function terminalWithCursorRow(text: string | null, cursorX = 5) {
   return {
     buffer: {
       active: {
         baseY: 4,
         viewportY: 1,
         cursorY: 2,
+        cursorX,
         getLine: (y: number) => (y === 6 && text !== null ? { translateToString: () => text } : undefined),
       },
     },
@@ -344,12 +353,23 @@ describe('CodemanTerminalInput.isOpencodeComposerRow', () => {
     expect(isOpencodeComposerRow(terminalWithCursorRow(row))).toBe(true);
   });
 
-  it.each(['', '  Press Enter to continue', '  \u2502  light bar', '  |  ASCII bar', '\u203a codex'])(
-    'rejects the non-composer row %j',
-    (row) => {
-      expect(isOpencodeComposerRow(terminalWithCursorRow(row))).toBe(false);
-    }
-  );
+  it.each([
+    '',
+    '  Press Enter to continue',
+    '  \u2502  light bar',
+    '  |  ASCII bar',
+    '\u203a codex',
+    '  prose with a \u2503 in the middle',
+    '  Name \u2503 Value \u2503 Status',
+    '  answer'.padEnd(120) + '\u2503 Sidebar',
+    '\u203a composer text \u2503 heavy bar',
+  ])('rejects the non-composer row %j', (row) => {
+    expect(isOpencodeComposerRow(terminalWithCursorRow(row))).toBe(false);
+  });
+
+  it('rejects an otherwise blank main column with a sidebar bar to the right of the cursor', () => {
+    expect(isOpencodeComposerRow(terminalWithCursorRow(' '.repeat(120) + '\u2503 Sidebar'))).toBe(false);
+  });
 
   it('returns false for a missing row or a failed buffer read', () => {
     expect(isOpencodeComposerRow(terminalWithCursorRow(null))).toBe(false);
@@ -375,17 +395,26 @@ describe('_updateLocalEchoState echo policy', () => {
     expect(app._predictiveEcho.clearPredictions).not.toHaveBeenCalled();
   });
 
+  it.each(['codex', 'opencode'])('declares a known stock predictive echo profile for %s', (mode) => {
+    const echo = STOCK_CLIS.find((entry) => entry.id === mode)?.capabilities.echo;
+    expect(echo).toMatchObject({ policy: 'predict', predictProfile: mode });
+    expect(isKnownPredictProfile(echo?.predictProfile)).toBe(true);
+  });
+
   it('updates the composer gate when switching between predictive sessions', () => {
     const app = makeApp('codex') as PredictiveApp;
     app.sessions.set('s2', { mode: 'opencode' });
     app._predictiveEcho = makePredictor();
     app._updateLocalEchoState();
+    expect(app._predictiveEcho.setPredictRightEdge).toHaveBeenLastCalledWith(null);
     app.activeSessionId = 's2';
     app._updateLocalEchoState();
     expect(app._predictiveEcho.setPredictWhen).toHaveBeenLastCalledWith(isOpencodeComposerRow);
+    expect(app._predictiveEcho.setPredictRightEdge).toHaveBeenLastCalledWith(opencodeComposerRightEdge);
     app.activeSessionId = 's1';
     app._updateLocalEchoState();
     expect(app._predictiveEcho.setPredictWhen).toHaveBeenLastCalledWith(isCodexComposerRow);
+    expect(app._predictiveEcho.setPredictRightEdge).toHaveBeenLastCalledWith(null);
   });
 
   it.each(['codex', 'opencode'])("%s + setting OFF selects 'off' and clears predictions", (mode) => {
@@ -426,8 +455,8 @@ describe('_updateLocalEchoState echo policy', () => {
 });
 
 describe('_predictHookOnData (wire neutrality)', () => {
-  function makePredictApp(): PredictiveApp {
-    const app = makeApp('codex') as PredictiveApp;
+  function makePredictApp(mode = 'codex'): PredictiveApp {
+    const app = makeApp(mode) as PredictiveApp;
     app._predictiveEcho = makePredictor();
     app._updateLocalEchoState(); // -> 'predict'
     return app;
@@ -443,13 +472,39 @@ describe('_predictHookOnData (wire neutrality)', () => {
     expect(app._predictiveEcho!.clearPredictions).toHaveBeenCalled();
   });
 
-  it("kind 'text' (plain paste, IME commit) clears the run like 'clear'", () => {
-    // Review finding: an IME word-commit changes the composer without a
-    // prediction; new predictions after it would mis-anchor until cascade.
-    const app = makePredictApp();
-    app._predictHookOnData('pasted text');
+  it.each(['codex', 'opencode'])('predicts multi-character commits atomically for %s', (mode) => {
+    const app = makePredictApp(mode);
+    app._predictHookOnData('\u4f60\u597d');
+    expect(app._predictiveEcho!.predictText).toHaveBeenCalledExactlyOnceWith('\u4f60\u597d');
     expect(app._predictiveEcho!.predictChar).not.toHaveBeenCalled();
-    expect(app._predictiveEcho!.clearPredictions).toHaveBeenCalled();
+    expect(app._predictiveEcho!.clearPredictions).not.toHaveBeenCalled();
+  });
+
+  it('clears predictions when predictText rejects a commit', () => {
+    const app = makePredictApp();
+    app._predictiveEcho!.predictText!.mockReturnValue(false);
+    app._predictHookOnData('committed text');
+    expect(app._predictiveEcho!.predictText).toHaveBeenCalledExactlyOnceWith('committed text');
+    expect(app._predictiveEcho!.clearPredictions).toHaveBeenCalledOnce();
+  });
+
+  it('clears predictions if the loaded bundle has no predictText method', () => {
+    const app = makePredictApp();
+    delete app._predictiveEcho!.predictText;
+    app._predictHookOnData('committed text');
+    expect(app._predictiveEcho!.clearPredictions).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    ['\x1b[200~pasted text\x1b[201~', false],
+    ['pasted text', true],
+    ['x', true],
+  ])('clears predictions for paste %j (from a browser event: %s)', (data, isPaste) => {
+    const app = makePredictApp('opencode');
+    app._predictHookOnData(data, isPaste);
+    expect(app._predictiveEcho!.predictText).not.toHaveBeenCalled();
+    expect(app._predictiveEcho!.predictChar).not.toHaveBeenCalled();
+    expect(app._predictiveEcho!.clearPredictions).toHaveBeenCalledOnce();
   });
 
   it('never touches _pendingInput and never sends (visual-only pin)', () => {
@@ -484,6 +539,72 @@ describe('_predictHookOnData (wire neutrality)', () => {
     expect(() => app._predictHookOnData('h')).not.toThrow();
     expect(app._pendingInput.get('s1')).toBe('queued');
     expect(app._enqueueReliableInput).not.toHaveBeenCalled();
+  });
+});
+
+describe('OpenCode composer boundary', () => {
+  let dom: JSDOM;
+  beforeEach(() => {
+    dom = new JSDOM();
+    vi.stubGlobal('document', dom.window.document);
+    vi.stubGlobal('getComputedStyle', dom.window.getComputedStyle.bind(dom.window));
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    dom.window.close();
+  });
+
+  it.each(['background', 'vertical border', 'bottom border'])(
+    'keeps 26 keys ahead of echo inside the 160-column layout using the %s',
+    async (boundary) => {
+      const replay = createReplayTerminal(160, 6);
+      const addon = new PredictiveEchoAddon();
+      const app = makeApp('opencode') as PredictiveApp<PredictiveEchoAddon>;
+      app._predictiveEcho = addon;
+      addon.activate(replay.hybrid);
+      try {
+        const sidebar = 141;
+        let frame = '\x1b[4;3H\u2503';
+        if (boundary === 'background') {
+          frame += '\x1b[48;5;234m  \u4f60' + ' '.repeat(sidebar - 7) + '\x1b[0m';
+        }
+        frame += '\x1b[4;142H' + (boundary === 'vertical border' ? '\u2502 ' : '') + 'Sidebar';
+        if (boundary === 'bottom border') frame += '\x1b[5;3H\u2579' + '\u2580'.repeat(sidebar - 3);
+        await replay.write(frame + '\x1b[4;131H');
+        app._updateLocalEchoState();
+        for (let i = 0; i < 26; i++) app._predictHookOnData('x');
+        expect(replay.spans().map((span) => Number.parseFloat(span.style.left) / CELL_W)).toEqual([
+          130, 131, 132, 133, 134, 135, 136,
+        ]);
+
+        // A commit that crosses the remaining edge is rejected as a unit and
+        // holds the old display anchor while its real echo is in flight.
+        app._predictHookOnData('\u4f60\u597d');
+        app._predictHookOnData('x');
+        expect(replay.spanCount()).toBe(0);
+      } finally {
+        addon.dispose();
+        replay.cleanup();
+      }
+    }
+  );
+
+  it('uses the terminal margin for a full-width OpenCode row', async () => {
+    const replay = createReplayTerminal(160, 6);
+    const addon = new PredictiveEchoAddon();
+    const app = makeApp('opencode') as PredictiveApp<PredictiveEchoAddon>;
+    app._predictiveEcho = addon;
+    addon.activate(replay.hybrid);
+    try {
+      await replay.write('\x1b[4;3H\u2503\x1b[4;155H');
+      app._updateLocalEchoState();
+      for (let i = 0; i < 4; i++) app._predictHookOnData('x');
+      expect(replay.spans().map((span) => Number.parseFloat(span.style.left) / CELL_W)).toEqual([154, 155]);
+    } finally {
+      addon.dispose();
+      replay.cleanup();
+    }
   });
 });
 

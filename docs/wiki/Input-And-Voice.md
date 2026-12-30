@@ -38,26 +38,22 @@ default, copies the moment you release the mouse. On phones, long-press selects;
 
 ## Zero-lag local echo
 
-On touch devices, keystrokes are painted in the terminal immediately and sent when you press
-Enter, instead of waiting for each character to round-trip to the server and back. Over a
-mobile connection that is the difference between usable and not.
+On touch devices, local echo shows keystrokes immediately. In sessions with buffered echo,
+such as Claude Code, it sends the text when you press Enter.
 
 ![Zero-lag input](https://raw.githubusercontent.com/Ark0N/Codeman/master/docs/images/zerolag-demo-20260728.gif)
 
-The consequence to remember: **text on screen has not necessarily reached the agent yet.**
-It is flushed on Enter. If a prompt appears to have been ignored, press Enter, or the phone
-toolbar's **Enter** button.
+**Buffered text stays on your device until you press Enter.** If a prompt appears to have
+been ignored, press Enter or use the phone toolbar's **Enter** button.
 
 Default on for touch devices, off for desktop, and switchable in
 **App Settings → Terminal & Input**.
 
-### Codex is different on purpose
+### Predictive echo in Codex and OpenCode
 
-Codex's composer reacts to every keystroke: `/` opens a live-filtering picker, arrows edit
-state on its side, the composer grows as text wraps. Buffering until Enter starved it, so
-Codex sessions use **predictive echo** instead: each keystroke is painted at its predicted
-position while the bytes actually sent stay identical to what you typed. Predictions
-reconcile against the real buffer and only apply while the cursor is on the composer row.
+Codex and OpenCode use **predictive echo**. They receive keystrokes and IME commits as you
+type so their command pickers and editing shortcuts respond immediately. The terminal
+shows predictions inside the composer and replaces them with the CLI's echo as it arrives.
 
 ## CJK input
 

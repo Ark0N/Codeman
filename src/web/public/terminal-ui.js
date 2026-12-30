@@ -318,8 +318,10 @@
   // and wrapped continuation rows (2-space indent) do NOT match — that is
   // the ghost eliminator: no prediction is ever painted there.
   const CODEX_COMPOSER_ROW_RE = /^› /;
-  // OpenCode marks its composer with the U+2503 heavy vertical bar.
-  const OPENCODE_COMPOSER_ROW_RE = /\u2503/;
+  // OpenCode starts composer rows with the U+2503 heavy vertical bar.
+  const OPENCODE_COMPOSER_ROW_RE = /^\s*\u2503/;
+  const OPENCODE_COMPOSER_BOTTOM_RE = /^\s*\u2579\u2580+/;
+  const OPENCODE_RIGHT_BORDER_RE = /^[\u2502\u2503\u2551]$/;
 
   // Classify onData for the predictive echo hook. Terminal query responses
   // never reach this (suppressed earlier in onData); bracketed pastes, nav
@@ -333,8 +335,8 @@
       return 'clear'; // \r \n \t \x03, bare ESC, ...
     }
     if (data.charCodeAt(0) === 0x1b) return 'clear'; // ESC seq: nav, paste, mouse SGR
-    if (data.charCodeAt(0) >= 0x20) return 'text'; // multi-char printable (plain paste,
-    return 'clear'; //   ZWJ emoji cluster): wire only, no visual
+    if (data.charCodeAt(0) >= 0x20) return 'text'; // multi-character commit, including IME text
+    return 'clear';
   }
 
   // Predictive-echo gate: predict only while the cursor sits on the codex
@@ -344,7 +346,49 @@
   }
 
   function isOpencodeComposerRow(terminal) {
-    return composerRowMatches(terminal, OPENCODE_COMPOSER_ROW_RE);
+    try {
+      const buf = terminal.buffer.active;
+      const line = buf.getLine(buf.baseY + buf.cursorY);
+      const prefix = line && OPENCODE_COMPOSER_ROW_RE.exec(line.translateToString(true));
+      return !!prefix && buf.cursorX >= prefix[0].length - 1;
+    } catch {
+      return false;
+    }
+  }
+
+  function opencodeComposerRightEdge(terminal, row) {
+    const buf = terminal.buffer.active;
+    const line = buf.getLine(buf.baseY + row);
+    const prefix = line && OPENCODE_COMPOSER_ROW_RE.exec(line.translateToString(true))?.[0];
+    if (!prefix) return null;
+    const left = prefix.length - 1;
+
+    // The bottom edge spans the whole box, including blank composer cells.
+    for (let next = row + 1; next < terminal.rows; next++) {
+      const text = buf.getLine(buf.baseY + next)?.translateToString(true) ?? '';
+      const bottom = OPENCODE_COMPOSER_BOTTOM_RE.exec(text)?.[0];
+      if (bottom?.[left] === '\u2579') return bottom.length;
+      if (!text.startsWith(prefix)) break;
+    }
+
+    // A redraw can leave only the cursor row. The composer fill ends at the
+    // gutter before the sidebar (even if the sidebar is blank on this row).
+    const scratch = buf.getNullCell?.();
+    const fill = line.getCell?.(left + 1, scratch);
+    const bgMode = fill?.getBgColorMode?.();
+    const bg = fill?.getBgColor?.();
+    let previousBlank = false;
+    for (let col = left + 2; col < terminal.cols; col++) {
+      const cell = line.getCell?.(col, scratch);
+      if (!cell) break;
+      const chars = cell.getChars();
+      if (
+        (bgMode !== undefined && (cell.getBgColorMode() !== bgMode || cell.getBgColor() !== bg)) ||
+        (previousBlank && OPENCODE_RIGHT_BORDER_RE.test(chars))
+      ) return col;
+      previousBlank = chars === ' ' || (chars === '' && cell.getWidth() === 1);
+    }
+    return null;
   }
 
   function composerRowMatches(terminal, pattern) {
@@ -478,6 +522,7 @@
     classifyPredictInput,
     isCodexComposerRow,
     isOpencodeComposerRow,
+    opencodeComposerRightEdge,
     isCodexSelectionMenu,
     cursorViewportRow,
     CODEX_COMPOSER_ROW_RE,
@@ -1003,7 +1048,7 @@ Object.assign(CodemanApp.prototype, {
   // send to PTY on Enter. Avoids out-of-order delivery on high-latency
   // mobile connections. The overlay + localStorage persistence ensure input
   // survives tab switches and reconnects; accepted FIFO items stay session-owned.
-  _handleTerminalData(data, sessionId, transactionWrites = null) {
+  _handleTerminalData(data, sessionId, transactionWrites = null, isPaste = false) {
     // Before anything can rewrite `data`: is this chunk the IME's commit?
     const isImeCommit = this._consumeMobileImeTerminalData(data);
     const input = window.CodemanTerminalInput;
@@ -1212,12 +1257,12 @@ Object.assign(CodemanApp.prototype, {
       send(text + data);
       return;
     }
-    // ── Predictive Echo (codex): visual only. A plain statement, never a
+    // ── Predictive Echo: visual only. A plain statement, never a
     // `return`: control ALWAYS falls through into the send path below,
     // which is the byte-identity guarantee for #218/#219/#220/#222 —
     // with the predictor active, absent or throwing, the wire sees the
     // same bytes. Body in _predictHookOnData (vm-testable).
-    this._predictHookOnData(data);
+    this._predictHookOnData(data, isPaste);
     // Native transactions collect remote writes in order and bypass printable
     // batching; the caller appends the entire transaction to its captured FIFO.
     if (transactionWrites) {
@@ -2243,8 +2288,15 @@ Object.assign(CodemanApp.prototype, {
     this.terminalResizeObserver = new ResizeObserver(throttledResize);
     this.terminalResizeObserver.observe(container);
 
-    // Capture the session when xterm produces data, not when its printable batch flushes.
-    const handleTerminalData = (data) => this._handleTerminalData(data, this.activeSessionId);
+    // xterm emits clipboard text synchronously from its paste listener, even
+    // with bracketed paste disabled. Capture the event before xterm stops it.
+    let pasteEvent = null;
+    this.terminal.element?.addEventListener('paste', (event) => {
+      pasteEvent = event;
+      setTimeout(() => {
+        if (pasteEvent === event) pasteEvent = null;
+      }, 0);
+    }, true);
 
     // Chrome on Android delivers a `composed: true` input event preceded by a
     // keydown, which is exactly the shape xterm's _inputEvent refuses to
@@ -2282,7 +2334,8 @@ Object.assign(CodemanApp.prototype, {
       } catch {
         // Bookkeeping must never block real input.
       }
-      handleTerminalData(data);
+      // Capture the session when xterm emits data, before a batch can flush.
+      this._handleTerminalData(data, this.activeSessionId, null, !!pasteEvent?.eventPhase);
     });
   },
 
@@ -4709,6 +4762,7 @@ Object.assign(CodemanApp.prototype, {
     // Codex and OpenCode composers use predictive write-through echo so
     // their pickers and line editing receive every keystroke as it is typed.
     const input = window.CodemanTerminalInput;
+    const predictRightEdge = session?.mode === 'opencode' ? input.opencodeComposerRightEdge : null;
     let predictWhen = null;
     if (session?.mode === 'codex') predictWhen = input.isCodexComposerRow;
     if (session?.mode === 'opencode') predictWhen = input.isOpencodeComposerRow;
@@ -4761,8 +4815,10 @@ Object.assign(CodemanApp.prototype, {
     }
 
     this._localEchoPolicy = policy;
-    if (policy === 'predict') this._predictiveEcho?.setPredictWhen?.(predictWhen);
-    else this._predictiveEcho?.clearPredictions();
+    if (policy === 'predict') {
+      this._predictiveEcho?.setPredictWhen?.(predictWhen);
+      this._predictiveEcho?.setPredictRightEdge?.(predictRightEdge);
+    } else this._predictiveEcho?.clearPredictions();
   },
 
   /**
@@ -4771,16 +4827,15 @@ Object.assign(CodemanApp.prototype, {
    * sends, never throws into the caller. The onData wire path behaves
    * byte-identically with this active, absent or broken.
    */
-  _predictHookOnData(data) {
+  _predictHookOnData(data, isPaste = false) {
     if (this._localEchoPolicy !== 'predict' || !this._predictiveEcho) return;
     try {
-      const kind = window.CodemanTerminalInput.classifyPredictInput(data);
+      const kind = isPaste ? 'clear' : window.CodemanTerminalInput.classifyPredictInput(data);
       if (kind === 'char') this._predictiveEcho.predictChar(data);
       else if (kind === 'backspace') this._predictiveEcho.predictBackspace();
-      // 'clear' AND 'text' (plain paste, IME word commits) both change the
-      // composer in ways the display has not shown yet: clear the run and let
-      // the addon's anchor hold suppress prediction until the echo catches up
-      else this._predictiveEcho.clearPredictions();
+      // Hold the anchor after paste, control input or an unpredicted commit
+      // until the parser sees the new composer state.
+      else if (kind !== 'text' || !this._predictiveEcho.predictText?.(data)) this._predictiveEcho.clearPredictions();
     } catch {
       /* predictions must never block the wire */
     }

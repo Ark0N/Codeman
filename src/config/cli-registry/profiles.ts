@@ -39,6 +39,7 @@
  */
 export const PREDICT_PROFILES: Record<string, true> = {
   codex: true,
+  opencode: true,
 };
 
 /**

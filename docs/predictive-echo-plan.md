@@ -1,10 +1,9 @@
-# Predictive write-through echo for codex
+# Predictive write-through echo for Codex and OpenCode
 
-Zero-lag local echo for codex sessions via a second, mosh-style mode in the
-`xterm-zerolag-input` package: every keystroke goes to the PTY exactly as the
-1.12.2 overlay-disabled path did (byte-identical wire behavior), while a
-`PredictiveEchoAddon` simultaneously paints the predicted glyph at the predicted
-cell. When the real echo lands, the prediction is confirmed and its span removed
+The `xterm-zerolag-input` package provides mosh-style local echo for Codex and
+OpenCode. Every keystroke goes straight to the PTY while `PredictiveEchoAddon`
+paints its predicted glyph. When the real echo lands, the addon confirms the
+prediction and removes its span
 (invisible swap: identical glyph beneath). Mispredictions drop via a mismatch
 cascade + TTL. Visual-only, self-healing.
 
@@ -48,8 +47,8 @@ codex inside tmux `status off`, chunks passed through the same full strip
 | Echo shape under tmux | tmux emits minimal deltas for simple echoes and full repaints for busy frames; both converge in the parsed buffer                                                              |
 | Slash picker          | Picker rows render below; the cursor row keeps the composer signature and advances per filter char, so predictions stay active while filtering (#222 surface)                 |
 
-Constants decided at the Phase 0 gate: `CODEX_COMPOSER_ROW_RE = /^› /`,
-`ttlMs = 1000`, `maxPending = 32`, `cursorGraceMs = 150`, `edgeMarginCells = 4`,
+Current defaults include `ttlMs = 1000`, `maxPending = 64`,
+`cursorGraceMs = 150`, `edgeMarginCells = 4`,
 span colors = theme defaults, `underlinePredictions = false`.
 
 ## Algorithm
@@ -86,7 +85,7 @@ rules and why each exists:
 - **Anchor hold** (added by the independent post-build review): after any wire
   input whose cursor effect the display has not shown yet (backspace with
   nothing outstanding = deleting echoed text, every 'clear'-classified input,
-  an IME/plain-paste 'text' commit, and the bypass send paths), new
+  a rejected text commit, paste, and the bypass send paths), new
   predictions are suppressed until the next PARSED write. Anchoring on the
   stale cursor painted ghosts one cell off ("tehh" on backspace-then-retype
   within RTT), blank-neutral and therefore TTL-lived. Worst case is exactly
@@ -94,21 +93,25 @@ rules and why each exists:
 - **predictBackspace()** pops the newest outstanding record (informational
   return; the consumer forwards `\x7f` unconditionally). Deleting already-echoed
   text renders at RTT in v1.
-- **CJK/wide**: 2-cell spans, stacking by cumulative visual width, leading-cell
-  confirm. In Codeman, IME input never reaches the hook (`window.cjkActive`
-  returns from onData first); package support exists for other consumers.
+- **Committed text**: `predictText()` paints the whole commit when it fits.
+  Wide characters use 2-cell spans, stack by cumulative cell width, and
+  confirm on the leading cell. The separate CJK field supplies its own preview
+  and sends directly. Bracketed input and browser paste events clear the run.
 
 ## Integration map (Codeman)
 
 - Policy: `_localEchoPolicy` (`'buffer' | 'predict' | 'off'`) computed at the
-  end of `_updateLocalEchoState()`; codex + `localEchoEnabled` -> `'predict'`
+  end of `_updateLocalEchoState()`; Codex or OpenCode with `localEchoEnabled` uses `'predict'`
   while `_localEchoEnabled` stays false (every 1.12.2 consumer unchanged).
 - onData hook sits between the buffer block and Normal Mode, classifies via
   `classifyPredictInput()` (pure, on `window.CodemanTerminalInput`), never
   returns, try/catch-wrapped: the wire path below is byte-identical with the
   predictor active, absent, or throwing.
-- Composer gate: `isCodexComposerRow()` set via `setPredictWhen()` at
-  construction (the vendor footer stays package-agnostic).
+- After construction, `_updateLocalEchoState()` calls `setPredictWhen()` with
+  the active CLI's composer gate. OpenCode requires a leading heavy vertical
+  bar after optional whitespace. It also uses `setPredictRightEdge()` to
+  look up the right edge of the box on the live terminal row. The edge margin
+  applies inside the box where it shares space with a sidebar.
 - Second vendor bundle `vendor/xterm-predictive-echo.js` (postinstall + build);
   the zerolag bundle build command is untouched and its output byte-identical.
   Missing/broken bundle = plain 1.12.2 echo (`typeof PredictiveEchoOverlay ===
@@ -128,7 +131,7 @@ E2E level); modal ghosts (measured predictWhen gate); false confirms
 misplacement (edge margin + continuation-row gate fallback + off-row grace).
 
 Accepted residuals (visual-only, self-healing <= ttlMs, kill-switchable via
-`localEchoEnabled` per device): no predictions on wrapped continuation lines
+`localEchoEnabled` per device): no predictions on Codex wrapped continuation lines
 (gate false there, deliberate); brief dropout during composer growth; DOM-span
 vs WebGL glyph rendering can differ subtly (same trade-off as the buffer
 overlay, same font recipe); typing during an unsynchronized half-frame can

@@ -1618,6 +1618,46 @@ describe('Virtual Keyboard', () => {
       const settled = await page.evaluate(() => app._predictiveEcho?.state.outstanding);
       expect(settled).toBe(0);
     });
+
+    it('opencode: predicts a text commit and clears it on unbracketed browser paste', async () => {
+      const state = await page.evaluate(async () => {
+        const sessionId = 'mobile-opencode-predict-test';
+        app.activeSessionId = sessionId;
+        app.sessions.set(sessionId, { id: sessionId, mode: 'opencode', status: 'running' });
+        app.hideWelcome();
+        window.__sentInputs = [];
+        app._enqueueReliableInput = (_sessionId: string, input: string) => window.__sentInputs.push(input);
+        const settings = app.loadAppSettingsFromStorage();
+        settings.cjkInputEnabled = false;
+        settings.localEchoEnabled = true;
+        app.saveAppSettingsToStorage(settings);
+        app._updateCjkInputState();
+        app._updateLocalEchoState();
+        app.terminal.reset();
+        await new Promise<void>((resolve) => {
+          const parser = app.terminal.onWriteParsed(() => {
+            parser.dispose();
+            resolve();
+          });
+          app.terminal.write('\x1b[?2004l  \u2503  ');
+        });
+        app.terminal.focus();
+
+        const spans = () =>
+          Array.from(document.querySelectorAll('[data-predictive-echo] span'), (span) => span.textContent);
+        app.terminal.input('\u4f60\u597d');
+        const committed = spans();
+
+        const clipboardData = new DataTransfer();
+        clipboardData.setData('text/plain', 'clipboard text');
+        app.terminal.textarea.dispatchEvent(new ClipboardEvent('paste', { bubbles: true, clipboardData }));
+        return { committed, afterPaste: spans() };
+      });
+
+      expect(state.committed).toEqual(['\u4f60', '\u597d']);
+      expect(state.afterPaste).toEqual([]);
+      await page.waitForFunction(() => window.__sentInputs?.join('') === '\u4f60\u597dclipboard text');
+    });
   });
 
   // ── Shell keyboard bar + one-shot Ctrl (issue #262) ───────────────────

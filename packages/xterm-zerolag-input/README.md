@@ -379,6 +379,7 @@ predictBackspace(): boolean;          // pops the newest prediction (still send 
 clearPredictions(): void;
 reconcile(): void;                    // manual pass (no onWriteParsed available)
 setPredictWhen(fn | null): void;      // swap the gate at runtime
+setPredictRightEdge(fn: PredictRightEdge | null): void;
 refreshFont(): void;                  // after font/theme changes
 get hasPredictions(): boolean;
 get state(): PredictionState;         // { outstanding, confirmedTotal, droppedTotal, anchor }
@@ -397,8 +398,14 @@ get state(): PredictionState;         // { outstanding, confirmedTotal, droppedT
   cursorGraceMs?: number,         // Default: 150
   edgeMarginCells?: number,       // Default: 4 (suppress near the right edge)
   predictWhen?: (t) => boolean,   // Default: predict everywhere
+  predictRightEdge?: PredictRightEdge, // Default: use terminal width
 }
 ```
+
+`predictRightEdge` receives the baseY-relative row where the glyphs will
+paint. Return the first column outside the composer, or `null` to use the
+terminal width. The addon applies `edgeMarginCells` inside that boundary to
+both individual keys and committed text.
 
 ### Which addon should I use?
 

@@ -494,6 +494,54 @@ describe('PredictiveEchoAddon', () => {
     expect(addon.predictChar('b')).toBe(false);
   });
 
+  it('keeps 26 keys ahead of echo out of a sidebar on a 160-column row', () => {
+    const sidebarStart = 141;
+    const cursor = 130;
+    mock.cleanup();
+    mock = composerMock({
+      cols: 160,
+      cellWidth: 8,
+      buffer: { lines: ['  \u2503'.padEnd(sidebarStart) + '\u2502 Sidebar'], cursorX: cursor, cursorY: 0 },
+    });
+    addon.dispose();
+    let edge = sidebarStart;
+    const rightEdge = vi.fn(() => edge);
+    addon = new PredictiveEchoAddon({ predictRightEdge: rightEdge });
+    addon.activate(mock.terminal);
+
+    const accepted = Array.from({ length: 26 }, () => addon.predictChar('x'));
+    expect(accepted).toEqual([...Array(7).fill(true), ...Array(19).fill(false)]);
+    expect(rightEdge).toHaveBeenCalledWith(mock.terminal, 0);
+    expect(spansOf(mock).map((span) => Number.parseFloat(span.style.left) / 8)).toEqual([
+      130, 131, 132, 133, 134, 135, 136,
+    ]);
+
+    // A layout update can move the sidebar over already-painted predictions.
+    edge = 139;
+    addon.reconcile();
+    expect(spansOf(mock)).toHaveLength(5);
+  });
+
+  it('uses the same live edge for atomic commits and restores the default when cleared', () => {
+    mock.cleanup();
+    mock = composerMock({ cols: 160, buffer: { lines: ['  \u2503'], cursorX: 134, cursorY: 0 } });
+    addon.dispose();
+    addon = new PredictiveEchoAddon();
+    addon.activate(mock.terminal);
+    addon.setPredictRightEdge(() => 141);
+
+    expect(addon.predictText('aa\u4f60')).toBe(false);
+    expect(spansOf(mock)).toHaveLength(0);
+    expect(addon.predictText('a\u4f60')).toBe(true);
+    expect(addon.predictChar('a')).toBe(false);
+
+    addon.setPredictRightEdge(() => null);
+    expect(addon.predictText('1234567890123456789')).toBe(true); // ends at the full-width margin
+    expect(addon.predictChar('a')).toBe(false);
+    addon.setPredictRightEdge(null);
+    expect(addon.predictChar('a')).toBe(false);
+  });
+
   it('predictWhen gate false suppresses painting, predictChar just returns false', () => {
     addon.setPredictWhen(() => false);
     expect(addon.predictChar('a')).toBe(false);

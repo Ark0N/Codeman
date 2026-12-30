@@ -23,6 +23,9 @@ import { charCellWidth } from './overlay-renderer.js';
 import { addPredictionSpan, clearAllSpans, removePredictionSpan } from './prediction-renderer.js';
 import type { CellDimensions, FontStyle, XtermAddon, XtermTerminal } from './types.js';
 
+/** Return the row's exclusive right edge in cells, or null to use the terminal width. */
+export type PredictRightEdge = (terminal: XtermTerminal, row: number) => number | null;
+
 export interface PredictiveEchoOptions {
   /** Z-index of the span container. @default 7 (same layer as the buffer overlay) */
   zIndex?: number;
@@ -42,6 +45,8 @@ export interface PredictiveEchoOptions {
   edgeMarginCells?: number;
   /** Gate: return false to suppress prediction (e.g. cursor not on a composer row). */
   predictWhen?: (terminal: XtermTerminal) => boolean;
+  /** Optional composer boundary for a baseY-relative row. The edge margin still applies. */
+  predictRightEdge?: PredictRightEdge;
 }
 
 export interface PredictionState {
@@ -107,7 +112,10 @@ export class PredictiveEchoAddon implements XtermAddon {
   private _reconcileScheduled = false;
   private _disposables: Array<{ dispose(): void }> = [];
   private _predictWhen: ((terminal: XtermTerminal) => boolean) | null;
-  private _options: Required<Omit<PredictiveEchoOptions, 'foregroundColor' | 'backgroundColor' | 'predictWhen'>> &
+  private _predictRightEdge: PredictRightEdge | null;
+  private _options: Required<
+    Omit<PredictiveEchoOptions, 'foregroundColor' | 'backgroundColor' | 'predictWhen' | 'predictRightEdge'>
+  > &
     Pick<PredictiveEchoOptions, 'foregroundColor' | 'backgroundColor'>;
   private _font: FontStyle = {
     fontFamily: 'monospace',
@@ -130,6 +138,7 @@ export class PredictiveEchoAddon implements XtermAddon {
       backgroundColor: options?.backgroundColor,
     };
     this._predictWhen = options?.predictWhen ?? null;
+    this._predictRightEdge = options?.predictRightEdge ?? null;
   }
 
   // ─── Lifecycle ────────────────────────────────────────────────────
@@ -215,16 +224,16 @@ export class PredictiveEchoAddon implements XtermAddon {
       if (w === 2 && !this._hasGetCell()) return false; // ASCII fallback misaligns on wide cols
       if (this._outstanding.length >= this._options.maxPending) return false;
 
-      if (this._outstanding.length === 0) {
-        this._anchor = { row: cursorY, col: cursorX };
-        this._cursorOffRowSince = null;
-      }
-      const anchor = this._anchor!;
+      const anchor = this._anchor ?? { row: cursorY, col: cursorX };
       const last = this._outstanding[this._outstanding.length - 1];
       const offset = last ? last.offsetCells + last.width : 0;
       const col = anchor.col + offset;
-      if (col + w > terminal.cols - this._options.edgeMarginCells) return false;
+      if (col + w > this._predictionEndCol(terminal, anchor.row)) return false;
 
+      if (this._outstanding.length === 0) {
+        this._anchor = anchor;
+        this._cursorOffRowSince = null;
+      }
       const rec: PredictionRecord = {
         seq: this._seq++,
         char: cps[0],
@@ -273,7 +282,7 @@ export class PredictiveEchoAddon implements XtermAddon {
       const anchor = this._anchor ?? { row: cursorY, col: cursorX };
       const last = this._outstanding[this._outstanding.length - 1];
       let offset = last ? last.offsetCells + last.width : 0;
-      const endCol = terminal.cols - this._options.edgeMarginCells;
+      const endCol = this._predictionEndCol(terminal, anchor.row);
       const sentAt = performance.now();
       const records: PredictionRecord[] = [];
       let hasWide = false;
@@ -383,6 +392,11 @@ export class PredictiveEchoAddon implements XtermAddon {
     this._predictWhen = fn;
   }
 
+  /** Swap the composer boundary at runtime. */
+  setPredictRightEdge(fn: PredictRightEdge | null): void {
+    this._predictRightEdge = fn;
+  }
+
   /** Re-read font/theme (call after skin or font-size changes). */
   refreshFont(): void {
     this._readFontStyle();
@@ -411,6 +425,13 @@ export class PredictiveEchoAddon implements XtermAddon {
     if (typeof cursorX !== 'number' || typeof cursorY !== 'number' || viewportY !== baseY) return null;
     if (this._predictWhen && this._predictWhen(terminal) === false) return null;
     return { terminal, container, dims, cursorX, cursorY };
+  }
+
+  private _predictionEndCol(terminal: XtermTerminal, row: number): number {
+    const edge = this._predictRightEdge?.(terminal, row) ?? terminal.cols;
+    return (
+      Math.min(terminal.cols, Number.isFinite(edge) ? Math.floor(edge) : terminal.cols) - this._options.edgeMarginCells
+    );
   }
 
   private _hasCompoundGrapheme(text: string, codePointCount: number): boolean {
@@ -484,9 +505,15 @@ export class PredictiveEchoAddon implements XtermAddon {
     // redraw (measured 2026-08-09; without this, fast typing over the
     // placeholder cascades exactly when RTT is high). TTL still bounds them.
     let dropFrom = -1;
+    const endCol = this._predictRightEdge ? this._predictionEndCol(t, anchor.row) : null;
     for (let i = 0; i < this._outstanding.length; i++) {
       const rec = this._outstanding[i];
-      const cell = this._readCell(anchor.row, anchor.col + rec.offsetCells);
+      const col = anchor.col + rec.offsetCells;
+      if (endCol !== null && col + rec.width > endCol) {
+        dropFrom = i;
+        break;
+      }
+      const cell = this._readCell(anchor.row, col);
       if (cell !== rec.snapshot && cell !== rec.char && cell !== ' ') {
         rec.mismatches++;
         if (rec.mismatches >= 2) {
