@@ -323,11 +323,42 @@ describe('leaving the page with unsaved text', () => {
 
   it('a pop-out that stays takes its session back from the dashboard', async () => {
     const { app } = loadApp(false);
-    Object.assign(app, { isSoloWindow: true, soloSessionId: 's1', _postWindowMessage: vi.fn() });
+    const calls: string[] = [];
+    Object.assign(app, {
+      isSoloWindow: true,
+      soloSessionId: 's1',
+      _postWindowMessage: vi.fn(() => calls.push('detached')),
+      sendResize: vi.fn(async () => calls.push('resize')),
+    });
     await editWithDraft(app);
     expect(leave()).toBe('asks');
     await flush();
     expect(app._postWindowMessage).toHaveBeenCalledWith({ type: 'detached', id: 's1' });
+    // The dashboard may have redocked and resized the pane while the prompt was open.
+    expect(app.sendResize).toHaveBeenCalledWith('s1', { force: true });
+    expect(calls).toEqual(['detached', 'resize']);
+  });
+
+  it('a released pop-out that stays keeps its draft within reach of the "Session moved" overlay', async () => {
+    const { app, document } = loadApp(false);
+    Object.assign(app, {
+      isSoloWindow: true,
+      soloSessionId: 's1',
+      _postWindowMessage: vi.fn(),
+      _closeSoloWindow: vi.fn(),
+    });
+    await editWithDraft(app);
+    app.toggleFilePreviewDock();
+    expect(app._isFilePreviewDocked()).toBe(true);
+
+    app._releaseSoloWindow();
+    await vi.waitFor(() => expect(document.querySelector('.solo-gone-overlay')).not.toBeNull());
+
+    expect(app._isFilePreviewDocked()).toBe(false);
+    expect(visible('filePreviewOverlay')).toBe(true);
+    expect(editor()!.value).toBe('DRAFT');
+    app.toggleFilePreviewDock();
+    expect(app._isFilePreviewDocked()).toBe(false);
   });
 
   it('a released pop-out does not re-announce detached', async () => {
@@ -337,10 +368,12 @@ describe('leaving the page with unsaved text', () => {
       soloSessionId: 's1',
       _soloReleased: true,
       _postWindowMessage: vi.fn(),
+      sendResize: vi.fn(),
     });
     await editWithDraft(app);
     expect(leave()).toBe('asks');
     await flush();
     expect(app._postWindowMessage).not.toHaveBeenCalled();
+    expect(app.sendResize).not.toHaveBeenCalled();
   });
 });

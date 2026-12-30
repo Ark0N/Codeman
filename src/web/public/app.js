@@ -2095,6 +2095,9 @@ class CodemanApp {
   /** Solo window: the session went back to a dashboard and this window could not close. */
   _showSoloReleased() {
     if (document.querySelector('.solo-gone-overlay')) return;
+    // The user may have stayed to keep a draft: a docked preview lies under this overlay, a
+    // floating one over it.
+    this._setFilePreviewDocked?.(false);
     const el = document.createElement('div');
     el.className = 'solo-gone-overlay';
     const title = document.createElement('h2');

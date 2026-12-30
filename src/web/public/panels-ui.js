@@ -4306,9 +4306,11 @@ Object.assign(CodemanApp.prototype, {
     if (!overlay) return;
     const terminalWrap = this.$('terminalContainer')?.closest('.terminal-wrap');
     // Docking is one of the Codex files extras (_codexFilePreviewsEnabled, app.js): with the
-    // setting off a preview only ever floats. Undocking is always allowed.
+    // setting off a preview only ever floats. So does one in a pop-out that gave its session back,
+    // where "Session moved" covers the page. Undocking is always allowed.
     dock = Boolean(
       dock &&
+        !this._soloReleased &&
         this._codexFilePreviewsEnabled?.() &&
         terminalWrap?.parentElement?.matches('.main:not(.tiles-active, .webview-active)') &&
         window.matchMedia?.('(min-width: 1180px)').matches
@@ -5157,8 +5159,8 @@ Object.assign(CodemanApp.prototype, {
         if (!gridOpen && !previewPaging) return;
         // The global Escape handler (app.js) listens on document too and runs first, and
         // stopPropagation does not stop a second listener on the same node. When this very key
-        // already closed a preview layer, the grid beneath is the next Escape's. Keyed on the
-        // preview, not on defaultPrevented, so another layer that took Escape closes with the grid.
+        // already closed a docked preview, the grid (which lies over it) is the next Escape's. Keyed
+        // on the preview, not on defaultPrevented, so another layer that took Escape closes with it.
         if (ev.key === 'Escape' && this._filePreviewEscapeEvent === ev) return;
         const t = ev.target;
         const typing =
@@ -5986,10 +5988,14 @@ Object.assign(CodemanApp.prototype, {
       ev.returnValue = true; // older engines ignore preventDefault here
       // A pop-out has just told the dashboard it is closing (_initWindowChannel). This runs once
       // the prompt is answered: if the user stayed, take the session back, or two windows size one
-      // PTY. If they left, pagehide announces the close again.
+      // PTY. An answer slower than the dashboard's redock grace finds the pane already sized for
+      // the dashboard, so size it for this window again. If they left, pagehide announces the
+      // close again.
       if (this.isSoloWindow) {
         setTimeout(() => {
-          if (!this._soloReleased) this._postWindowMessage({ type: 'detached', id: this.soloSessionId });
+          if (this._soloReleased) return;
+          this._postWindowMessage({ type: 'detached', id: this.soloSessionId });
+          this.sendResize?.(this.soloSessionId, { force: true })?.catch?.(() => {});
         }, 0);
       }
     };
