@@ -3044,7 +3044,7 @@ export function registerFileRoutes(app: FastifyInstance, ctx: SessionPort & Even
     }
     try {
       // Note before writing (covers a stalled write) and again once the bytes are in (records
-      // size and mtime so a later rewrite by the agent is announced again).
+      // size and mtime, so a rewrite by the agent before the watcher's add fires is announced).
       await noteUserFile(fh, false);
       await fh.writeFile(data);
       await noteUserFile(fh, true);

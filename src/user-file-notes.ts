@@ -7,8 +7,9 @@
  * rename routes note the file instead, by device and inode: several sessions can watch one folder
  * through different spellings (or differing letter case on case-insensitive volumes), and all of
  * them recognise it. The size and modification time are noted once the write is done, so a file
- * the agent rewrites afterwards is announced again, and a reused inode number is not mistaken for
- * the upload.
+ * the agent rewrites before the watcher's pending `add` fires (about 700 ms), or deletes and
+ * creates again, is announced, and a reused inode number is not mistaken for the upload. A later
+ * in-place rewrite announces nothing, noted or not: the watcher listens only to `add`.
  *
  * In memory and bounded: a note only has to outlive the watcher's own delay (a few hundred
  * milliseconds after the last byte), so it expires, and the oldest goes first past the cap.
