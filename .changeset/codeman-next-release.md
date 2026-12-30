@@ -17,7 +17,7 @@
 
 **Codeman doctor finds more (#948, #949).** It names agent CLIs that are installed but that the Codeman service cannot find, with the path and a fix, and it shows when a running tmux server is older than the installed tmux.
 
-**One server per data folder (#937).** A second `codeman web` on the same data folder is refused, so it can no longer attach to a running server's live sessions. Behaviour change: to run two servers side by side, give each its own `CODEMAN_INSTANCE`. Node 22.0 to 22.12 starts with a warning and without this guard.
+**One server per data folder (#937).** A second `codeman web` on the same data folder is refused, so it can no longer attach to a running server's live sessions. Behaviour change: to run two servers side by side, give each its own `CODEMAN_INSTANCE`. `npm install` no longer starts a server when a Codeman service is installed. Node 22.0 to 22.12 starts with a warning and without this guard.
 
 **Fixes.**
 - **A session that ran out no longer triggers password prompts (#938).** An open tab says that you are signed out and offers a reload, and background requests stop asking for a password.

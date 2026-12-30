@@ -92,6 +92,30 @@ async function waitForServer(port, timeoutMs = 15000) {
 }
 
 /**
+ * The Codeman service installed for this instance, or null. That service owns the data
+ * directory: a second server started here would hold its lock and keep the service from
+ * coming back. Names and places match src/config/service-names.ts and
+ * src/service-installer.ts, which this script cannot import (it ships without src/).
+ */
+function installedService() {
+    const instance = (process.env.CODEMAN_INSTANCE || '').trim().replace(/[^A-Za-z0-9_-]/g, '').slice(0, 32);
+    if (platform() === 'darwin') {
+        const label = instance ? `com.codeman.${instance}.web` : 'com.codeman.web';
+        if (existsSync(join(home, 'Library', 'LaunchAgents', `${label}.plist`))) {
+            return { name: label, restart: `launchctl kickstart -k gui/${process.getuid()}/${label}` };
+        }
+        if (existsSync(join('/Library/LaunchDaemons', `${label}.plist`))) {
+            return { name: label, restart: `sudo launchctl kickstart -k system/${label}` };
+        }
+        return null;
+    }
+    const unit = `codeman-web${instance ? `-${instance}` : ''}.service`;
+    return existsSync(join(home, '.config', 'systemd', 'user', unit))
+        ? { name: unit, restart: `systemctl --user restart ${unit}` }
+        : null;
+}
+
+/**
  * Get install instructions for tmux based on platform
  */
 function getTmuxInstallInstructions() {
@@ -449,10 +473,15 @@ if (process.env.CI || process.env.CODEMAN_NO_AUTOSTART) {
     }
     console.log('');
 } else {
-    // Auto-start the server
-    const portInUse = await isPortBusy(port);
+    // Auto-start the server, unless an installed service is the one that runs it
+    const service = installedService();
+    const portInUse = !service && (await isPortBusy(port));
 
-    if (portInUse) {
+    if (service) {
+        console.log(colors.green('✓ Codeman runs as a service') + colors.dim(` (${service.name})`));
+        console.log(colors.dim('  Restart it to use this version: ') + colors.cyan(service.restart));
+        console.log('');
+    } else if (portInUse) {
         console.log(colors.green('✓ Codeman appears to be already running'));
         console.log('');
         console.log(colors.bold('  ┌──────────────────────────────────────────┐'));

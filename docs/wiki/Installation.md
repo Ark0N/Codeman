@@ -184,6 +184,10 @@ The trade-off against Route A: no guided network setup, and the in-app self-upda
 not apply. npm installs report as non-updatable in **App Settings → System → Updates**, and
 you update with `npm update -g aicodeman`.
 
+The install starts a server on port 3000 when nothing uses that port. When Codeman is
+installed as a service, it starts nothing and prints the command that restarts the service.
+Set `CODEMAN_NO_AUTOSTART=1` to never start one.
+
 ## Route C: git clone
 
 For contributing, or for running unreleased code.
