@@ -20,6 +20,7 @@
  *   and Alt+Shift+C still switches.
  * - Live updates: the conversation is re-read (debounced) on the session's `transcript:update`,
  *   `session:working` and `session:idle`. Nothing is read while the chat view is hidden.
+ * - Jump to latest returns a reader to the bottom and resumes following new messages.
  * - Sending: `POST /api/sessions/:id/input` with `useMux: true`, so the server pastes the text,
  *   presses Enter and re-presses it while the prompt still sits in Claude's composer. The
  *   browser's WebSocket path writes raw bytes and arms no such check. A `clientId` of this page
@@ -227,6 +228,8 @@ Object.assign(CodemanApp.prototype, {
     root.setAttribute('aria-label', 'Conversation');
     root.hidden = true;
 
+    const conversation = document.createElement('div');
+    conversation.className = 'chat-view-conversation';
     // The Response Viewer's body class: the chat view renders exactly as the viewer does.
     const scroller = document.createElement('div');
     scroller.className = 'chat-view-scroll response-viewer-body';
@@ -239,6 +242,21 @@ Object.assign(CodemanApp.prototype, {
     empty.className = 'chat-view-empty';
     empty.hidden = true;
     scroller.append(thread, empty);
+
+    const jumpBtn = document.createElement('button');
+    jumpBtn.type = 'button';
+    jumpBtn.className = 'chat-view-btn chat-view-jump';
+    // Outside the skipped conversation, so i18n.js translates the label, both ways.
+    jumpBtn.textContent = 'Jump to latest';
+    jumpBtn.hidden = true;
+    jumpBtn.addEventListener('click', () => {
+      const view = this._chatView;
+      view.stuck = true;
+      view.readerScrollUntil = 0;
+      scroller.focus({ preventScroll: true });
+      this._chatViewPin(view);
+    });
+    conversation.append(scroller, jumpBtn);
 
     const dialog = document.createElement('div');
     dialog.className = 'chat-view-dialog';
@@ -330,7 +348,7 @@ Object.assign(CodemanApp.prototype, {
     // the newest output finds it there and not at the bottom of the window. It keeps its row
     // while hidden (styles.css), so its coming and going never moves the conversation.
     scroller.insertBefore(status, empty);
-    root.append(scroller, dialog, composer);
+    root.append(conversation, dialog, composer);
     wrap.append(root, toggle);
 
     input.addEventListener('keydown', (ev) => {
@@ -459,6 +477,7 @@ Object.assign(CodemanApp.prototype, {
       chatBtn,
       termBtn,
       scroller,
+      jumpBtn,
       thread,
       empty,
       dialog,
@@ -538,6 +557,19 @@ Object.assign(CodemanApp.prototype, {
         if (e.ctrlKey) return;
         if (e.deltaY < 0 && !this._chatViewInnerScrollsUp(e.target, scroller)) up();
         else reader();
+      },
+      { passive: true }
+    );
+    // The jump button lies over the scroller, not in it, so a wheel turned on it scrolls nothing by
+    // itself. A first notch up makes the button appear under a resting pointer: without this the
+    // scrolling would stop there. (deltaY is in pixels as long as deltaMode is not read, Firefox too.)
+    view.jumpBtn.addEventListener(
+      'wheel',
+      (e) => {
+        if (e.ctrlKey) return;
+        if (e.deltaY < 0) up();
+        else reader();
+        scroller.scrollBy({ top: e.deltaY, behavior: 'instant' });
       },
       { passive: true }
     );
@@ -624,11 +656,16 @@ Object.assign(CodemanApp.prototype, {
     return false;
   },
 
-  /** Remember the scroller's position and sizes, which the next scroll event compares with. */
+  /** Record the scroller's position and sizes and sync the jump button. */
   _chatViewNoteLayout(view) {
     view.seenTop = view.scroller.scrollTop;
     view.seenHeight = view.scroller.scrollHeight;
     view.seenBox = view.scroller.clientHeight;
+    view.jumpBtn.hidden = !(
+      !view.stuck &&
+      view.seenBox > 0 &&
+      view.seenHeight - view.seenTop - view.seenBox >= CHAT_VIEW_BOTTOM_SLACK_PX
+    );
   },
 
   /** Show the bottom of the conversation. */

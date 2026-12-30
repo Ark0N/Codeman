@@ -19,6 +19,7 @@
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0%25' y1='0%25' x2='100%25' y2='100%25'%3E%3Cstop offset='0%25' stop-color='%2360a5fa'/%3E%3Cstop offset='100%25' stop-color='%233b82f6'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='32' height='32' rx='6' fill='%230a0a0a'/%3E%3Cpath d='M18 4L8 18h6l-2 10 10-14h-6z' fill='url(%23g)'/%3E%3C/svg%3E">
   <link rel="stylesheet" href="styles.css">
   <link rel="stylesheet" href="mobile.css" media="(max-width: 1023px)">
+  <link rel="stylesheet" href="popup-close.css">
   <!-- xterm.css loaded async — terminal won't display until xterm.js runs anyway -->
   <link rel="preload" href="vendor/xterm.css" as="style" onload="this.onload=null;this.rel='stylesheet'">
   <noscript><link rel="stylesheet" href="vendor/xterm.css"></noscript>
@@ -372,7 +373,7 @@
             </div>
           </div>
           <button class="btn-icon-sm" onclick="event.stopPropagation(); app.toggleRalphDetach()" title="Detach/Attach panel" id="ralphDetachBtn">&#x29C9;</button>
-          <button class="btn-icon-sm" onclick="event.stopPropagation(); app.closeRalphTracker()" title="Close tracker">&times;</button>
+          <button class="btn-icon-sm popup-close" onclick="event.stopPropagation(); app.closeRalphTracker()" title="Close tracker">&times;</button>
         </div>
       </div>
 
@@ -432,14 +433,16 @@
         <!-- Session-name search (app.js setTabRailSearch): a view filter over the
              rows below, in memory only. Shown with the rail, never elsewhere. -->
         <div class="session-sidebar-filter tab-rail-search">
-          <input type="search" id="tabRailSearch" class="session-sidebar-filter-input"
-            placeholder="Search sessions" aria-label="Search sessions"
-            autocomplete="off" spellcheck="false"
-            oninput="app.setTabRailSearch(this.value)"
-            onkeydown="app.handleTabRailSearchKeydown(event)">
-          <button type="button" id="tabRailSearchClear" class="tab-rail-search-clear"
-            aria-label="Clear search" title="Clear search"
-            onclick="app.clearTabRailSearch()" hidden>&times;</button>
+          <div class="tab-rail-search-field">
+            <input type="search" id="tabRailSearch" class="session-sidebar-filter-input"
+              placeholder="Search sessions" aria-label="Search sessions"
+              autocomplete="off" spellcheck="false"
+              oninput="app.setTabRailSearch(this.value)"
+              onkeydown="app.handleTabRailSearchKeydown(event)">
+            <button type="button" id="tabRailSearchClear" class="tab-rail-search-clear"
+              aria-label="Clear search" title="Clear search"
+              onclick="app.clearTabRailSearch()" hidden>&times;</button>
+          </div>
         </div>
         <div id="tabRailSearchEmpty" class="tab-rail-search-empty" role="status" hidden>No sessions match</div>
         <div
@@ -620,7 +623,7 @@
     <div class="project-insights-panel" id="projectInsightsPanel">
       <div class="project-insights-header">
         <span class="project-insights-title">Project Insights</span>
-        <button class="btn-icon-sm" onclick="app.closeProjectInsightsPanel()" title="Close">&times;</button>
+        <button class="btn-icon-sm popup-close" onclick="app.closeProjectInsightsPanel()" title="Close">&times;</button>
       </div>
       <div class="project-insights-body" id="projectInsightsList"></div>
       <div class="project-insights-resize-handle"></div>
@@ -636,7 +639,7 @@
           <button class="btn-icon-sm" onclick="app.createFolderInFileBrowser()" title="New folder" aria-label="New folder" id="fileBrowserMkdirBtn">+</button>
           <button class="btn-icon-sm" onclick="app.refreshFileBrowser()" title="Refresh">&#x21BB;</button>
           <button class="btn-icon-sm" onclick="app.toggleFileBrowserExpand()" title="Expand/Collapse All" id="fileBrowserExpandBtn">&#x229E;</button>
-          <button class="btn-icon-sm" onclick="app.closeFileBrowserPanel()" title="Close">&times;</button>
+          <button class="btn-icon-sm popup-close" onclick="app.closeFileBrowserPanel()" title="Close">&times;</button>
         </div>
       </div>
       <div class="file-browser-root" id="fileBrowserRoot" hidden>
@@ -660,7 +663,7 @@
         <div class="git-status-actions">
           <button class="btn-icon-sm" onclick="app.refreshGitStatusNow()" title="Refresh" aria-label="Refresh git status">&#x21BB;</button>
           <button class="btn-icon-sm" id="gitStatusFetchBtn" onclick="app.fetchGitStatusNow()" title="Fetch" aria-label="Fetch git status">&#x2913;</button>
-          <button class="btn-icon-sm" onclick="app.closeGitStatusPanel()" title="Close" aria-label="Close git status">&times;</button>
+          <button class="btn-icon-sm popup-close" onclick="app.closeGitStatusPanel()" title="Close" aria-label="Close git status">&times;</button>
         </div>
       </div>
       <div class="git-status-body" id="gitStatusBody" data-i18n-skip></div>
@@ -673,7 +676,7 @@
         <span class="edit-history-title">Edit history <span class="edit-history-count" id="editHistoryCount" data-i18n-skip></span></span>
         <div class="edit-history-actions">
           <button class="btn-icon-sm" onclick="app.refreshEditHistory()" title="Refresh" aria-label="Refresh edit history">&#x21BB;</button>
-          <button class="btn-icon-sm" onclick="app.closeEditHistoryPanel()" title="Close" aria-label="Close edit history">&times;</button>
+          <button class="btn-icon-sm popup-close" onclick="app.closeEditHistoryPanel()" title="Close" aria-label="Close edit history">&times;</button>
         </div>
       </div>
       <div class="edit-history-controls">
@@ -705,7 +708,7 @@
             <button class="btn-icon-sm" id="filePreviewDetachBtn" onclick="app.detachFilePreview()" title="Open in new tab" aria-label="Open in new tab" hidden><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg></button>
             <button type="button" class="btn-icon-sm" id="filePreviewDockBtn" hidden onclick="app.toggleFilePreviewDock()" title="Dock preview" aria-label="Dock preview" aria-pressed="false"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M15 4v16"/></svg></button>
             <button class="btn-icon-sm" id="filePreviewExpandBtn" onclick="app.toggleFilePreviewExpanded()" title="Expand" aria-label="Expand" aria-pressed="false"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/></svg></button>
-            <button class="btn-icon-sm" id="filePreviewCloseBtn" onclick="app.closeFilePreview()" title="Close">&times;</button>
+            <button class="btn-icon-sm popup-close" id="filePreviewCloseBtn" onclick="app.closeFilePreview()" title="Close">&times;</button>
           </div>
         </div>
         <div class="file-preview-main">
@@ -733,7 +736,7 @@
           <span class="file-preview-title" id="folderGridTitle" data-i18n-skip></span>
           <div class="file-preview-actions">
             <button class="btn-icon-sm" id="folderGridUpBtn" onclick="app.folderGridUp()" title="Parent folder" aria-label="Parent folder">&uarr;</button>
-            <button class="btn-icon-sm" onclick="app.closeFolderGrid()" title="Close" aria-label="Close">&times;</button>
+            <button class="btn-icon-sm popup-close" onclick="app.closeFolderGrid()" title="Close" aria-label="Close">&times;</button>
           </div>
         </div>
         <div class="folder-grid-folders" id="folderGridFolders" data-i18n-skip></div>
@@ -1282,7 +1285,7 @@
           <button class="btn-icon-sm" onclick="app.reconcileMuxSessions()" title="Refresh tmux sessions">&#x21BB;</button>
           <button class="btn-icon-sm" onclick="app.toggleMonitorDetach()" title="Detach panel" id="monitorDetachBtn">&#x29C9;</button>
           <button class="btn-icon-sm" onclick="app.toggleMonitorPanel()" title="Toggle panel" id="monitorToggleBtn">&#x25B2;</button>
-          <button class="btn-icon-sm" onclick="app.closeMonitor()" title="Close monitor">&times;</button>
+          <button class="btn-icon-sm popup-close" onclick="app.closeMonitor()" title="Close monitor">&times;</button>
         </div>
       </div>
       <div class="monitor-resize-handle" id="monitorResizeHandle"></div>
@@ -1326,7 +1329,7 @@
           <button class="btn-toolbar btn-sm btn-danger" onclick="app.clearAllSubagents()" title="Clear all tracked subagents">Clear All</button>
           <button class="btn-icon-sm" onclick="app.toggleSubagentsDetach()" title="Detach panel" id="subagentsDetachBtn">&#x29C9;</button>
           <button class="btn-icon-sm" onclick="app.toggleSubagentsPanel()" title="Toggle panel" id="subagentsToggleBtn">&#x25B2;</button>
-          <button class="btn-icon-sm" onclick="app.closeSubagentsPanel()" title="Close">&times;</button>
+          <button class="btn-icon-sm popup-close" onclick="app.closeSubagentsPanel()" title="Close">&times;</button>
         </div>
       </div>
       <div class="subagents-resize-handle" id="subagentsResizeHandle"></div>
@@ -1350,7 +1353,7 @@
         </div>
         <div class="subagents-panel-actions">
           <button class="btn-icon-sm" onclick="app.toggleUltracodeAgentsPanel()" title="Toggle panel">&#x25B2;</button>
-          <button class="btn-icon-sm" onclick="app.closeUltracodeAgentsPanel()" title="Close">&times;</button>
+          <button class="btn-icon-sm popup-close" onclick="app.closeUltracodeAgentsPanel()" title="Close">&times;</button>
         </div>
       </div>
       <div class="subagents-panel-body">
@@ -4312,7 +4315,7 @@
         <div class="notif-drawer-actions">
           <button class="btn-notif-action" onclick="app.notificationManager?.markAllRead()" title="Mark all read">&#x2713;</button>
           <button class="btn-notif-action" onclick="app.notificationManager?.clearAll()" title="Clear all">&#x1F5D1;</button>
-          <button class="btn-notif-action" onclick="app.toggleNotifications()" title="Close">&times;</button>
+          <button class="btn-notif-action popup-close popup-close--compact" onclick="app.toggleNotifications()" title="Close">&times;</button>
         </div>
       </div>
       <div class="notif-drawer-list" id="notifList"></div>
@@ -4437,7 +4440,7 @@
   </div>
 
   <!-- Session Lifecycle Audit Log (floating window) -->
-  <div id="lifecycleWindow" style="display:none;position:fixed;z-index:2000;top:60px;left:50%;transform:translateX(-50%);width:900px;max-width:95vw;min-width:400px;min-height:250px;height:520px;background:#111;border:1px solid #333;border-radius:8px;box-shadow:0 8px 32px rgba(0,0,0,0.6);resize:both;overflow:hidden">
+  <div id="lifecycleWindow" style="display:none;flex-direction:column;position:fixed;z-index:2000;top:60px;left:50%;transform:translateX(-50%);width:900px;max-width:95vw;min-width:400px;min-height:250px;height:520px;background:#111;border:1px solid #333;border-radius:8px;box-shadow:0 8px 32px rgba(0,0,0,0.6);resize:both;overflow:hidden">
     <div id="lifecycleWindowHeader" style="display:flex;align-items:center;justify-content:space-between;padding:6px 12px;background:#1a1a2e;border-bottom:1px solid #333;cursor:move;user-select:none;border-radius:8px 8px 0 0">
       <span style="color:#e0e0e0;font-size:13px;font-weight:600">Session Lifecycle Log</span>
       <div style="display:flex;gap:8px;align-items:center">
@@ -4457,10 +4460,10 @@
           <input id="lifecycleFilterSession" type="text" placeholder="Session ID..." style="background:#0d0d0d;color:#e0e0e0;border:1px solid #444;border-radius:4px;padding:2px 6px;font-size:11px;width:120px">
           <button onclick="app.loadLifecycleLog()" style="background:#333;color:#ccc;border:1px solid #444;border-radius:4px;padding:2px 8px;font-size:11px;cursor:pointer">Refresh</button>
         </div>
-        <button onclick="app.closeLifecycleLog()" style="background:none;border:none;color:#888;font-size:18px;cursor:pointer;padding:0 4px;line-height:1" aria-label="Close">&times;</button>
+        <button class="popup-close popup-close--compact" onclick="app.closeLifecycleLog()" aria-label="Close">&times;</button>
       </div>
     </div>
-    <div style="overflow:auto;height:calc(100% - 36px);padding:4px 0">
+    <div style="overflow:auto;flex:1;min-height:0;padding:4px 0">
       <table id="lifecycleTable" style="width:100%;border-collapse:collapse;font-size:12px;font-family:monospace">
         <thead>
           <tr style="color:#888;text-align:left;border-bottom:1px solid #333;position:sticky;top:0;background:#111">

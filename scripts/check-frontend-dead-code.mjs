@@ -12,8 +12,8 @@
  * those files, `index.html` (inline handlers), the gesture overlay's source and the
  * tests. A name that appears nowhere but at its own definition is reported.
  *
- * CSS: every class and id selector in `styles.css` and `mobile.css`, checked against
- * the same text. A class built at runtime (`tab-state-${state}`) is recognised by its
+ * CSS: every class and id selector in `styles.css`, `mobile.css` and `popup-close.css`,
+ * checked against the same text. A class built at runtime (`tab-state-${state}`) is recognised by its
  * prefix and skipped, so the report holds only names no code can produce.
  *
  * Text matching is deliberately conservative: a mention in a comment does not count,
@@ -213,8 +213,9 @@ for (const m of cssCorpus.matchAll(/([A-Za-z_][\w-]*-)(?:\$\{|['"`]\s*\+)/g)) dy
 const dynamicSuffixes = new Set();
 for (const m of cssCorpus.matchAll(/(?:\}|\+\s*['"`])(-[\w-]+)/g)) dynamicSuffixes.add(m[1]);
 
+const cssFiles = [join(PUBLIC_DIR, 'styles.css'), join(PUBLIC_DIR, 'mobile.css'), join(PUBLIC_DIR, 'popup-close.css')];
 const deadCss = [];
-for (const cssFile of [join(PUBLIC_DIR, 'styles.css'), join(PUBLIC_DIR, 'mobile.css')]) {
+for (const cssFile of cssFiles) {
   const seen = new Map();
   postcss.parse(read(cssFile), { from: cssFile }).walkRules((rule) => {
     const selector = rule.selector.replace(/\[[^\]]*\]/g, ' ').replace(/"[^"]*"|'[^']*'/g, ' ');
@@ -251,7 +252,7 @@ if (productionMode && testOnlyJs.length > 0) {
 
 if (deadJs.length === 0 && deadCss.length === 0) {
   console.log(
-    `✓ no unreferenced frontend code: ${byName.size} names in ${frontendFiles.length} scripts and the selectors of 2 stylesheets checked`
+    `✓ no unreferenced frontend code: ${byName.size} names in ${frontendFiles.length} scripts and the selectors of ${cssFiles.length} stylesheets checked`
   );
   process.exit(0);
 }

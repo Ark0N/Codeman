@@ -7530,6 +7530,21 @@ html[data-skin="og"] .welcome-primary:hover {
   max-width: 340px;
 }
 
+/* Longer than a laptop screen: without a height of its own its header, with the close button, was off the top. */
+@media (min-width: 600px) {
+  :is(#helpModal, #shortcutOverlayModal) > .modal-content {
+    max-height: 85vh;
+    display: flex;
+    flex-direction: column;
+  }
+
+  :is(#helpModal, #shortcutOverlayModal) .modal-body {
+    overflow-y: auto;
+    flex: 1;
+    min-height: 0;
+  }
+}
+
 .modal-content.modal-lg {
   max-width: 540px;
   max-height: 85vh;
@@ -17547,19 +17562,13 @@ html[data-tab-orientation='vertical'] .home-sessions {
   transform: scale(0.97);
 }
 
-/* `.modal-close` ships as a bare 1.5rem glyph with no box — fine in a plain
-   modal header, but inside the tray it needs the same footprint as Save. */
+/* Beside Save in the tray. The size comes from popup-close.css, as for every popup. */
 :is(#appSettingsModal, #sessionOptionsModal, #createCaseModal) .set-head-actions .modal-close {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 30px;
-  height: 30px;
-  padding: 0;
-  border-radius: 9px;
-  font-size: 1.2rem;
-  color: var(--text-dim);
-  background: transparent;
+  color: var(--text);
+  background: var(--bg-hover);
   transition:
     background 0.15s ease,
     color 0.15s ease,
@@ -19361,16 +19370,26 @@ html[data-tab-orientation='vertical'] .tab-rail .tab-cluster.tab-filtered-out {
   display: none !important;
 }
 
-/* The box reuses .session-sidebar-filter / -input; this only adds the clear
-   button over its right edge and the "No sessions match" line. */
+/* Keep the clear button anchored to the input field even when a sibling
+   control sits beside it inside .tab-rail-search. */
 .tab-rail-search {
-  position: relative;
   /* Clear of the 16px resize handle on the rail's right edge. */
   padding-right: calc(0.25rem + 16px);
 }
 
+.tab-rail-search-field {
+  position: relative;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
 .tab-rail-search .session-sidebar-filter-input {
-  padding-right: 1.6rem;
+  display: block;
+  min-height: 26px;
+}
+
+.tab-rail-search-field:has(.tab-rail-search-clear:not([hidden])) .session-sidebar-filter-input {
+  padding-inline-end: 30px;
 }
 
 /* The native WebKit clear glyph would sit under ours. */
@@ -19381,16 +19400,19 @@ html[data-tab-orientation='vertical'] .tab-rail .tab-cluster.tab-filtered-out {
 .tab-rail-search-clear {
   position: absolute;
   top: 50%;
-  right: calc(0.45rem + 16px);
-  width: 1.2rem;
-  height: 1.2rem;
+  inset-inline-end: 2px;
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
   padding: 0;
   transform: translateY(-50%);
   border: 0;
   border-radius: 50%;
   background: transparent;
-  color: var(--text-dim);
-  font-size: 0.95rem;
+  color: var(--text);
+  font-size: 18px;
+  font-weight: 700;
   line-height: 1;
   cursor: pointer;
 }
@@ -19398,7 +19420,6 @@ html[data-tab-orientation='vertical'] .tab-rail .tab-cluster.tab-filtered-out {
 .tab-rail-search-clear:hover,
 .tab-rail-search-clear:focus-visible {
   background: var(--control-bg-hover);
-  color: var(--text);
 }
 
 .tab-rail-search-clear[hidden],
@@ -21670,18 +21691,13 @@ html[data-skin='rose-pine-dawn'] {
   flex-shrink: 0;
 }
 
-/* App Settings' close button: a 30px box, not the bare glyph of a plain modal. */
+/* App Settings' close button. Its size, like every popup's, comes from popup-close.css. */
 .local-model-window > .modal-header .modal-close {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 30px;
-  height: 30px;
-  padding: 0;
-  border-radius: 9px;
-  font-size: 1.2rem;
-  color: var(--text-dim);
-  background: transparent;
+  color: var(--text);
+  background: var(--bg-hover);
   transition:
     background 0.15s ease,
     color 0.15s ease,
@@ -24521,6 +24537,15 @@ body.keyboard-visible .terminal-container .xterm-screen {
   display: none;
 }
 
+.chat-view-conversation {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+}
+
 .chat-view-scroll {
   flex: 1;
   min-height: 0;
@@ -24760,6 +24785,18 @@ body.keyboard-visible .terminal-container .xterm-screen {
 
 .chat-view-btn[hidden] {
   display: none;
+}
+
+.chat-view-jump {
+  position: absolute;
+  left: 50%;
+  bottom: 8px;
+  transform: translateX(-50%);
+  z-index: 1;
+  height: 44px;
+  border-radius: 22px;
+  background: var(--bg-card);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.35);
 }
 
 .chat-view-btn:hover:not(:disabled) {

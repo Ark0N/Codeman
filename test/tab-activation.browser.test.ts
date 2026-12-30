@@ -27,16 +27,15 @@ const read = (name: string) => readFileSync(resolve(publicDir, name), 'utf8');
 describe('tab row activation in Chromium', () => {
   let browser: Browser;
   let page: Page;
+  let touchPage: Page;
 
-  beforeAll(async () => {
-    browser = await chromium.launch({ headless: true });
-    page = await browser.newPage({ viewport: { width: 1280, height: 800 }, deviceScaleFactor: 1 });
+  async function setupPage(target: Page) {
     // A real origin, so localStorage (per-device collapse) works as it does in the app.
-    await page.route('http://codeman.test/', (route) =>
+    await target.route('http://codeman.test/', (route) =>
       route.fulfill({ contentType: 'text/html', body: '<!doctype html><html><body></body></html>' })
     );
-    await page.goto('http://codeman.test/');
-    await page.setContent(`<!doctype html>
+    await target.goto('http://codeman.test/');
+    await target.setContent(`<!doctype html>
       <html data-tab-orientation="horizontal" data-tab-rail-sort="manual">
         <head><style>${read('styles.css')}</style></head>
         <body>
@@ -46,7 +45,7 @@ describe('tab row activation in Chromium', () => {
           </main>
         </body>
       </html>`);
-    await page.addScriptTag({
+    await target.addScriptTag({
       content:
         'var MobileDetection = { isTouchDevice: () => false, getDeviceType: () => "desktop" }, KeyboardHandler = {}, ' +
         'SwipeHandler = {}, VoiceInput = {}, DeepgramProvider = {}, NotificationManager = function(){};\n' +
@@ -57,9 +56,9 @@ describe('tab row activation in Chromium', () => {
         read('app.js') +
         '\nwindow.CodemanApp = CodemanApp; window.__setApp = (value) => { app = value; };',
     });
-    await page.addScriptTag({ content: read('webview-tabs.js') });
-    await page.addScriptTag({ content: read('terminal-ui.js') });
-    await page.evaluate(() => {
+    await target.addScriptTag({ content: read('webview-tabs.js') });
+    await target.addScriptTag({ content: read('terminal-ui.js') });
+    await target.evaluate(() => {
       const w = window as any;
       const app = Object.create(w.CodemanApp.prototype);
       app.$ = (id: string) => document.getElementById(id);
@@ -105,17 +104,31 @@ describe('tab row activation in Chromium', () => {
       app.requestCloseSession = record('__action', 'close');
       app.openTabRailActionMenu = record('__action', 'overflow');
       app.showWebviewModal = record('__action', 'web-settings');
+      // The rail's "..." menu is the app's own; only what its items do is recorded.
       app.closeWebviewTab = record('__action', 'web-close');
       w.__setApp(app);
       w.__app = app;
     });
+  }
+
+  beforeAll(async () => {
+    browser = await chromium.launch({ headless: true });
+    page = await browser.newPage({ viewport: { width: 1280, height: 800 }, deviceScaleFactor: 1 });
+    await setupPage(page);
+    const touchContext = await browser.newContext({
+      viewport: { width: 1280, height: 800 },
+      deviceScaleFactor: 1,
+      hasTouch: true,
+    });
+    touchPage = await touchContext.newPage();
+    await setupPage(touchPage);
   });
 
   afterAll(async () => browser.close());
 
   /** Render the strip/rail in a given shape, from scratch. */
-  async function render(orientation: 'horizontal' | 'vertical', grouped = false) {
-    await page.evaluate(
+  async function render(orientation: 'horizontal' | 'vertical', grouped = false, target: Page = page) {
+    await target.evaluate(
       ({ orientation, grouped }) => {
         const w = window as any;
         document.documentElement.setAttribute('data-tab-orientation', orientation);
@@ -153,7 +166,7 @@ describe('tab row activation in Chromium', () => {
       },
       { orientation, grouped }
     );
-    await page.mouse.move(1, 1);
+    await target.mouse.move(1, 1);
   }
 
   const result = () =>
@@ -250,6 +263,44 @@ describe('tab row activation in Chromium', () => {
       }
     });
   }
+
+  it('reaches a web tab\'s settings and close from its "..." in the rail, wide or compact, by mouse and touch', async () => {
+    for (const target of [page, touchPage]) {
+      await render('vertical', true, target);
+      const webview = target.locator('[data-webview-id="web"]');
+      for (const compact of [false, true]) {
+        await target.evaluate((on) => {
+          document.documentElement.classList.toggle('tab-rail-compact', on);
+          // Match tab-rail-resize.js (re-render when crossing the compact threshold)
+          // and styles.css (compact rail shows "..." on the active row).
+          const app = (window as any).__app;
+          app.activeWebviewId = on ? 'web' : null;
+          app._fullRenderSessionTabs();
+        }, compact);
+        for (const [item, expected] of [
+          ['Web tab settings', 'web-settings'],
+          ['Close web tab', 'web-close'],
+        ] as const) {
+          await target.evaluate(() => {
+            (window as any).__activation = null;
+            (window as any).__action = null;
+          });
+          const menuItem = target.getByRole('menuitem', { name: item });
+          if (target === touchPage) {
+            await webview.locator('.tab-more').tap();
+            await menuItem.tap();
+          } else {
+            await webview.hover();
+            await webview.locator('.tab-more').click();
+            await menuItem.click();
+          }
+          expect(await target.evaluate(() => (window as any).__action)).toBe(expected);
+          expect(await target.evaluate(() => (window as any).__activation)).toBeNull();
+        }
+      }
+      await target.evaluate(() => document.documentElement.classList.remove('tab-rail-compact'));
+    }
+  });
 
   it('toggles a group from its header without selecting anything', async () => {
     await render('vertical', true);
