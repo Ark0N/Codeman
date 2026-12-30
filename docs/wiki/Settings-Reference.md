@@ -346,6 +346,7 @@ Some things are configured before the server starts, not in the UI:
 | `CODEMAN_PASSWORD` / `CODEMAN_USERNAME` | HTTP Basic credentials. Username defaults to `admin`.               |
 | `CODEMAN_ALLOWED_HOSTS`             | Extra Host and Origin allowlist entries for a reverse proxy.            |
 | `CODEMAN_INSTANCE`                  | Scopes the data directory and tmux socket together. Required for a second instance. |
+| `CODEMAN_SHARED_CONFIG`             | `1` lets a named instance refresh the shared agent skill at `~/.claude/skills/codeman`, which only the default instance does otherwise. `codeman service install` copies it into the service. |
 | `CODEMAN_MULTIUSER`                 | Enables multi-user mode.                                                |
 | `CODEMAN_TRUSTED_PROXY_SECRET_FILE` | Experimental, multi-user only. A file (mode 600) holding the secret that lets an authenticating reverse proxy on the same host sign people in (single sign-on). A setup that cannot be used stops the start. See [Multi-User Mode](Multi-User-Mode#single-sign-on-through-a-reverse-proxy). |
 | `CODEMAN_TRUSTED_PROXY_SECRET`      | The same secret given directly. Both variables are read once at startup and then removed from the environment, so sessions don't inherit them; the file variant is preferred. |

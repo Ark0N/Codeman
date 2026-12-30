@@ -99,10 +99,13 @@ export function foreignSocketRefusal(): string | null {
 }
 
 /**
- * Whether this instance may write config that every Codeman on the machine shares
- * (such as `~/.claude/skills/codeman`). Only the default instance does, so a beta
- * instance does not overwrite production's global skill copy. `CODEMAN_SHARED_CONFIG=1`
- * hands ownership to a named instance explicitly.
+ * Whether this instance may refresh, on its own, config that every Codeman on the
+ * machine shares. Asked by the automatic refresh of `~/.claude/skills/codeman` only
+ * (`refreshUserAgentSkill()`), so a beta does not overwrite production's global skill
+ * copy; what a user runs by hand (`codeman skill install`, MCP server sync) still writes.
+ * `CODEMAN_SHARED_CONFIG=1` hands ownership to a named instance explicitly. An instance
+ * kept apart by `CODEMAN_DATA_DIR` and `CODEMAN_TMUX_SOCKET` alone has no name and still
+ * counts as the owner.
  */
 export function ownsSharedConfig(): boolean {
   return !CODEMAN_INSTANCE || process.env.CODEMAN_SHARED_CONFIG === '1';

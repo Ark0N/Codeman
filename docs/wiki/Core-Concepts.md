@@ -194,8 +194,10 @@ do it. `CODEMAN_DATA_DIR` and `CODEMAN_TMUX_SOCKET` can be set individually if y
 them apart, but setting only one of the two reproduces exactly the problem you were trying
 to avoid.
 
-Named instances leave shared user-level config files (such as `~/.claude/skills/codeman`)
-alone unless `CODEMAN_SHARED_CONFIG=1` is set.
+A named instance does not refresh the shared agent skill at `~/.claude/skills/codeman` on its
+own; the default instance does that when it creates a session. Set `CODEMAN_SHARED_CONFIG=1` to
+let a named instance do it. What you run yourself (`codeman skill install`, MCP server sync)
+still writes to your user-level files from any instance.
 
 If you start `codeman web` from inside a managed pane of another Codeman instance, that
 pane inherits the owning server's `CODEMAN_TMUX_SOCKET`. A named instance ignores that

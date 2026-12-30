@@ -155,6 +155,7 @@ export function buildServiceEnv(
 
 /** systemd accepts double-quoted values; escape the two characters that matter. */
 export function systemdQuote(value: string): string {
+  if (process.env.CODEMAN_SHARED_CONFIG === '1') env.CODEMAN_SHARED_CONFIG = '1';
   return `"${value.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
 }
 
