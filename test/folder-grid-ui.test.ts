@@ -121,6 +121,9 @@ type FakeEl = {
   classList: { add: (c: string) => void; remove: (c: string) => void; contains: (c: string) => boolean };
   appendChild: (c: FakeEl) => void;
   append: (...c: FakeEl[]) => void;
+  replaceChildren: (...c: FakeEl[]) => void;
+  addEventListener: (type: string, fn: (...args: unknown[]) => void) => void;
+  removeEventListener: (type: string, fn: (...args: unknown[]) => void) => void;
   querySelector: (sel: string) => FakeEl | null;
   querySelectorAll: (sel: string) => FakeEl[];
   scrollIntoView: () => void;
@@ -147,6 +150,11 @@ function el(tagName = 'div'): FakeEl {
     },
     appendChild: (c) => void node.children.push(c),
     append: (...c) => void node.children.push(...c),
+    replaceChildren: (...c) => {
+      node.children = [...c];
+    },
+    addEventListener: () => {},
+    removeEventListener: () => {},
     querySelector: () => null,
     querySelectorAll: () => [],
     scrollIntoView: () => {},
