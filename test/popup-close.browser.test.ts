@@ -111,6 +111,32 @@ describe.each([
     }
   });
 
+  it('keeps the icons of the file preview header level with its taller close button', async () => {
+    page = await context.newPage();
+    try {
+      await page.goto(`http://localhost:${server.boundPort}`, { waitUntil: 'domcontentloaded' });
+      await page.waitForFunction(() => (window as any).app?.terminal);
+      const icons = await page.evaluate((id) => {
+        const app = (window as any).app;
+        app.sessions.set(id, { id, name: 'Probe', mode: 'claude', status: 'idle', workingDir: '/tmp' });
+        app._codexFilePreviewsEnabled = () => true;
+        app.openFilePreview('/tmp/notes.md', id);
+        return [...document.querySelectorAll('#filePreviewOverlay .file-preview-actions button')]
+          .filter((button) => button.getClientRects().length && button.querySelector('svg'))
+          .map((button) => {
+            const box = button.getBoundingClientRect();
+            const icon = button.querySelector('svg')!.getBoundingClientRect();
+            return { id: button.id, off: Math.abs(icon.y + icon.height / 2 - (box.y + box.height / 2)) };
+          });
+      }, SESSION);
+      // The Dock button has room only from 1180px.
+      expect(icons.some((icon) => icon.id === 'filePreviewDockBtn')).toBe(device !== 'phone');
+      expect(icons.filter((icon) => icon.off > 2)).toEqual([]);
+    } finally {
+      await page.close();
+    }
+  });
+
   it('scrolls the lifecycle log to its last row, whatever its header takes', async () => {
     page = await context.newPage();
     try {

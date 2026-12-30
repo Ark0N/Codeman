@@ -4953,6 +4953,8 @@ Object.assign(CodemanApp.prototype, {
     // In a file preview tab the grid sits over the preview, so step aside for the
     // file. Hidden, not closed: the preview's prev/next still page this folder.
     if (this.isFilePreviewPage) this.$('folderGridOverlay')?.classList.remove('visible');
+    // A docked preview lies under the grid, so the file would open out of sight there.
+    else this._setFilePreviewDocked?.(false);
   },
 
   /** Page through the open folder from its preview (‹ › buttons, ←/→). */

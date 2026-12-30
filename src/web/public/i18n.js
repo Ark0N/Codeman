@@ -633,6 +633,18 @@
     'Connection tile: offline': '离线',
     'Connection tile: queued': '已排队',
     'Connection tile: retry': '重连中',
+    // Reboot-restore banner (reboot-restore-ui.js); its counted line and its rows are patterns below.
+    'Some sessions could not be restored': '部分会话无法恢复',
+    'Conversations return; terminal history does not.': '对话会恢复，终端历史记录不会恢复。',
+    'workspace is missing': '工作区不存在',
+    'workspace is outside your space': '工作区不在您的空间内',
+    'conversation could not be matched': '无法匹配到对话',
+    'mode is not supported': '不支持该模式',
+    'no working directory': '没有工作目录',
+    'already open': '已打开',
+    'session limit reached': '已达到会话数量上限',
+    'the local model is not ready': '本地模型尚未就绪',
+    'the agent would not start': '智能体无法启动',
     'Session expired': '会话已过期',
     'You have been signed out. Reload the page to sign in again.': '您已退出登录。请重新加载页面以再次登录。',
     'Reload to sign in': '重新加载以登录',
@@ -1851,6 +1863,12 @@
       [
         /^(\d+) files, (\d+) dirs · loaded folders( · hidden shown)?$/,
         (_m, files, dirs, hidden) => `${files} 个文件，${dirs} 个文件夹 · 已加载${hidden ? ' · 已显示隐藏项' : ''}`,
+      ],
+      // Reboot-restore banner (reboot-restore-ui.js): the names and paths in a row stay as they are.
+      [/^Restore (\d+) sessions? from before the reboot$/, (_m, count) => `恢复重启前的 ${count} 个会话`],
+      [
+        /^(.+?): (workspace is missing|workspace is outside your space|conversation could not be matched|mode is not supported|no working directory|already open|session limit reached|the local model is not ready|the agent would not start)( - .+)?$/,
+        (_m, name, reason, path) => `${name}：${ZH_CN[reason]}${path || ''}`,
       ],
       [/^(\d+) tokens?$/, (_m, count) => `${count} 个 Token`],
       [/^(\d+) sessions?$/, (_m, count) => `${count} 个会话`],
