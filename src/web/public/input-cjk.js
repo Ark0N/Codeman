@@ -231,6 +231,25 @@ const CjkInput = (() => {
     return !_strip(_textarea.value);
   }
 
+  /** The field's text around its selection, phantom stripped. A blurred textarea
+   *  keeps its selection, so this is also where the caret was before focus moved
+   *  to the terminal. */
+  function _splitAtSelection() {
+    const { value, selectionStart, selectionEnd } = _textarea;
+    return {
+      before: _strip(value.slice(0, selectionStart)),
+      selected: _strip(value.slice(selectionStart, selectionEnd)),
+      after: _strip(value.slice(selectionEnd)),
+    };
+  }
+
+  /** Rewrite the field as `before` + `after` with the caret between them. */
+  function _setAroundCaret(before, after) {
+    _textarea.value = PHANTOM + before + after;
+    const caret = PHANTOM.length + before.length;
+    _textarea.setSelectionRange(caret, caret);
+  }
+
   /** Flush textarea: send real text to PTY and reset to phantom */
   function _flush() {
     // Never flush mid-composition: reading the value would send the IME's
@@ -671,7 +690,9 @@ const CjkInput = (() => {
     /**
      * Accept input that landed on xterm's hidden textarea while the CJK field
      * was visible and the self-heal returned focus here, so the first keystroke
-     * or paste is not dropped and a held Send-on-Enter draft stays intact.
+     * or paste is not dropped and a held Send-on-Enter draft stays intact. Text
+     * and Backspace act at the field's own caret or selection, as they would have
+     * with the field focused.
      */
     receiveSwallowed(data) {
       if (!_initialized || !_textarea || typeof data !== 'string' || !data) return false;
@@ -699,21 +720,22 @@ const CjkInput = (() => {
             _resetToPhantom();
             return true;
           }
-          const chars = Array.from(_strip(_textarea.value));
-          chars.pop();
-          const next = chars.join('');
-          if (!next) {
+          const { before, selected, after } = _splitAtSelection();
+          // A selection goes as a whole, else one character before the caret.
+          const kept = selected ? before : Array.from(before).slice(0, -1).join('');
+          if (!kept && !after) {
             _resetToPhantom();
           } else {
-            _textarea.value = PHANTOM + next;
-            _textarea.setSelectionRange(_textarea.value.length, _textarea.value.length);
-            _heldBase = next;
+            _setAroundCaret(kept, after);
+            _heldBase = kept + after;
           }
           if (_hold) _autoGrow();
           return true;
         }
         if (text.includes('\x1b')) {
-          if (/^\x1b\[1;\d+[A-DFH]$/.test(text) || _isEffectivelyEmpty()) {
+          // Ctrl/Alt navigation only (modifiers 3-8): Shift alone (2) selects
+          // text in the field, the same rule as _modifiedNavSequence().
+          if (/^\x1b\[1;[3-8][A-DFH]$/.test(text) || _isEffectivelyEmpty()) {
             _send(text, _targetForSend());
             return true;
           }
@@ -728,11 +750,10 @@ const CjkInput = (() => {
         }
       }
       text = text.replace(/\r\n?/g, '\n');
+      const { before, after } = _splitAtSelection();
       if (_hold) {
         _holdTarget();
-        const next = _strip(_textarea.value) + text;
-        _textarea.value = PHANTOM + next;
-        _textarea.setSelectionRange(_textarea.value.length, _textarea.value.length);
+        _setAroundCaret(before + text, after);
         _holdSettle();
         _autoGrow();
         return true;
@@ -742,10 +763,9 @@ const CjkInput = (() => {
       clearTimeout(_compositionFlushTimer);
       _compositionFlushTimer = null;
       _composing = false;
-      const existing = _strip(_textarea.value);
       const target = _targetForSend();
       _resetToPhantom();
-      _send(existing + text, target);
+      _send(before + text + after, target);
       return true;
     },
 

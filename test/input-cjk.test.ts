@@ -17,12 +17,14 @@ const PHANTOM = '​';
 interface FakeTextarea {
   value: string;
   valueWrites: number;
+  selectionStart: number;
+  selectionEnd: number;
   style: Record<string, string>;
   blur: () => void;
   focus: () => void;
   classList: { contains: (c: string) => boolean };
   setAttribute: (name: string, val: string) => void;
-  setSelectionRange: () => void;
+  setSelectionRange: (start: number, end: number) => void;
   addEventListener: (ev: string, fn: (e?: unknown) => void) => void;
   removeEventListener: (ev: string, fn: (e?: unknown) => void) => void;
   fire: (ev: string, arg?: Record<string, unknown>) => void;
@@ -38,14 +40,21 @@ function makeTextarea(): FakeTextarea {
     set value(v: string) {
       this.valueWrites++;
       val = v;
+      // As in a browser, assigning the value puts the caret at its end.
+      this.selectionStart = this.selectionEnd = v.length;
     },
+    selectionStart: 0,
+    selectionEnd: 0,
     valueWrites: 0,
     style: {},
     blur: () => {},
     focus: () => {},
     classList: { contains: (c: string) => c === 'cjk-input-visible' },
     setAttribute: () => {},
-    setSelectionRange: () => {},
+    setSelectionRange(start, end) {
+      this.selectionStart = start;
+      this.selectionEnd = end;
+    },
     addEventListener: (ev, fn) => {
       const list = listeners.get(ev) ?? [];
       listeners.set(ev, [...list, fn]);
@@ -539,6 +548,69 @@ describe('CJK input module', () => {
     // Backspace on an empty field forwards to the PTY.
     expect(CjkInput.receiveSwallowed('\x7f')).toBe(true);
     expect(sent).toEqual(['\x7f']);
+  });
+
+  describe('swallowed input and the caret of a held draft', () => {
+    function heldDraft(text: string, start: number, end = start) {
+      const h = loadCjkHarness();
+      h.CjkInput.setHoldUntilEnter(true);
+      h.textarea.value = PHANTOM + text;
+      h.textarea.fire('input', { inputType: 'insertText', isComposing: false });
+      h.textarea.setSelectionRange(1 + start, 1 + end);
+      const state = () => ({
+        text: h.textarea.value.replace(PHANTOM, ''),
+        caret: [h.textarea.selectionStart - 1, h.textarea.selectionEnd - 1],
+      });
+      return { ...h, state };
+    }
+
+    it('inserts typed text and a paste at the caret, and leaves the caret after them', () => {
+      const { CjkInput, state } = heldDraft('foobar', 3);
+      expect(CjkInput.receiveSwallowed('\x1b[200~PASTE\x1b[201~')).toBe(true);
+      expect(state()).toEqual({ text: 'fooPASTEbar', caret: [8, 8] });
+      expect(CjkInput.receiveSwallowed('!')).toBe(true);
+      expect(state()).toEqual({ text: 'fooPASTE!bar', caret: [9, 9] });
+    });
+
+    it('replaces the selection, also when it covers the whole field', () => {
+      const part = heldDraft('foobar', 1, 4);
+      part.CjkInput.receiveSwallowed('X');
+      expect(part.state()).toEqual({ text: 'fXar', caret: [2, 2] });
+
+      // Ctrl+A selects the phantom too.
+      const all = heldDraft('foobar', -1, 6);
+      all.CjkInput.receiveSwallowed('X');
+      expect(all.state()).toEqual({ text: 'X', caret: [1, 1] });
+    });
+
+    it('Backspace deletes before the caret or the selection, and nothing at the start', () => {
+      const mid = heldDraft('fo😀bar', 4);
+      mid.CjkInput.receiveSwallowed('\x7f');
+      expect(mid.state()).toEqual({ text: 'fobar', caret: [2, 2] });
+
+      const range = heldDraft('foobar', 1, 4);
+      range.CjkInput.receiveSwallowed('\x7f');
+      expect(range.state()).toEqual({ text: 'far', caret: [1, 1] });
+
+      const start = heldDraft('foobar', 0);
+      start.CjkInput.receiveSwallowed('\x7f');
+      expect(start.state()).toEqual({ text: 'foobar', caret: [0, 0] });
+
+      const all = heldDraft('foobar', 0, 6);
+      all.CjkInput.receiveSwallowed('\x7f');
+      expect(all.textarea.value).toBe(PHANTOM);
+      for (const h of [mid, range, start, all]) expect(h.sent).toEqual([]);
+    });
+
+    it('sends Ctrl/Alt navigation to the session but keeps Shift+arrow out of it', () => {
+      const { CjkInput, sent, state } = heldDraft('foobar', 3);
+      expect(CjkInput.receiveSwallowed('\x1b[1;2D')).toBe(false);
+      expect(sent).toEqual([]);
+      const forwarded = ['\x1b[1;3D', '\x1b[1;5F', '\x1b[1;8A'];
+      for (const seq of forwarded) expect(CjkInput.receiveSwallowed(seq)).toBe(true);
+      expect(sent).toEqual(forwarded);
+      expect(state()).toEqual({ text: 'foobar', caret: [3, 3] });
+    });
   });
 
   it('forwards swallowed text immediately in live mode without dropping buffered chars', () => {

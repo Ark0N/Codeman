@@ -152,6 +152,28 @@ describe('CJK terminal paste in Chromium (Shift+Insert and Ctrl+V)', () => {
     }
   );
 
+  it.each(['Shift+Insert', 'Control+v'])('Send on Enter: %s pastes at the caret of the held draft', async (combo) => {
+    await setupCjkMode(true);
+    await page.keyboard.type('foobar');
+    for (let i = 0; i < 3; i++) await page.keyboard.press('ArrowLeft');
+    await focusTerminalTextareaWhileGateActive();
+
+    await page.keyboard.press(combo);
+    await page.waitForTimeout(150);
+    expect((await readState()).cjkText).toBe(`foo${CLIPBOARD_TEXT}bar`);
+
+    // Typing and Backspace on the terminal act at the same caret.
+    await focusTerminalTextareaWhileGateActive();
+    await page.keyboard.press('Backspace');
+    await focusTerminalTextareaWhileGateActive();
+    await page.keyboard.type('x');
+    await page.waitForTimeout(100);
+
+    const state = await readState();
+    expect(state.cjkText).toBe(`foo${CLIPBOARD_TEXT.slice(0, -1)}xbar`);
+    expect(state.wire).toEqual([]);
+  });
+
   it.each(['Shift+Insert', 'Control+v'])('Live mode: %s delivers clipboard text once to the session', async (combo) => {
     await setupCjkMode(false);
     await focusTerminalTextareaWhileGateActive();

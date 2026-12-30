@@ -97,13 +97,24 @@ function attachCjk(
   context: vm.Context
 ) {
   const listeners = new Map<string, (event: object) => void>();
+  let value = '';
   const field = {
-    value: '',
-    selectionStart: 1,
-    selectionEnd: 1,
+    get value() {
+      return value;
+    },
+    // As in a browser, assigning the value puts the caret at its end.
+    set value(next: string) {
+      value = next;
+      this.selectionStart = this.selectionEnd = next.length;
+    },
+    selectionStart: 0,
+    selectionEnd: 0,
     style: {},
     setAttribute: vi.fn(),
-    setSelectionRange: vi.fn(),
+    setSelectionRange(start: number, end: number) {
+      this.selectionStart = start;
+      this.selectionEnd = end;
+    },
     addEventListener: (name: string, fn: (event: object) => void) => listeners.set(name, fn),
     removeEventListener: vi.fn(),
   };
