@@ -111,6 +111,7 @@ import {
 } from './session-routes.js';
 import { parseByteRange } from '../http-range.js';
 import { isSensitivePath } from '../sensitive-path.js';
+import { forgetUserFile, noteUserFile } from '../../user-file-notes.js';
 import { SseEvent } from '../sse-events.js';
 import type { ConfigPort, EventPort, SessionPort } from '../ports/index.js';
 import {
@@ -2816,6 +2817,8 @@ export function registerFileRoutes(app: FastifyInstance, ctx: SessionPort & Even
       { verb: 'Renaming' },
       { movesFolder: folder }
     );
+    // The image watcher must not announce a user's rename as something the agent made.
+    if (source.isFile()) await noteUserFile(resolvedPath, true);
     let outcome: 'renamed' | 'exists';
     try {
       outcome = await renameNoReplace(resolvedPath, target.resolvedPath, source);
@@ -3035,9 +3038,14 @@ export function registerFileRoutes(app: FastifyInstance, ctx: SessionPort & Even
       throwRouteError(500, ApiErrorCode.OPERATION_FAILED, `Could not save the file (${code ?? 'error'})`);
     }
     try {
+      // Note before writing (covers a stalled write) and again once the bytes are in (records
+      // size and mtime so a later rewrite by the agent is announced again).
+      await noteUserFile(fh, false);
       await fh.writeFile(data);
+      await noteUserFile(fh, true);
       await fh.close();
     } catch (err) {
+      await forgetUserFile(fh);
       await fh.close().catch(() => undefined);
       // Ours: O_EXCL created it a moment ago.
       await fs.unlink(target.resolvedPath).catch(() => undefined);
