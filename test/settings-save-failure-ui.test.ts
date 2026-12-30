@@ -197,6 +197,32 @@ async function boot(
   return { app, target, box, storedBlob, settingsPuts };
 }
 
+describe('synced desktop link schemes in App Settings', () => {
+  it('loads normalized values, persists a comma-separated edit and clears the setting', async () => {
+    const { app, box, settingsPuts, storedBlob } = await boot(OK);
+    await app.loadAppSettingsFromServer(Promise.resolve({ customLinkSchemes: ['evernote', 'my.app+v2'] }));
+    app.openAppSettings();
+    const input = box('appSettingsCustomLinkSchemes');
+    expect(input.value).toBe('evernote, my.app+v2');
+    input.value = ' Obsidian://, obsidian: , VSCODE ';
+    await app.saveAppSettings();
+    expect(JSON.parse(settingsPuts()[0].body!).customLinkSchemes).toEqual(['obsidian', 'vscode']);
+    expect(storedBlob().customLinkSchemes).toEqual(['obsidian', 'vscode']);
+    input.value = '';
+    await app.saveAppSettings();
+    expect(JSON.parse(settingsPuts()[1].body!).customLinkSchemes).toEqual([]);
+  });
+
+  it('refuses a reserved scheme before saving to either device or server', async () => {
+    const { app, target, box, settingsPuts, storedBlob } = await boot(OK);
+    box('appSettingsCustomLinkSchemes').value = 'evernote, FILE://';
+    await app.saveAppSettings();
+    expect(target.showToast).toHaveBeenCalledWith(expect.stringContaining('exclude reserved schemes'), 'error');
+    expect(settingsPuts()).toHaveLength(0);
+    expect(storedBlob().customLinkSchemes).toBeUndefined();
+  });
+});
+
 describe('App Settings save whose settings PUT did not land', () => {
   const failures: [string, Answer, string][] = [
     ['409 CONFLICT (settings.json does not parse)', CONFLICT, TORN],

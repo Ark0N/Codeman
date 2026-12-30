@@ -508,6 +508,8 @@ Object.assign(CodemanApp.prototype, {
     document.getElementById('appSettingsLanguage').value = settings.language === 'zh-CN' ? 'zh-CN' : 'en';
     document.getElementById('appSettingsClaudeMdPath').value = settings.defaultClaudeMdPath || '';
     document.getElementById('appSettingsDefaultDir').value = settings.defaultWorkingDir || '';
+    document.getElementById('appSettingsCustomLinkSchemes').value =
+      window.CodemanCustomLinks?.normalize(settings.customLinkSchemes ?? [])?.join(', ') ?? '';
     // Use device-aware defaults for display settings (mobile has different defaults)
     const defaults = this.getDefaultSettings();
     document.getElementById('appSettingsRalphEnabled').checked = settings.ralphTrackerEnabled ?? defaults.ralphTrackerEnabled ?? false;
@@ -3126,7 +3128,11 @@ Object.assign(CodemanApp.prototype, {
     // WebGL toggle: default ON (desktop), so only an explicit stored false counts
     // as "previously off" — used below to detect a real OFF→ON flip.
     const _prevWebglEnabled = (_prev.webglRendererEnabled ?? true) === true;
+    const schemeInput = document.getElementById('appSettingsCustomLinkSchemes');
+    const schemeEntries = (schemeInput?.value ?? '').split(',').map((value) => value.trim()).filter(Boolean);
+    const customLinkSchemes = schemeEntries.length ? window.CodemanCustomLinks?.normalize(schemeEntries) : [];
     const settings = {
+      customLinkSchemes,
       displayName: window.CodemanI18n?.normalizeDisplayName(
         document.getElementById('appSettingsDisplayName').value
       ) || 'Codeman',
@@ -3265,6 +3271,13 @@ Object.assign(CodemanApp.prototype, {
     if (this._readSettingsFormOnce === true) {
       this._readSettingsFormOnce = false;
       return settings;
+    }
+
+    if (!customLinkSchemes) {
+      const message = 'Enter up to 20 valid desktop link schemes. Use 1 to 32 characters, starting with a letter, and exclude reserved schemes.';
+      this.showToast(window.CodemanI18n?.t(message) ?? message, 'error');
+      schemeInput?.focus();
+      return;
     }
 
     // SettingsUpdateSchema is .strict() and checks codexModel with this same
@@ -4548,7 +4561,7 @@ Object.assign(CodemanApp.prototype, {
     // merge then persists, which would freeze a 2-in-1's first-load posture
     // into a stored value. Every reader resolves the absent key through a
     // fresh getDefaultSettings() (?? defaults.showTileGridButton ?? true).
-    const defaults = { ...this.getDefaultSettings() };
+    const defaults = { customLinkSchemes: [], ...this.getDefaultSettings() };
     delete defaults.showTileGridButton;
     this._cachedAppSettings = defaults;
     return this._cachedAppSettings;
@@ -5328,6 +5341,7 @@ Object.assign(CodemanApp.prototype, {
         // Save would write it back. The server's one-time boot migration stores `true` for
         // installs that had saved `false` (agent-skill-default-migration.ts).
         if (!('agentSkillEnabled' in appSettings)) delete merged.agentSkillEnabled;
+        if (!('customLinkSchemes' in appSettings)) delete merged.customLinkSchemes;
         this.saveAppSettingsToStorage(merged);
         this._applyServerCaseSettings?.(settings);
 

@@ -1084,6 +1084,20 @@ Measured against a live install before the keydown was cancelled, one `Ctrl+V` e
 
 The one-shot flag on each trap stays as a second guard, so any count of events that reach the trap produces one insert. Tests: `test/image-paste-trap.test.ts`.
 
+### Desktop link schemes
+
+`customLinkSchemes` is a synced opt-in. An empty or absent list uses the original terminal
+and Markdown link handling. `SettingsUpdateSchema` rejects malformed and reserved schemes.
+The browser validates the list again because cached settings and restored files can bypass
+the settings PUT. The terminal provider uses the same URL detector for single rows and
+wrapped lines. A configured desktop URL can use `scheme://host` or `scheme:///path` and
+takes priority over overlapping file paths. The URL parser rejects control characters,
+userinfo, and missing destinations. OSC 8 still confirms the displayed destination.
+
+With a configured list, the Markdown sanitizer extends its URI expression and restricts
+custom URLs to valid anchor destinations. Chat builds bare desktop links from text nodes
+with DOM APIs. Desktop links use the browser's native protocol handoff in the current tab.
+
 ### Settings surface: App Settings, Session Options, Add Case
 
 **One visual language, three modals.** `#appSettingsModal`, `#sessionOptionsModal` and `#createCaseModal` share the `set-*` surface (left rail, sections of grouped row cards, label + description on the left, control pinned right) through a single `:is(#appSettingsModal, #sessionOptionsModal, #createCaseModal)` scope in `styles.css`. An `:is()` list takes the specificity of its **most specific argument**, and all three arguments are ids, so every rule kept exactly the weight it had when the block was `#appSettingsModal`-only: nothing downstream shifted in the cascade. That property is what let the surface absorb Session Options and then Add Case in two separate commits without a cascade audit each time.

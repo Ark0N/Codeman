@@ -2445,10 +2445,11 @@ const FILE_LINK_EXTENSION_GROUP = /\\\.(\(\?:[^()]*\))\)\\b$/.exec(FILE_PATH_LIN
  * split across inline elements are still detected per text node.
  *
  * @param {string} text
+ * @param {string[]} [customSchemes]
  * @returns {Array<{path: string, index: number, folder?: true}>} `index` is where `path` starts in
  *   `text`; `folder` marks a folder path (folder grid) rather than a file.
  */
-function findFilePathLinks(text) {
+function findFilePathLinks(text, customSchemes = []) {
   const value = String(text || '');
   const found = [];
   const overlaps = (index, length) => found.some((f) => index < f.index + f.path.length && f.index < index + length);
@@ -2459,6 +2460,12 @@ function findFilePathLinks(text) {
   const webUrlPattern = /\bhttps?:\/\/\S+/gi;
   let match;
   while ((match = webUrlPattern.exec(value)) !== null) urls.push({ index: match.index, path: match[0] });
+  const desktopLinks = customLinkPolicy(customSchemes);
+  if (desktopLinks) {
+    for (const hit of findTerminalUrls(value, customSchemes)) {
+      if (desktopLinks.hasScheme(hit.url)) urls.push({ index: hit.startIndex, path: hit.url });
+    }
+  }
   const inUrl = (index, length) => urls.some((u) => index < u.index + u.path.length && u.index < index + length);
 
   // A path with spaces is taken whole, or the span it covers links nothing
@@ -3007,8 +3014,58 @@ function terminalPathLine(buffer, row, cols, maxRows) {
   };
 }
 
+// Keep these rules in sync with SettingsUpdateSchema. Browser caches and restored
+// settings files can reach the renderer without passing through PUT /api/settings.
+const RESERVED_LINK_SCHEMES = new Set([
+  'javascript', 'data', 'vbscript', 'file', 'blob', 'about', 'filesystem', 'view-source', 'http', 'https', 'mailto', 'tel',
+]);
+
+function normalizeCustomLinkSchemes(values) {
+  if (!Array.isArray(values)) return null;
+  const schemes = new Set();
+  for (const value of values) {
+    if (typeof value !== 'string') return null;
+    const scheme = value.trim().toLowerCase().replace(/:(?:\/\/)?$/, '');
+    if (!/^[a-z][a-z0-9+.-]{0,31}$/.test(scheme) || RESERVED_LINK_SCHEMES.has(scheme)) return null;
+    schemes.add(scheme);
+    if (schemes.size > 20) return null;
+  }
+  return [...schemes];
+}
+
+let lastCustomLinkPolicy;
+function customLinkPolicy(values) {
+  if (!values?.length) return null;
+  const schemes = normalizeCustomLinkSchemes(values);
+  if (!schemes?.length) return null;
+  const key = schemes.join('|');
+  if (lastCustomLinkPolicy?.key === key) return lastCustomLinkPolicy;
+
+  // Only '+' and '.' are metacharacters in the validated scheme alphabet.
+  const schemePattern = key.replace(/[+.]/g, '\\$&');
+  const hasScheme = (href) => {
+    const colon = href.indexOf(':');
+    return colon > 0 && schemes.includes(href.slice(0, colon).toLowerCase());
+  };
+  const parseUrl = (href) => {
+    if (!hasScheme(href) || !/^[^:]+:\/\/\/?[^/\s\\?#]/.test(href) || /[\x00-\x1f\x7f]/.test(href)) return null;
+    try {
+      const url = new URL(href);
+      // The URL parser drops empty userinfo, so also check the original authority.
+      if (url.username || url.password || /^[^:]+:\/\/[^/?#]*@/.test(href)) return null;
+      return url;
+    } catch {
+      return null;
+    }
+  };
+  lastCustomLinkPolicy = { key, schemePattern, hasScheme, parseUrl };
+  return lastCustomLinkPolicy;
+}
+
+let lastCustomTerminalPattern;
+
 /**
- * Web URLs in terminal text, with the trimming the link provider applies.
+ * Web and opted-in desktop URLs in terminal text, with the trimming the link provider applies.
  *
  * A single `&` is part of the URL (query separator); `&&` is the shell operator
  * and ends it. `)` is kept INSIDE a URL when it closes a `(` that is also inside
@@ -3017,17 +3074,32 @@ function terminalPathLine(buffer, row, cols, maxRows) {
  * `[text](https://…)` out of the link. Trailing sentence punctuation is trimmed.
  *
  * @param {string} text
+ * @param {string[]} [customSchemes]
  * @returns {Array<{url: string, startIndex: number, endIndex: number, rawEnd: number}>}
  *          `endIndex` is exclusive; `rawEnd` is where the match ran to before the
  *          paren/punctuation trim (the wrap-continuation test needs it).
  */
-function findTerminalUrls(text) {
+function findTerminalUrls(text, customSchemes = []) {
   // Named `urlPattern` on purpose: test/link-provider-regex.test.ts extracts it
   // by name to prove it stays linear-time on hostile lines.
   const urlPattern = /https?:\/\/(?:[^\s"'<>|;&\]\x00-\x1f]|&(?!&))+/g;
+  const policy = customLinkPolicy(customSchemes);
+  let pattern = urlPattern;
+  if (policy) {
+    if (lastCustomTerminalPattern?.key !== policy.key) {
+      // Desktop schemes are case-insensitive. Keep the original web branch case-sensitive.
+      const desktop = policy.schemePattern.replace(/[a-z]/g, (c) => `[${c}${c.toUpperCase()}]`);
+      lastCustomTerminalPattern = {
+        key: policy.key,
+        pattern: new RegExp(urlPattern.source.replace(/^https\?/, `(?:https?|(?<![a-zA-Z0-9+.-])(${desktop}))`), 'g'),
+      };
+    }
+    pattern = lastCustomTerminalPattern.pattern;
+    pattern.lastIndex = 0;
+  }
   const urls = [];
   let match;
-  while ((match = urlPattern.exec(String(text || ''))) !== null) {
+  while ((match = pattern.exec(String(text || ''))) !== null) {
     const raw = match[0];
     let end = raw.length;
     let depth = 0;
@@ -3041,8 +3113,10 @@ function findTerminalUrls(text) {
         depth--;
       }
     }
-    const url = raw.slice(0, end).replace(/[.,;:!?&]+$/, '');
-    if (!/:\/\/[^/]/.test(url)) continue;
+    // Walk back once. An unanchored punctuation run can retry at each character.
+    while (end > 0 && '.,;:!?&'.includes(raw[end - 1])) end--;
+    const url = raw.slice(0, end);
+    if (match[1] ? !policy.parseUrl(url) : !/:\/\/[^/]/.test(url)) continue;
     urls.push({ url, startIndex: match.index, endIndex: match.index + url.length, rawEnd: match.index + raw.length });
   }
   return urls;
@@ -3086,7 +3160,7 @@ function findTerminalUrls(text) {
  *          other table columns follow it and that row does not soft-wrap; null
  *          means the row is not part of a URL continued this way.
  */
-function terminalUrlContinuationExtent(buffer, row, cols, maxRows) {
+function terminalUrlContinuationExtent(buffer, row, cols, maxRows, customSchemes = []) {
   const bound = Math.max(1, maxRows || 12);
   const here = terminalLogicalLine(buffer, row, cols, bound);
   if (!here) return null;
@@ -3100,7 +3174,7 @@ function terminalUrlContinuationExtent(buffer, row, cols, maxRows) {
     let firstRowUrlEnd = null;
     let extended = false;
     while (endRow - start + 1 < bound) {
-      const urls = findTerminalUrls(text);
+      const urls = findTerminalUrls(text, customSchemes);
       const last = urls[urls.length - 1];
       // Only on a one-row first line: firstRowUrlEnd cuts the first PHYSICAL
       // row (terminalLinkLine), so a column sitting on the soft-wrapped part of
@@ -3209,10 +3283,10 @@ function terminalUrlContinuationExtent(buffer, row, cols, maxRows) {
  *
  * @returns Same shape as {@link terminalPathLine}; null when the row does not exist.
  */
-function terminalLinkLine(buffer, row, cols, maxRows) {
+function terminalLinkLine(buffer, row, cols, maxRows, customSchemes = []) {
   const base = terminalPathLine(buffer, row, cols, maxRows);
   if (!base) return null;
-  const extent = terminalUrlContinuationExtent(buffer, row, cols, maxRows);
+  const extent = terminalUrlContinuationExtent(buffer, row, cols, maxRows, customSchemes);
   if (!extent || (extent.startRow >= base.startRow && extent.endRow <= base.endRow)) return base;
   const startRow = Math.min(extent.startRow, base.startRow);
   const endRow = Math.max(extent.endRow, base.endRow);
@@ -4388,6 +4462,7 @@ if (typeof window !== 'undefined') {
     findTerminalUrls,
     terminalCellWrappedPaths,
   };
+  window.CodemanCustomLinks = { normalize: normalizeCustomLinkSchemes, policy: customLinkPolicy };
   window.CodemanUrlSession = { sessionIdFromFragment };
   window.CodemanSplitPane = {
     clampDividerPercent,
