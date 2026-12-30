@@ -7,8 +7,8 @@
  * (count badge), opening a right-side drawer of approval cards; pending items
  * are seeded from `GET /api/approvals` on init/reconnect (so tab alerts
  * survive a reload) and answered in place via `POST /api/approvals/:id/answer`. Cards render
- * buttons from the server-parsed dialog options; without parsed options they
- * fall back to Approve/Deny (permission/question) or a text prompt (idle).
+ * buttons from the server-parsed dialog options, an Open session link for
+ * terminal-only dialogs, or a text prompt for idle items.
  * Backend: src/web/approval-inbox.ts, design: docs/approvals-inbox-plan.md.
  *
  * @mixin Extends CodemanApp.prototype via Object.assign
@@ -23,6 +23,16 @@ function approvalKindToHook(kind) {
   return kind === 'permission' ? 'permission_prompt' : kind === 'question' ? 'elicitation_dialog' : 'idle_prompt';
 }
 
+const APPROVAL_CHECKBOX = /^(?:\[\s*[x\u2713\u2714]?\s*\]|[\u2610-\u2612])(?:\s|$)/i;
+const APPROVAL_EDITOR_CHOICE =
+  /^(?:type something|chat about this|(?:enter|type|write|provide) (?:your (?:own )?|a (?:custom )?)(?:answer|response|text)(?: here)?|free[- ](?:form|text)(?: answer| response)?|other\s*\(please specify\))(?:\s*\([^)]*\))?[.!:\u2026]*$/i;
+const APPROVAL_WIZARD_ROW =
+  /^(?:(?:question|step)\s+\d+\b|\[?\d+\s*(?:\/|of)\s*\d+\]?$|submit(?: (?:your )?answers?)?[.!:]?$|review your answers[.!:]?$)/i;
+const APPROVAL_TOGGLE_FOOTER = /^(?:enter to select\s*\u00b7\s*)?space(?:bar)? to (?:toggle|select)\b/i;
+const APPROVAL_WIZARD_NAV =
+  /^(?:\u2190.+\u2192|(?:enter to select\s*\u00b7\s*)?tab(?:\s*\/\s*arrow keys)? to (?:navigate|switch)\b)/i;
+const APPROVAL_NOTIFICATION_MESSAGE = /^Claude needs your permission[.!]?$/i;
+
 Object.assign(CodemanApp.prototype, {
   /** Synced setting, default OFF, opt-in via App Settings → Panels. */
   approvalsInboxEnabled() {
@@ -36,6 +46,53 @@ Object.assign(CodemanApp.prototype, {
       if (item.sessionId === sessionId && (item.kind === 'permission' || item.kind === 'question')) return item;
     }
     return null;
+  },
+
+  /** Claude's Notification hook calls both permissions and questions permission_prompt. */
+  _approvalDialogType(approval) {
+    if (approval.answerInTerminal) return 'terminal';
+
+    const rows = (approval.context || '').split('\n').map((line) => line.trim().replace(/^\u276f\s*/, ''));
+    const firstChoice = rows.findLastIndex((line) => /^1[.)]\s+/.test(line));
+    const beforeChoices = rows.slice(0, firstChoice < 0 ? rows.length : firstChoice);
+    // Limit prose checks to the dialog header, below any earlier output in the pane.
+    const divider = beforeChoices.findLastIndex((line) => /^[\u2500-\u2501]{3,}$/.test(line));
+    const header = beforeChoices.slice(divider + 1);
+    const choices = approval.options || [];
+    const labels = choices.map((option) => option.label.trim());
+    const frameChoices = rows.filter((line) => /^\d[.)]\s+/.test(line)).map((line) => line.replace(/^\d[.)]\s+/, ''));
+
+    // A boxed question tab can look like one checkbox. Check choice rows, repeated
+    // boxes, and the toggle instructions to distinguish a selection list.
+    if (
+      labels.some((label) => APPROVAL_CHECKBOX.test(label)) ||
+      frameChoices.some((label) => APPROVAL_CHECKBOX.test(label)) ||
+      header.filter((line) => APPROVAL_CHECKBOX.test(line)).length > 1 ||
+      rows.some((line) => APPROVAL_TOGGLE_FOOTER.test(line))
+    ) {
+      return 'terminal';
+    }
+    if (
+      labels.some((label) => APPROVAL_EDITOR_CHOICE.test(label)) ||
+      rows.some((line) => APPROVAL_EDITOR_CHOICE.test(line.replace(/^\d[.)]\s+/, '')))
+    ) {
+      return 'terminal';
+    }
+    // A selected digit can advance a wizard without closing the pane dialog.
+    const questions = header.filter((line) => line.endsWith('?'));
+    if (
+      labels.some((label) => APPROVAL_WIZARD_ROW.test(label)) ||
+      rows.some((line) => APPROVAL_WIZARD_ROW.test(line) || APPROVAL_WIZARD_NAV.test(line)) ||
+      new Set(questions).size > 1
+    ) {
+      return 'terminal';
+    }
+
+    const question = approval.kind === 'question' || header.some((line) => APPROVAL_CHECKBOX.test(line));
+    const genericNotice = APPROVAL_NOTIFICATION_MESSAGE.test(approval.message?.trim() || '');
+    if (!choices.length && (question || genericNotice)) return 'terminal';
+    const permissionChoices = labels.some((label) => /^(?:(?:yes,\s*)?allow\b|deny\b)/i.test(label));
+    return question || (genericNotice && !permissionChoices && questions.length) ? 'question' : 'permission';
   },
 
   _approvalAnswerInFlightForSession(sessionId) {
@@ -137,9 +194,11 @@ Object.assign(CodemanApp.prototype, {
   },
 
   async answerApproval(id, action, option) {
+    const approval = this.approvals?.get(id);
+    if (approval && this._approvalDialogType(approval) === 'terminal') return;
     const pending = (this._approvalAnswersInFlight ||= new Map());
     if (pending.has(id)) return;
-    const sessionId = this.approvals?.get(id)?.sessionId;
+    const sessionId = approval?.sessionId;
     pending.set(id, sessionId);
     try {
       this.onChatViewHooksChanged?.(sessionId);
@@ -197,7 +256,13 @@ Object.assign(CodemanApp.prototype, {
    * flipped can still carry an action).
    */
   handleNotificationAction(action, approvalId, sessionId) {
-    if ((action === 'approve' || action === 'deny') && approvalId && this.approvalsInboxEnabled()) {
+    const approval = this.approvals?.get(approvalId);
+    if (
+      (action === 'approve' || action === 'deny') &&
+      approval &&
+      this.approvalsInboxEnabled() &&
+      this._approvalDialogType(approval) !== 'terminal'
+    ) {
       this.answerApproval(approvalId, action);
       return;
     }
@@ -284,10 +349,15 @@ Object.assign(CodemanApp.prototype, {
 
   _approvalCardHtml(item) {
     const id = escapeHtml(item.id);
-    const kindLabel = item.kind === 'permission' ? 'Permission' : item.kind === 'question' ? 'Question' : 'Idle';
+    const type = item.kind === 'idle' ? 'idle' : this._approvalDialogType(item);
+    const kindLabel = { idle: 'Idle', permission: 'Permission', question: 'Question', terminal: 'Terminal' }[type];
+    const message = item.message || '';
+    const genericNotice = type !== 'permission' && APPROVAL_NOTIFICATION_MESSAGE.test(message.trim());
     const summary = item.toolName
-      ? `${item.toolName}${item.toolSummary ? ': ' + item.toolSummary : ''}`
-      : item.message || '';
+      ? [item.toolName, item.toolSummary].filter(Boolean).join(': ')
+      : genericNotice
+        ? ''
+        : message;
     const age = this._approvalAge(item.createdAt);
     let actions = '';
     if (item.kind === 'idle') {
@@ -297,9 +367,7 @@ Object.assign(CodemanApp.prototype, {
         `onkeydown="if(event.key==='Enter')app.answerApprovalIdleText('${id}')">` +
         `<button class="approval-btn approval-btn-primary" onclick="app.answerApprovalIdleText('${id}')">Send</button>` +
         `</div>`;
-    } else if (item.answerInTerminal) {
-      // Supervised-hook CLIs (DeepSeek Harness): keystrokes are unverifiable, so
-      // Approve/Deny would hit the answer route and fail. Offer only Open session.
+    } else if (type === 'terminal') {
       actions = `<span class="approval-terminal-hint" data-i18n-skip>Answer in the terminal</span>`;
     } else if (item.options && item.options.length) {
       actions = item.options

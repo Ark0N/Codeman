@@ -25,7 +25,10 @@ function fakeElement(): any {
     setAttribute(name: string, value: string) {
       el.attrs[name] = value;
     },
-    addEventListener() {},
+    addEventListener(name: string, listener: () => void) {
+      el.listeners[name] = listener;
+    },
+    listeners: {},
     appendChild(child: any) {
       el.children.push(child);
       return child;
@@ -95,6 +98,39 @@ describe('mobile overview approval strip', () => {
 
     settings.approvalsInboxEnabled = false;
     expect(app._buildMobileOverviewRow(needsYou[0]).className).toBe('mobile-overview-row mobile-overview-row--needs');
+  });
+
+  it.each([
+    ['multi-select', 'Pick environments', ['[ ] Staging', '[x] Production']],
+    ['free text', 'Environment', ['Staging', 'Type something.']],
+    ['chat', 'Environment', ['Staging', 'Chat about this']],
+    ['multiple questions', 'Enter to select \u00b7 Tab/Arrow keys to navigate', ['Staging', 'Production']],
+    ['uncaptured notification', '', []],
+  ])('offers only the terminal action for a %s Notification', (_name, context, labels) => {
+    const approval = {
+      id: 'a:1',
+      sessionId: 'a',
+      kind: 'permission',
+      message: 'Claude needs your permission',
+      context,
+      options: labels.map((label, i) => ({ n: i + 1, label })),
+    };
+    const app = loadOverviewApp({
+      approvals: new Map([[approval.id, approval]]),
+      loadAppSettingsFromStorage: () => ({ approvalsInboxEnabled: true }),
+      selectSession: vi.fn(),
+      answerApproval: vi.fn(),
+    });
+    const { needsYou } = app.buildMobileOverviewModel({
+      sessions: [session({ id: 'a' })],
+      cases: CASES,
+      pendingHooks: new Map([['a', new Set(['permission_prompt'])]]),
+    });
+    const { children } = app._buildMobileOverviewRow(needsYou[0]).children[1];
+    expect(children.map((button: any) => button.textContent)).toEqual(['Answer in terminal']);
+    children[0].listeners.click({ stopPropagation: vi.fn() });
+    expect(app.selectSession).toHaveBeenCalledExactlyOnceWith('a');
+    expect(app.answerApproval).not.toHaveBeenCalled();
   });
 });
 

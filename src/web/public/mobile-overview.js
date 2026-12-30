@@ -969,7 +969,8 @@ Object.assign(CodemanApp.prototype, {
   },
 
   /** Answer buttons for a NEEDS YOU row or Chat, where labels are shown in full. */
-  _buildSessionApprovalAnswers(approval, { chat = false, disabled = false, options = approval.options } = {}) {
+  _buildSessionApprovalAnswers(approval, { chat = false, disabled = false } = {}) {
+    const { options } = approval;
     const strip = document.createElement('div');
     strip.className = chat ? 'chat-view-approval-answers' : 'mobile-overview-approval-strip';
     strip.setAttribute('data-i18n-skip', '');
@@ -994,9 +995,7 @@ Object.assign(CodemanApp.prototype, {
       });
       strip.appendChild(btn);
     };
-    // Alert-only (DeepSeek Harness / supervised hooks): open the session instead
-    // of Approve/Deny that the answer route would refuse.
-    if (approval.answerInTerminal) {
+    if (!chat && this._approvalDialogType(approval) === 'terminal') {
       addBtn('Answer in terminal', 'primary', () => {
         if (typeof this.selectSession === 'function') this.selectSession(approval.sessionId);
         else if (typeof this.openApprovalSession === 'function') this.openApprovalSession(approval.id);

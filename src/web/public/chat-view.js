@@ -911,38 +911,28 @@ Object.assign(CodemanApp.prototype, {
     return !!paneExit && typeof paneExit === 'object';
   },
 
-  _chatViewAnswerOptions(approval) {
-    if (approval.answerInTerminal) return [];
-    if (approval.kind !== 'question' && approval.toolName !== 'AskUserQuestion') return approval.options;
-    if (
-      /space to (?:toggle|select)/i.test(approval.context || '') ||
-      approval.options.some((option) => /^\[[ x\u2713]\]/i.test(option.label))
-    ) {
-      return [];
-    }
-    // Keep choices that open an editor reachable through Open terminal.
-    return approval.options.filter(
-      (option) => !/^(?:type something|chat about this)[.!\u2026]*$/i.test(option.label.trim())
-    );
-  },
-
   _chatViewSyncDialog(sessionId) {
     const view = this._chatView;
     if (!view) return;
     const item = this._approvalDialogForSession?.(sessionId);
-    const approval = item?.options?.length ? item : null;
+    const type = item ? this._approvalDialogType(item) : null;
+    const approval = item?.options?.length || (type === 'terminal' && item.context) ? item : null;
     const answering = this._approvalAnswerInFlightForSession?.(sessionId) === true;
     view.dialog.hidden = !this._chatViewDialogPending(sessionId);
     const agent = this._getResponseViewerAgentLabel?.() || 'Claude';
-    const summary = approval?.toolName
-      ? [approval.toolName, approval.toolSummary].filter(Boolean).join(': ')
-      : approval?.message;
-    const fallback = approval
-      ? this._chatViewT(approval.kind === 'question' ? 'Question for you' : 'Approval needed')
-      : this._chatViewT('{agent} is waiting for your answer in the terminal.', { agent });
-    const message = answering ? this._chatViewT('Sending answer...') : summary || fallback;
+    let message;
+    if (answering) {
+      message = this._chatViewT('Sending answer...');
+    } else if (!approval || type === 'terminal') {
+      message = this._chatViewT('{agent} is waiting for your answer in the terminal.', { agent });
+    } else if (type === 'question' && approval.kind === 'permission') {
+      message = this._chatViewT('Question for you');
+    } else {
+      message = approval.toolName
+        ? [approval.toolName, approval.toolSummary].filter(Boolean).join(': ')
+        : approval.message || this._chatViewT(type === 'question' ? 'Question for you' : 'Approval needed');
+    }
     if (view.dialogText.textContent !== message) view.dialogText.textContent = message;
-    view.dialogBtn.disabled = answering;
 
     if (view.dialogApproval === approval && view.dialogAnswering === answering) return;
     if (view.dialogApproval?.id !== approval?.id) view.dialogDetails.open = false;
@@ -950,11 +940,11 @@ Object.assign(CodemanApp.prototype, {
     view.dialogAnswering = answering;
     view.dialogDetails.hidden = !approval?.context;
     view.dialogContext.textContent = approval?.context || '';
-    const options = approval ? this._chatViewAnswerOptions(approval) : [];
     view.dialogAnswers?.remove();
-    view.dialogAnswers = options.length
-      ? this._buildSessionApprovalAnswers(approval, { chat: true, disabled: answering, options })
-      : null;
+    view.dialogAnswers =
+      approval?.options?.length && type !== 'terminal'
+        ? this._buildSessionApprovalAnswers(approval, { chat: true, disabled: answering })
+        : null;
     if (view.dialogAnswers) view.dialogBtn.before(view.dialogAnswers);
     view.dialogBtn.classList.toggle('chat-view-btn-primary', !view.dialogAnswers);
   },
