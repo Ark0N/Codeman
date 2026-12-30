@@ -805,6 +805,8 @@ describe('Codex labeled web links', () => {
   it('still renders messages with HTML entities or inline HTML tags so formatted labels resolve', () => {
     expect(find([message(`[Q&amp;A deck](${url})`)], 'Q&A deck').value).toBe(url);
     expect(find([message(`[&#76;ive Protect](${url})`)], 'Live Protect').value).toBe(url);
+    // A named entity may hold digits: this one renders as "m² plan".
+    expect(find([message(`[m&sup2; plan](${url})`)], 'm\u00b2 plan').value).toBe(url);
     expect(find([message(`<a href="${url}">Live <b>Protect</b></a>`)], 'Live Protect').value).toBe(url);
     expect(find([message(`[Live <strong>Protect</strong>](${url})`)], 'Live Protect').value).toBe(url);
   });

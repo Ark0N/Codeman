@@ -4374,13 +4374,16 @@ function describeSessionHarness(session, catalog) {
 }
 
 /**
- * Return the normalized href for an absolute HTTP(S) URL without credentials
- * or ASCII control characters, or null.
+ * Return the normalized href for an absolute HTTP(S) URL without ASCII control
+ * characters, or null. A URL with a username or password is refused unless the
+ * caller allows it: an OSC 8 target is shown in full before it opens, and a
+ * username in one is ordinary (`https://org@dev.azure.com/...`).
  *
  * @param {unknown} value
+ * @param {{allowCredentials?: boolean}} [options]
  * @returns {string|null}
  */
-function safeHttpUrl(value) {
+function safeHttpUrl(value, { allowCredentials = false } = {}) {
   // eslint-disable-next-line no-control-regex
   if (typeof value !== 'string' || !/^https?:\/\/[^\s/\\]/i.test(value) || /[\x00-\x1f\x7f]/.test(value)) {
     return null;
@@ -4391,7 +4394,8 @@ function safeHttpUrl(value) {
   } catch {
     return null;
   }
-  if ((url.protocol !== 'https:' && url.protocol !== 'http:') || url.username || url.password) return null;
+  if (url.protocol !== 'https:' && url.protocol !== 'http:') return null;
+  if (!allowCredentials && (url.username || url.password)) return null;
   return url.href;
 }
 

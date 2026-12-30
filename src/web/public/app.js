@@ -3412,7 +3412,7 @@ class CodemanApp {
       // Skip messages that cannot contain the label unless entities or inline HTML may rewrite it.
       if (
         targetKey &&
-        !/&(?:#\d+|#x[\da-f]+|[a-z]+);/i.test(message.text) &&
+        !/&(?:#\d+|#x[\da-f]+|[a-z][a-z\d]*);/i.test(message.text) &&
         !/<[a-z!/]/i.test(message.text) &&
         !normalize(message.text).includes(targetKey)
       ) {

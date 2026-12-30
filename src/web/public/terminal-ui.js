@@ -2701,7 +2701,7 @@ Object.assign(CodemanApp.prototype, {
     return {
       activate: (_event, text) => {
         // OSC 8 gives us the complete target, including any literal spaces.
-        const href = window.CodemanTerminalLines?.safeHttpUrl(text);
+        const href = window.CodemanTerminalLines?.safeHttpUrl(text, { allowCredentials: true });
         if (!href) return;
         if (window.confirm(`Open this link?\n\n${href}`)) this._openTerminalUrl(href);
       },
@@ -2811,6 +2811,10 @@ Object.assign(CodemanApp.prototype, {
    * Activating here, synchronously inside the touchend handler, is what keeps
    * the user gesture that lets the URL branch's `window.open` through the popup
    * blocker; a later activation (a timer, a promise) is silently swallowed.
+   *
+   * The Codex label lookup at the end is the exception: it reads the conversation
+   * first, so it returns true at once and opens its link or file, or forwards the
+   * tap (`tap` carries its intent and focus state), only once that has settled.
    */
   _activateTerminalLinkAtPoint(clientX, clientY, tap = null) {
     // An OSC 8 hyperlink comes first, as on desktop, where xterm's built-in
