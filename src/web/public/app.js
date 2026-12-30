@@ -1978,11 +1978,10 @@ class CodemanApp {
       // Announce presence so the dashboard marks this session's tab detached —
       // even if this window was opened directly by URL rather than window.open.
       this._postWindowMessage({ type: 'detached', id: this.soloSessionId });
-      // On close, tell the dashboard to re-dock. pagehide is the reliable signal
-      // on modern browsers; beforeunload is a belt-and-suspenders fallback.
+      // On close, tell the dashboard to re-dock. Use pagehide only: Chromium fires
+      // beforeunload on external protocol handoffs (location.assign) while the window stays open.
       const announceClose = () => this._postWindowMessage({ type: 'redocked', id: this.soloSessionId });
       window.addEventListener('pagehide', announceClose);
-      window.addEventListener('beforeunload', announceClose);
     } else {
       // Dashboard: ask any already-open solo windows to re-announce themselves
       // (covers a dashboard reload while popups remain open), then keep
