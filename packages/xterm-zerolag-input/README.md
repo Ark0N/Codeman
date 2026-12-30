@@ -357,16 +357,24 @@ non-blank content on two consecutive passes drops that prediction and all
 later ones (one pass tolerates half-parsed frames). Blank cells are neutral:
 they are what "not yet echoed" looks like. Whatever remains is dropped by TTL.
 Scrolling up, resizing, or a sustained cursor move clears the run. After a
-backspace into already-echoed text, a cleared input, or a multi-char commit,
+backspace into already-echoed text or a call to `clearPredictions()`,
 the addon **holds** new predictions until the next parsed write: the displayed
 cursor is stale for one round trip, and anchoring on it would paint ghosts one
 cell off (worst case: exactly one unpredicted keystroke, whose own echo
 releases the hold).
 
+Call `predictText(text)` when the input source identifies committed text, such
+as an IME commit. The whole run must fit on the current row. Each glyph uses
+its terminal cell width, including two-cell CJK glyphs. Runs containing
+control characters or multi-code-point graphemes are suppressed. If prediction
+is suppressed, call `clearPredictions()` to hold the anchor until the next
+parsed write. Send the full commit to the PTY in either case.
+
 ### API
 
 ```typescript
 predictChar(ch: string): boolean;     // false = suppressed (still SEND the key)
+predictText(text: string): boolean;   // false = suppressed (still send the full commit)
 predictBackspace(): boolean;          // pops the newest prediction (still send \x7f)
 clearPredictions(): void;
 reconcile(): void;                    // manual pass (no onWriteParsed available)
@@ -385,7 +393,7 @@ get state(): PredictionState;         // { outstanding, confirmedTotal, droppedT
   foregroundColor?: string,       // Default: terminal theme / computed .xterm-rows style
   backgroundColor?: string,       // Default: terminal theme background
   ttlMs?: number,                 // Default: 1000
-  maxPending?: number,            // Default: 32
+  maxPending?: number,            // Default: 64
   cursorGraceMs?: number,         // Default: 150
   edgeMarginCells?: number,       // Default: 4 (suppress near the right edge)
   predictWhen?: (t) => boolean,   // Default: predict everywhere
@@ -400,7 +408,7 @@ get state(): PredictionState;         // { outstanding, confirmedTotal, droppedT
   that rewrap): `PredictiveEchoAddon`. It never withholds bytes, so the TUI
   behaves exactly as with no addon at all; you just stop waiting for the RTT.
 - Both can be loaded on one terminal and toggled per session mode; that is
-  exactly what Codeman does (buffer for Claude Code, predict for Codex).
+  exactly what Codeman does (buffer for Claude Code, predict for Codex and OpenCode).
 
 ---
 

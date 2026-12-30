@@ -318,6 +318,8 @@
   // and wrapped continuation rows (2-space indent) do NOT match — that is
   // the ghost eliminator: no prediction is ever painted there.
   const CODEX_COMPOSER_ROW_RE = /^› /;
+  // OpenCode marks its composer with the U+2503 heavy vertical bar.
+  const OPENCODE_COMPOSER_ROW_RE = /\u2503/;
 
   // Classify onData for the predictive echo hook. Terminal query responses
   // never reach this (suppressed earlier in onData); bracketed pastes, nav
@@ -338,10 +340,18 @@
   // Predictive-echo gate: predict only while the cursor sits on the codex
   // composer row. cursorY is baseY-relative (xterm API), hence baseY + cursorY.
   function isCodexComposerRow(terminal) {
+    return composerRowMatches(terminal, CODEX_COMPOSER_ROW_RE);
+  }
+
+  function isOpencodeComposerRow(terminal) {
+    return composerRowMatches(terminal, OPENCODE_COMPOSER_ROW_RE);
+  }
+
+  function composerRowMatches(terminal, pattern) {
     try {
       const buf = terminal.buffer.active;
       const line = buf.getLine(buf.baseY + buf.cursorY);
-      return !!line && CODEX_COMPOSER_ROW_RE.test(line.translateToString(true));
+      return !!line && pattern.test(line.translateToString(true));
     } catch {
       return false;
     }
@@ -467,6 +477,7 @@
     isComposerNavKey,
     classifyPredictInput,
     isCodexComposerRow,
+    isOpencodeComposerRow,
     isCodexSelectionMenu,
     cursorViewportRow,
     CODEX_COMPOSER_ROW_RE,
@@ -1536,12 +1547,11 @@ Object.assign(CodemanApp.prototype, {
     }
 
     this._localEchoOverlay = new LocalEchoOverlay(this.terminal);
-    // Predictive write-through echo (codex): separate opt-in bundle
+    // Predictive write-through echo for interactive composers uses a separate bundle
     // (vendor/xterm-predictive-echo.js); when it is missing or failed to
-    // load, codex falls back to plain PTY echo exactly like 1.12.2.
+    // load, input still goes to the PTY for echo.
     this._predictiveEcho =
       typeof PredictiveEchoOverlay !== 'undefined' ? new PredictiveEchoOverlay(this.terminal) : null;
-    this._predictiveEcho?.setPredictWhen((terminal) => window.CodemanTerminalInput.isCodexComposerRow(terminal));
     this.terminal.onScroll(() => this._scheduleHistoryReloadActionSync());
     if (MobileDetection.isTouchDevice()) {
       this.terminal.onCursorMove(() => this._syncMobileHelperTextareaToCursor());
@@ -4696,12 +4706,15 @@ Object.assign(CodemanApp.prototype, {
     const settings = this.loadAppSettingsFromStorage();
     const session = this.activeSessionId ? this.sessions.get(this.activeSessionId) : null;
     const echoEnabled = settings.localEchoEnabled ?? MobileDetection.isTouchDevice();
-    // Per-session echo policy: 'buffer' (overlay), 'predict' (codex
-    // write-through, see the onData predict hook), 'off'. Only 'buffer'
-    // turns the overlay on; this is the one place the mode decides it.
+    // Codex and OpenCode composers use predictive write-through echo so
+    // their pickers and line editing receive every keystroke as it is typed.
+    const input = window.CodemanTerminalInput;
+    let predictWhen = null;
+    if (session?.mode === 'codex') predictWhen = input.isCodexComposerRow;
+    if (session?.mode === 'opencode') predictWhen = input.isOpencodeComposerRow;
     let policy = 'off';
     if (session && echoEnabled) {
-      if (session.mode === 'codex') policy = 'predict';
+      if (predictWhen) policy = 'predict';
       else if (session.mode !== 'shell') policy = 'buffer';
     }
     const shouldEnable = policy === 'buffer';
@@ -4715,81 +4728,45 @@ Object.assign(CodemanApp.prototype, {
     }
     this._localEchoEnabled = shouldEnable;
 
-    // Swap prompt finder based on session mode
-    if (this._localEchoOverlay && session) {
-      if (session.mode === 'opencode') {
-        // OpenCode (Bubble Tea TUI): find the ┃ border on the cursor's row.
-        // The input area is "┃  <text>" — the ┃ is the anchor, offset 3 skips "┃  ".
-        // We use the cursor's screen row to find the right line, then scan for ┃.
-        this._localEchoOverlay.setPrompt({
-          type: 'custom',
-          offset: 3,
-          find: (terminal) => {
-            try {
-              const buf = terminal.buffer.active;
-              const row = window.CodemanTerminalInput.cursorViewportRow(terminal);
-              if (row === null) return null;
+    if (this._localEchoOverlay && session && session.mode !== 'shell' && !predictWhen) {
+      // Codex/Claude-style TUIs usually expose a ❯ prompt. During active
+      // redraws or compact mobile layouts that marker may not be present in
+      // the viewport, while xterm's cursor still marks the editable input
+      // position. Fall back to cursor coordinates so phone typing appears at
+      // the terminal cursor instead of disappearing into pending state.
+      // The glyph is looked for from the cursor's screen row up to the top of the
+      // live screen only: rows above that are parked scrollback with old composer glyphs.
+      this._localEchoOverlay.setPrompt({
+        type: 'custom',
+        offset: 0,
+        find: (terminal) => {
+          try {
+            const buf = terminal.buffer.active;
+            const cursorRow = window.CodemanTerminalInput.cursorViewportRow(terminal);
+            if (cursorRow === null) return null;
+            const lowest = Math.max(0, buf.baseY - buf.viewportY);
+            for (let row = cursorRow; row >= lowest; row--) {
               const line = buf.getLine(buf.viewportY + row);
-              if (!line) return null;
+              if (!line) continue;
               const text = line.translateToString(true);
-              const idx = text.indexOf('\u2503'); // ┃ (BOX DRAWINGS HEAVY VERTICAL)
-              if (idx >= 0) return { row, col: idx };
-              return null;
-            } catch {
-              return null;
+              const idx = text.lastIndexOf('\u276f');
+              if (idx >= 0) return { row, col: idx + 2 };
             }
-          },
-        });
-      } else if (session.mode === 'shell' || session.mode === 'codex') {
-        // Shell mode: the shell provides its own PTY echo so the overlay isn't needed.
-        // Codex mode: the composer is fully interactive per keystroke. Typing
-        // "/" pops a live-filtering command picker (issue #222), the composer
-        // grows and rewraps as it fills (#220), pastes are bracketed (#219)
-        // and arrows/history edit server-side state (#218). Buffering
-        // keystrokes until Enter starves all of that, so codex sessions use
-        // plain PTY echo like shell — visually augmented by the predictive
-        // write-through echo (see _localEchoPolicy below and the onData hook).
-        // The policy boundary above already settled and flushed the overlay.
-        this._localEchoEnabled = false;
-      } else {
-        // Codex/Claude-style TUIs usually expose a ❯ prompt. During active
-        // redraws or compact mobile layouts that marker may not be present in
-        // the viewport, while xterm's cursor still marks the editable input
-        // position. Fall back to cursor coordinates so phone typing appears at
-        // the terminal cursor instead of disappearing into pending state.
-        // The glyph is looked for from the cursor's screen row up to the top of the
-        // live screen only: rows above that are parked scrollback with old composer glyphs.
-        this._localEchoOverlay.setPrompt({
-          type: 'custom',
-          offset: 0,
-          find: (terminal) => {
-            try {
-              const buf = terminal.buffer.active;
-              const cursorRow = window.CodemanTerminalInput.cursorViewportRow(terminal);
-              if (cursorRow === null) return null;
-              const lowest = Math.max(0, buf.baseY - buf.viewportY);
-              for (let row = cursorRow; row >= lowest; row--) {
-                const line = buf.getLine(buf.viewportY + row);
-                if (!line) continue;
-                const text = line.translateToString(true);
-                const idx = text.lastIndexOf('\u276f');
-                if (idx >= 0) return { row, col: idx + 2 };
-              }
-              return { row: cursorRow, col: Math.max(0, Math.min(terminal.cols - 1, buf.cursorX)) };
-            } catch {
-              return null;
-            }
-          },
-        });
-      }
+            return { row: cursorRow, col: Math.max(0, Math.min(terminal.cols - 1, buf.cursorX)) };
+          } catch {
+            return null;
+          }
+        },
+      });
     }
 
     this._localEchoPolicy = policy;
-    if (policy !== 'predict') this._predictiveEcho?.clearPredictions();
+    if (policy === 'predict') this._predictiveEcho?.setPredictWhen?.(predictWhen);
+    else this._predictiveEcho?.clearPredictions();
   },
 
   /**
-   * Predictive-echo onData hook (codex write-through). VISUAL ONLY: paints,
+   * Predictive-echo onData hook for write-through composers. VISUAL ONLY: paints,
    * pops or clears prediction spans and never touches _pendingInput, never
    * sends, never throws into the caller. The onData wire path behaves
    * byte-identically with this active, absent or broken.

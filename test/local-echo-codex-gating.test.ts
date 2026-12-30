@@ -7,7 +7,7 @@
  * (#220), pastes arrive bracketed (#219) and arrows edit server-side state
  * (#218). The buffer-until-Enter local echo overlay starves all of that, so
  * codex-mode sessions must use plain PTY echo like shell. The shared overlay
- * branch (claude/gemini/opencode) additionally flushes typed-but-unsent text
+ * branch (e.g. Claude and Gemini) additionally flushes typed-but-unsent text
  * before forwarding bracketed pastes and composer nav keys, and hands the
  * session to pass-through after a nav key.
  *
@@ -183,9 +183,9 @@ describe('CodemanTerminalInput.isComposerNavKey', () => {
 });
 
 describe('_updateLocalEchoState mode gating', () => {
-  it('disables the overlay for codex sessions even with the setting ON (issues #218/#219/#220/#222)', () => {
+  it.each(['codex', 'opencode'])('settles and disables the buffer overlay for %s', (mode) => {
     const overlay = makeOverlay('pending');
-    const app = makeApp('codex', overlay);
+    const app = makeApp(mode, overlay);
     app._localEchoEnabled = true; // Pending overlay text belongs to an enabled buffer policy.
     app._updateLocalEchoState();
     expect(app._localEchoEnabled).toBe(false);
@@ -198,7 +198,7 @@ describe('_updateLocalEchoState mode gating', () => {
     expect(app._localEchoEnabled).toBe(false);
   });
 
-  it.each(['claude', 'gemini', 'opencode', 'pi', 'grok'])('keeps the overlay enabled for %s sessions', (mode) => {
+  it.each(['claude', 'gemini', 'pi', 'grok'])('keeps the overlay enabled for %s sessions', (mode) => {
     const overlay = makeOverlay();
     const app = makeApp(mode, overlay);
     app._updateLocalEchoState();
@@ -234,6 +234,7 @@ type PredictorStub = {
   predictChar: ReturnType<typeof vi.fn>;
   predictBackspace: ReturnType<typeof vi.fn>;
   clearPredictions: ReturnType<typeof vi.fn>;
+  setPredictWhen: ReturnType<typeof vi.fn>;
 };
 
 type PredictiveApp = AppInstance & {
@@ -247,11 +248,13 @@ function makePredictor(): PredictorStub {
     predictChar: vi.fn().mockReturnValue(true),
     predictBackspace: vi.fn().mockReturnValue(true),
     clearPredictions: vi.fn(),
+    setPredictWhen: vi.fn(),
   };
 }
 
 const classifyPredictInput = terminalInput.classifyPredictInput as (data: string) => string;
 const isCodexComposerRow = terminalInput.isCodexComposerRow as (t: unknown) => boolean;
+const isOpencodeComposerRow = terminalInput.isOpencodeComposerRow as (t: unknown) => boolean;
 
 describe('CodemanTerminalInput.classifyPredictInput', () => {
   it.each([
@@ -280,19 +283,20 @@ describe('CodemanTerminalInput.classifyPredictInput', () => {
   });
 });
 
-describe('CodemanTerminalInput.isCodexComposerRow', () => {
-  function terminalWithCursorRow(text: string | null) {
-    return {
-      buffer: {
-        active: {
-          baseY: 4,
-          cursorY: 2,
-          getLine: (y: number) => (y === 6 && text !== null ? { translateToString: () => text } : undefined),
-        },
+function terminalWithCursorRow(text: string | null) {
+  return {
+    buffer: {
+      active: {
+        baseY: 4,
+        viewportY: 1,
+        cursorY: 2,
+        getLine: (y: number) => (y === 6 && text !== null ? { translateToString: () => text } : undefined),
       },
-    };
-  }
+    },
+  };
+}
 
+describe('CodemanTerminalInput.isCodexComposerRow', () => {
   it.each([
     '› ', // empty composer
     '› Use /skills to list available skills', // placeholder
@@ -335,18 +339,57 @@ describe('CodemanTerminalInput.isCodexComposerRow', () => {
   });
 });
 
+describe('CodemanTerminalInput.isOpencodeComposerRow', () => {
+  it.each(['  \u2503  ', '  \u2503  hello', '   \u2503  /model'])('matches the composer row %j', (row) => {
+    expect(isOpencodeComposerRow(terminalWithCursorRow(row))).toBe(true);
+  });
+
+  it.each(['', '  Press Enter to continue', '  \u2502  light bar', '  |  ASCII bar', '\u203a codex'])(
+    'rejects the non-composer row %j',
+    (row) => {
+      expect(isOpencodeComposerRow(terminalWithCursorRow(row))).toBe(false);
+    }
+  );
+
+  it('returns false for a missing row or a failed buffer read', () => {
+    expect(isOpencodeComposerRow(terminalWithCursorRow(null))).toBe(false);
+    const terminal = terminalWithCursorRow('unused');
+    terminal.buffer.active.getLine = () => {
+      throw new Error('buffer read failed');
+    };
+    expect(isOpencodeComposerRow(terminal)).toBe(false);
+  });
+});
+
 describe('_updateLocalEchoState echo policy', () => {
-  it("codex + setting ON -> policy 'predict' while _localEchoEnabled stays false", () => {
-    const app = makeApp('codex') as PredictiveApp;
+  it.each([
+    ['codex', isCodexComposerRow],
+    ['opencode', isOpencodeComposerRow],
+  ])("%s + setting ON selects 'predict' with its own composer gate", (mode, gate) => {
+    const app = makeApp(mode) as PredictiveApp;
     app._predictiveEcho = makePredictor();
     app._updateLocalEchoState();
     expect(app._localEchoPolicy).toBe('predict');
-    expect(app._localEchoEnabled).toBe(false); // 1.12.2 invariant untouched
+    expect(app._localEchoEnabled).toBe(false);
+    expect(app._predictiveEcho.setPredictWhen).toHaveBeenLastCalledWith(gate);
     expect(app._predictiveEcho.clearPredictions).not.toHaveBeenCalled();
   });
 
-  it("codex + setting OFF -> policy 'off' and predictions cleared (kill switch)", () => {
+  it('updates the composer gate when switching between predictive sessions', () => {
     const app = makeApp('codex') as PredictiveApp;
+    app.sessions.set('s2', { mode: 'opencode' });
+    app._predictiveEcho = makePredictor();
+    app._updateLocalEchoState();
+    app.activeSessionId = 's2';
+    app._updateLocalEchoState();
+    expect(app._predictiveEcho.setPredictWhen).toHaveBeenLastCalledWith(isOpencodeComposerRow);
+    app.activeSessionId = 's1';
+    app._updateLocalEchoState();
+    expect(app._predictiveEcho.setPredictWhen).toHaveBeenLastCalledWith(isCodexComposerRow);
+  });
+
+  it.each(['codex', 'opencode'])("%s + setting OFF selects 'off' and clears predictions", (mode) => {
+    const app = makeApp(mode) as PredictiveApp;
     app._predictiveEcho = makePredictor();
     app.loadAppSettingsFromStorage = () => ({ localEchoEnabled: false });
     app._updateLocalEchoState();
@@ -362,19 +405,16 @@ describe('_updateLocalEchoState echo policy', () => {
     expect(app._predictiveEcho.clearPredictions).toHaveBeenCalled();
   });
 
-  it.each(['claude', 'gemini', 'opencode', 'pi', 'grok'])(
-    "%s -> policy 'buffer' + overlay enabled (existing behavior)",
-    (mode) => {
-      const overlay = makeOverlay();
-      const app = makeApp(mode, overlay) as PredictiveApp;
-      app._predictiveEcho = makePredictor();
-      app._updateLocalEchoState();
-      expect(app._localEchoPolicy).toBe('buffer');
-      expect(app._localEchoEnabled).toBe(true);
-      expect(overlay.prompts.length).toBeGreaterThan(0); // setPrompt still called
-      expect(app._predictiveEcho.clearPredictions).toHaveBeenCalled(); // not predict -> stray spans cleared
-    }
-  );
+  it.each(['claude', 'gemini', 'pi', 'grok'])("%s -> policy 'buffer' + overlay enabled (existing behavior)", (mode) => {
+    const overlay = makeOverlay();
+    const app = makeApp(mode, overlay) as PredictiveApp;
+    app._predictiveEcho = makePredictor();
+    app._updateLocalEchoState();
+    expect(app._localEchoPolicy).toBe('buffer');
+    expect(app._localEchoEnabled).toBe(true);
+    expect(overlay.prompts.length).toBeGreaterThan(0); // setPrompt still called
+    expect(app._predictiveEcho.clearPredictions).toHaveBeenCalled(); // not predict -> stray spans cleared
+  });
 
   it('no active session -> policy off, no crash without a predictor instance', () => {
     const app = makeApp('codex') as PredictiveApp;
@@ -550,9 +590,9 @@ describe('local-echo prompt finders with the viewport parked above the bottom', 
     expect(find(parked)).toEqual({ row: 23, col: 2 });
   });
 
-  it('opencode: reads the border on the cursor screen row when parked', () => {
-    const { find } = finderFor('opencode');
-    const parked = terminal({ 83: '\u2503  hello' }, { viewportY: 47, baseY: 83, cursorY: 0 });
-    expect(find(parked)).toEqual({ row: 36, col: 0 });
+  it('opencode: gates on the live cursor row while the viewport is parked', () => {
+    const position = { viewportY: 47, baseY: 83, cursorY: 0 };
+    expect(isOpencodeComposerRow(terminal({ 83: '\u2503  hello' }, position))).toBe(true);
+    expect(isOpencodeComposerRow(terminal({ 47: '\u2503  old prompt', 83: 'Press Enter' }, position))).toBe(false);
   });
 });
