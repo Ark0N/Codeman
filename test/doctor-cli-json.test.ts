@@ -102,8 +102,8 @@ describe('codeman doctor --json', () => {
         [
           '#!/bin/sh',
           'if [ "$1" = "-V" ]; then echo "tmux 3.8a"; exit 0; fi',
-          '[ "$1 $2" = "-N -S" ] || exit 1',
-          '[ "$6" = "#{version}|#{pid}|#{start_time}" ] || exit 1',
+          '[ "$1" = "-S" ] || exit 1',
+          '[ "$5" = "#{version}|#{pid}|#{start_time}" ] || exit 1',
           "printf '3.6|2147483647|1798214400\\n%%42\\n'",
         ].join('\n'),
         { mode: 0o755 }

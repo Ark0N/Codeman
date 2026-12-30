@@ -122,10 +122,35 @@ describe('Diagnostics panel in a real browser', () => {
     // A missing OPTIONAL tool is not an error: ○, as the terminal doctor marks it.
     expect(text).toContain('○ <img src=x onerror=window.__pwned=1> missing · optional');
     expect(text).toContain('Install: https://claude.ai/download');
+    // Installed, but the service cannot find it: the fix belongs on that row too.
+    expect(text).toContain('Install: link it into /home/u/.local/bin');
     expect(text).toContain('<img src=x onerror=window.__pwned=1>'); // shown literally
     expect(await page.evaluate(() => (window as any).__pwned)).toBeUndefined();
     expect(await page.$('#doctorResult img')).toBeNull();
     expect(await page.isDisabled('#doctorRunBtn')).toBe(false);
+  });
+
+  it('translates the fixed labels of the tmux section, and leaves host values alone', async () => {
+    await page.evaluate(() => (window as any).CodemanI18n.configure({ language: 'zh-CN' }));
+    try {
+      await page.click('#doctorRunBtn');
+      await page.waitForFunction(() =>
+        /tmux 运行环境/.test(document.getElementById('doctorResult')?.textContent ?? '')
+      );
+      const section = page.locator('#doctorResult section');
+      expect(await section.locator('dt').allTextContents()).toEqual([
+        '新会话： codeman',
+        '套接字： codeman',
+        '套接字： default',
+      ]);
+      const inventory = await section.textContent();
+      for (const label of ['已安装版本： tmux 3.8a', '服务器未运行', '窗格数： 2', '版本不匹配']) {
+        expect(inventory).toContain(label);
+      }
+      expect(inventory).toContain('/opt/tmux/bin/tmux');
+    } finally {
+      await page.evaluate(() => (window as any).CodemanI18n.configure({ language: 'en' }));
+    }
   });
 
   it('shows the server’s message when the check fails, and re-enables the button', async () => {

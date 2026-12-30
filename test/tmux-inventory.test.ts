@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { createServer, type Server } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -17,7 +17,7 @@ const listeners: Server[] = [];
 
 function stubTmux(replies: Record<string, string | Error>, version: string | Error = 'tmux 3.8a\n') {
   vi.mocked(execFile).mockImplementation((_file, args, _options, callback) => {
-    const answer = args?.[0] === '-V' ? version : replies[String(args?.[2]).split('/').at(-1)!];
+    const answer = args?.[0] === '-V' ? version : replies[String(args?.[1]).split('/').at(-1)!];
     const done = callback as (error: Error | null, stdout: { stdout: string }) => void;
     done(answer instanceof Error ? answer : null, { stdout: typeof answer === 'string' ? answer : '' });
     return undefined as never;
@@ -78,7 +78,6 @@ describe.skipIf(!process.getuid)('tmux runtime inventory', () => {
     expect(execFile).toHaveBeenCalledWith(
       client,
       [
-        '-N',
         '-S',
         join(dir, 'fixture'),
         'display-message',
@@ -146,6 +145,30 @@ describe.skipIf(!process.getuid)('tmux runtime inventory', () => {
         versionMismatch: true,
       },
     ]);
+  });
+
+  it('reads a server kept alive without sessions as running with no panes', async () => {
+    // Measured with tmux 3.4 and `exit-empty off`: the version line, then exit 1.
+    const empty = { stdout: '3.8a|2000000000|0\n', stderr: 'no current target\n', code: 1 };
+    stubTmux({ fixture: Object.assign(new Error('exit 1'), empty) });
+    expect((await readTmuxInventory(client)).servers).toEqual([
+      { socket: 'fixture', status: 'running', version: '3.8a', pid: 2_000_000_000, paneCount: 0 },
+    ]);
+    // The same output from a client that was killed, or that failed some other way, proves nothing.
+    for (const over of [{ killed: true }, { stderr: 'lost server\n' }]) {
+      stubTmux({ fixture: Object.assign(new Error('exit 1'), empty, over) });
+      expect((await readTmuxInventory(client)).servers).toEqual([{ socket: 'fixture', status: 'unavailable' }]);
+    }
+  });
+
+  it('accepts the socket directory modes tmux accepts: closed to others, whatever the group has', async () => {
+    stubTmux({ fixture: '3.8a|2000000000|0\n%1\n' });
+    const statusAt = async (mode: number) => {
+      await chmod(dir, mode);
+      return (await readTmuxInventory(client)).servers[0].status;
+    };
+    expect(await statusAt(0o770)).toBe('running');
+    expect(await statusAt(0o701)).toBe('unavailable');
   });
 
   it('withholds a mismatch verdict when the installed version is unavailable', async () => {

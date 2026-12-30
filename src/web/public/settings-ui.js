@@ -1937,12 +1937,14 @@ Object.assign(CodemanApp.prototype, {
   },
 
   _renderTmuxInventory(tmux) {
+    // #doctorResult is data-i18n-skip (host-supplied text), so the fixed labels are translated here.
+    const t = (text) => window.codemanT?.(text) ?? text;
     const section = document.createElement('section');
     const heading = document.createElement('h4');
-    heading.textContent = 'tmux runtime';
+    heading.textContent = t('tmux runtime');
     const list = document.createElement('dl');
     const labeledValue = (element, label, value) => {
-      element.append(document.createTextNode(label));
+      element.append(document.createTextNode(t(label)));
       if (value !== undefined) {
         const detail = document.createElement('code');
         detail.textContent = value;

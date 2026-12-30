@@ -114,10 +114,10 @@ async function readClient(path: string): Promise<ClientDetails> {
 
 async function readServer(path: string, socket: string, socketPath: string): Promise<ServerDetails> {
   try {
-    // -S avoids the directory creation done by -L. -N disallows starting a server.
+    // -S avoids the directory creation done by -L. Neither command starts a server by itself,
+    // so -N is not needed, and clients older than tmux 3.2 reject that flag.
     // One connection preserves the association between the server and its panes.
     const { stdout } = await runTmux(path, [
-      '-N',
       '-S',
       socketPath,
       'display-message',
@@ -128,7 +128,14 @@ async function readServer(path: string, socket: string, socketPath: string): Pro
       '-a',
       '-F',
       '#{pane_id}',
-    ]);
+    ]).catch((error: { stdout?: string; stderr?: string; killed?: boolean }) => {
+      // A server kept alive without sessions (`exit-empty off`) answers the first command,
+      // then list-panes fails for want of a target. That is a running server with no panes.
+      if (!error.killed && error.stdout && /^no current target\s*$/.test(error.stderr ?? '')) {
+        return { stdout: error.stdout };
+      }
+      throw error;
+    });
     const [line, ...panes] = stdout.trimEnd().split(/\r?\n/);
     const fields = line.split('|');
     const [version, rawPid, rawStarted] = fields;
@@ -171,8 +178,9 @@ async function readServers(path: string, destination: string): Promise<ServerDet
   try {
     const dir = join(await realpath(process.env.TMUX_TMPDIR || '/tmp'), `tmux-${uid}`);
     const info = await stat(dir);
-    // Match tmux's ownership and privacy checks for its named socket directory.
-    if (!info.isDirectory() || info.uid !== uid || (info.mode & 0o077) !== 0) {
+    // Match tmux's own checks for its named socket directory: ours, and closed to others.
+    // Group access is allowed there (TMUX_SOCK_PERM), so refusing it would hide a live server.
+    if (!info.isDirectory() || info.uid !== uid || (info.mode & 0o007) !== 0) {
       return [{ socket: destination, status: 'unavailable' }];
     }
     const others = (await readdir(dir, { withFileTypes: true }))
