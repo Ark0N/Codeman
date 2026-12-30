@@ -681,9 +681,26 @@ function computeConnectionLossUi(input) {
     nextRetryAt = null,
     overlayDismissed = false,
     retryPending = false,
+    signedOut = false,
   } = input || {};
 
   const hidden = { mode: 'hidden', kind: 'connected', title: '', detail: '', retryInSec: null };
+
+  // Dismissing the overlay ("show cached view") demotes it to the banner for
+  // the rest of this outage, never back to invisible.
+  const mode = everLoaded || overlayDismissed ? 'banner' : 'overlay';
+
+  // An explicit 401 probe result skips the grace window and offline checks:
+  // retrying SSE cannot fix an expired or revoked session.
+  if (signedOut && status !== 'connected') {
+    return {
+      mode,
+      kind: 'signed-out',
+      title: 'Session expired',
+      detail: 'You have been signed out. Reload the page to sign in again.',
+      retryInSec: null,
+    };
+  }
 
   // The browser's own offline flag outranks the transport state: no network
   // means no reconnect is coming until it returns.
@@ -694,9 +711,6 @@ function computeConnectionLossUi(input) {
     if (downMs < CONNECTION_LOSS_GRACE_MS) return { ...hidden, kind: 'connecting' };
   }
 
-  // Dismissing the overlay ("show cached view") demotes it to the banner for
-  // the rest of this outage, never back to invisible.
-  const mode = everLoaded || overlayDismissed ? 'banner' : 'overlay';
   // A retry the user just triggered has no scheduled time; the caller renders
   // an indeterminate "Retrying…" for null.
   const retryInSec =

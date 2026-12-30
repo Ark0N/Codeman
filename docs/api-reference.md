@@ -61,7 +61,14 @@ payload return `{ "success": true, "data": {} }`.
 
 ⚠️ **A `401` is not an envelope.** Authentication is rejected
 in a request hook, before any handler runs, and it replies with the bare string
-`Unauthorized` plus `WWW-Authenticate: Basic realm="Codeman"` (on the hook path it is
+`Unauthorized` plus `WWW-Authenticate: Basic realm="Codeman"` for top-level
+navigations and non-browser clients (plain `401` without that header on browser
+background requests with a non-`navigate` `Sec-Fetch-Mode`, a non-empty
+`X-Requested-With`, or `Accept` containing `text/event-stream`; on plain HTTP
+LAN origins where browsers omit `Sec-Fetch-Mode`, `_api()` and top-level
+polling/boot calls send `X-Requested-With: fetch`, while remaining direct raw
+`fetch()` sites and `navigator.sendBeacon('/api/crash-diag')` do not; on the
+hook path it is
 `Unauthorized: hook secret required`, without that header). With trusted-proxy sign-in on (experimental,
 see [Authentication](#authentication)) the same hook has more plain-text replies: a `401`
 without `WWW-Authenticate`, a `403` and a `503` for a refused proxy identity, and a `403`

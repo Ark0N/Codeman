@@ -631,6 +631,9 @@
     'Connection tile: offline': '离线',
     'Connection tile: queued': '已排队',
     'Connection tile: retry': '重连中',
+    'Session expired': '会话已过期',
+    'You have been signed out. Reload the page to sign in again.': '您已退出登录。请重新加载页面以再次登录。',
+    'Reload to sign in': '重新加载以登录',
     // App Settings → Bottom bar, translated as one group (the Git status rows, #543's two included, and the
     // two Git fetch rows, in the order the page lists them). Keys are the trimmed label text, without the
     // scope tag. The Session Options → Git strings are in that group's own block further down.
