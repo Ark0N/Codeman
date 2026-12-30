@@ -55,6 +55,16 @@ export function resolveTmuxSocketName(): string {
   return DEFAULT_TMUX_SOCKET;
 }
 
+/**
+ * Whether this instance may write config that every Codeman on the machine shares
+ * (such as `~/.claude/skills/codeman`). Only the default instance does, so a beta
+ * instance does not overwrite production's global skill copy. `CODEMAN_SHARED_CONFIG=1`
+ * hands ownership to a named instance explicitly.
+ */
+export function ownsSharedConfig(): boolean {
+  return !CODEMAN_INSTANCE || process.env.CODEMAN_SHARED_CONFIG === '1';
+}
+
 let _ensured = false;
 
 /**
