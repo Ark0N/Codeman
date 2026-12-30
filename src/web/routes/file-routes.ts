@@ -1065,7 +1065,14 @@ function claudeConfigDirs(
  *   that a non-remote session works in (`workingDir` or its recorded `liveWorktree.path`, the
  *   filter case rename uses in case-routes.ts), and one a case rename holds or a session is
  *   being created in (`isCasePathLocked()`, `isCaseLockInside()`, `isCaseSessionStarting()`).
+ *   A session's folder counts as spelled and as its real path, so one opened through a symlink
+ *   holds the folder the link leads to. Those real paths are read through `realOrSelf()` (#516),
+ *   one folder at a time, in rounds until no session has an unread one; the locks and the starting
+ *   sessions are then asked again, and no `await` follows before the decision.
  * - Any write refuses a target inside a folder a case rename is moving right now.
+ * - Every comparison here folds case (`foldPathCase()`), since a case-insensitive volume opens the
+ *   same folder under any spelling. On a case-sensitive one, two folders whose names differ only by
+ *   case count as the same: that only ever refuses.
  *
  * Every refusal is 409 CONFLICT; session names are given only when the caller may see them.
  */
@@ -1126,11 +1133,9 @@ async function refuseOccupiedFileTarget(
       }
     }
     if (missing.size === 0) break;
-    await Promise.all(
-      Array.from(missing, async (abs) => {
-        realMap.set(abs, await realOrSelf(abs));
-      })
-    );
+    // One at a time: the probe's stall cap counts only probes that already timed out, so probing
+    // every folder at once would put a stat of each on the threadpool before the cap could act.
+    for (const abs of missing) realMap.set(abs, await realOrSelf(abs));
   }
   // Re-check locks/starts after the realpath awaits before reading the final map.
   if (paths.some((p) => isCaseLockInside(p) || isCaseSessionStarting(p))) {

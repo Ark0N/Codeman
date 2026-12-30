@@ -38,6 +38,7 @@ import {
   FILES_PANEL_MANAGE_DISABLED_MESSAGE,
 } from '../../src/web/routes/file-routes.js';
 import { SETTINGS_PATH } from '../../src/web/route-helpers.js';
+import { MAX_STALLED_PATH_PROBES } from '../../src/config/path-probe.js';
 import { caseSessionSettled, noteCaseSessionStarting, withCaseLock } from '../../src/case-rename.js';
 import { createMockSession } from '../mocks/index.js';
 
@@ -831,6 +832,29 @@ describe('Files panel rename and new folder (real fs)', () => {
       expect(existsSync(join(workDir, 'mounts', 'nas'))).toBe(true);
     });
 
+    it('probes session folders one at a time, so dead mounts cannot take every threadpool worker', async () => {
+      const dead = Array.from({ length: 6 }, (_, i) => join(outsideDir, `nas-${i}`));
+      dead.forEach((dir, i) => {
+        mkdirSync(dir);
+        addSession(`nas-${i}`, { workingDir: dir });
+      });
+      mkdirSync(join(workDir, 'proj'));
+      const realStat = fsp.stat.bind(fsp) as (...a: unknown[]) => Promise<unknown>;
+      const started: string[] = [];
+      vi.spyOn(fsp, 'stat').mockImplementation(((...args: unknown[]) => {
+        const path = resolve(String(args[0]));
+        if (!dead.includes(path)) return realStat(...args);
+        started.push(path);
+        return new Promise((done) => released.push(() => done(path)));
+      }) as never);
+
+      const res = await answersWithin(rename('proj', 'renamed'), 15_000);
+
+      expect(res.statusCode).toBe(200);
+      expect(started.length).toBeGreaterThan(0);
+      expect(started.length).toBeLessThanOrEqual(MAX_STALLED_PATH_PROBES);
+    });
+
     it("skips a remote or Docker session's CLAUDE_CONFIG_DIR, which is not a folder on this host", async () => {
       for (const name of ['remote-claude', 'docker-claude']) mkdirSync(join(workDir, name));
       addSession('remote', {
@@ -1070,6 +1094,85 @@ describe('Files panel rename and new folder (real fs)', () => {
       } finally {
         caseSessionSettled(token);
       }
+    });
+
+    it('refuses under a case lock on a parent folder, or on a child, in another letter case', async () => {
+      mkdirSync(join(workDir, 'Outer', 'Inner'), { recursive: true });
+
+      await withCaseLock(join(workDir, 'outer'), join(workDir, 'outer-new'), async () => {
+        expect((await rename('Outer/Inner', 'x')).statusCode).toBe(409);
+      });
+      await withCaseLock(join(workDir, 'outer', 'inner'), join(workDir, 'outer', 'inner-new'), async () => {
+        expect((await rename('Outer', 'x')).statusCode).toBe(409);
+      });
+
+      expect(readdirSync(join(workDir, 'Outer'))).toEqual(['Inner']);
+    });
+
+    describe('what changes while the real path of a session folder is being read', () => {
+      /** Run `during` inside the first `realpath` of another session's folder, then let it answer. */
+      const renameWhile = async (during: () => void) => {
+        const slow = join(outsideDir, 'slow');
+        mkdirSync(slow);
+        mkdirSync(join(workDir, 'proj'));
+        const other = createMockSession('slow-session');
+        Object.assign(other, { name: 'slow', workingDir: slow });
+        harness.ctx.sessions.set(other.id, other);
+        const realpath = fsp.realpath.bind(fsp) as (...a: unknown[]) => Promise<unknown>;
+        let ran = 0;
+        const spy = vi.spyOn(fsp, 'realpath').mockImplementation((async (...args: unknown[]) => {
+          if (resolve(String(args[0])) === slow && ran++ === 0) during();
+          return realpath(...args);
+        }) as never);
+        try {
+          const res = await rename('proj', 'moved');
+          expect(ran).toBeGreaterThan(0);
+          return res;
+        } finally {
+          spy.mockRestore();
+        }
+      };
+
+      it('sees a session that opens through a symlink meanwhile', async () => {
+        const link = join(outsideDir, 'link');
+        const res = await renameWhile(() => {
+          symlinkSync(join(workDir, 'proj'), link);
+          const late = createMockSession('late-session');
+          Object.assign(late, { name: 'late-tab', workingDir: link });
+          harness.ctx.sessions.set(late.id, late);
+        });
+
+        expect(res.statusCode).toBe(409);
+        expect(res.json().error).toContain('late-tab');
+        expect(existsSync(join(workDir, 'proj'))).toBe(true);
+      });
+
+      it('sees a session that starts in the folder meanwhile', async () => {
+        const marker = {};
+        try {
+          const res = await renameWhile(() => noteCaseSessionStarting(marker, join(workDir, 'proj')));
+          expect(res.statusCode).toBe(409);
+          expect(existsSync(join(workDir, 'proj'))).toBe(true);
+        } finally {
+          caseSessionSettled(marker);
+        }
+      });
+
+      it('sees a case rename that takes a folder inside it meanwhile', async () => {
+        let letGo = () => {};
+        const held = new Promise<void>((done) => (letGo = done));
+        let lock: Promise<void> | undefined;
+        try {
+          const res = await renameWhile(() => {
+            lock = withCaseLock(join(workDir, 'proj', 'a'), join(workDir, 'proj', 'b'), () => held);
+          });
+          expect(res.statusCode).toBe(409);
+          expect(existsSync(join(workDir, 'proj'))).toBe(true);
+        } finally {
+          letGo();
+          await lock;
+        }
+      });
     });
   });
 });
