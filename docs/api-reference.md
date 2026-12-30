@@ -2030,6 +2030,20 @@ Only replies from `allowedUserIds`, in `guildId`, inside a thread the bridge cre
 
 When doctor finds an installed agent CLI that the Codeman service cannot resolve, its row has status `error`, the installed `path`, a `reason`, and an `installHint`. If doctor cannot determine the service environment, it uses its own environment for the result.
 
+When the report includes an installed tmux, `tmux.client` describes the executable on
+`PATH` and its full version. `tmux.destinationSocket` and `tmux.destinationClient`
+identify the socket and executable for new sessions, including when the socket is idle.
+Client details include the resolved `path`, `version`, and, when available, `modifiedAt`
+and `buildDate`. A sibling `tmux.build.json` can provide the build date in its `builtAt` field.
+
+`tmux.servers[]` reports the configured socket and checks up to 64 other named sockets in
+the same local tmux socket directory. Each entry has a `socket` and a `status` of
+`running`, `not running`, or `unavailable`. Other sockets confirmed to have no server
+are omitted. Running entries include `version`, `pid`, and `paneCount`. They include
+`startedAt` and the server's `binary` details when available. `versionMismatch: true`
+means the running version differs from the installed client. The probes are read-only
+and the runtime report preserves the dependency check's exit code.
+
 ## Local model
 
 `GET /api/local-model` looks at the machine the server runs on and says which local coding model fits it, with which agent CLI, where an install of one stands and which models are on the machine. Eight verbs install a model (a first one, or another one beside it), switch to a model that is already there, pause and continue a job, stop and start the model runtime, delete one model, install one more agent CLI beside an installed model, and remove everything again. It covers Apple silicon macOS only; anywhere else the GET is still a `200`, with verdict `none`, and nothing can be installed. How it works: [local-models.md](local-models.md).
