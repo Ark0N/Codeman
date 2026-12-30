@@ -13,11 +13,15 @@
  * ⚠️ Never open or copy `server-lock.sqlite` with `fs` inside the server: closing any other
  * descriptor of a file drops the process's POSIX locks on it. The file routes refuse it for that
  * reason (`isServerLockFile()`, asked in `validateSessionFilePath()` and `isSensitivePath()`).
+ * The check is by name after links are resolved, so a HARD link under another name passes it.
+ *
+ * Needs `node:sqlite`, which Node has without a flag from 22.13; an older Node 22 starts with
+ * a warning and without the guard.
  *
  * @module server-lock
  */
 
-import { chmodSync, closeSync, openSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, closeSync, existsSync, openSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { realpath } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { basename } from 'node:path';
@@ -31,6 +35,8 @@ const LOCK_FILE = 'server-lock.sqlite';
 const RETRY_INTERVAL_MS = 250;
 /** SQLite result codes for "someone else holds the lock" (BUSY, LOCKED). */
 const HELD_CODES = new Set([5, 6]);
+/** SQLite result codes for "this file is not a usable database" (CORRUPT, NOTADB). */
+const DAMAGED_CODES = new Set([11, 26]);
 
 export interface ServerLockHolder {
   pid: number;
@@ -56,9 +62,25 @@ export async function leadsToServerLockFile(path: string): Promise<boolean> {
 /** Module-level on purpose: a collected connection would close, and drop the lock with it. */
 let held: DatabaseSync | null = null;
 
-function isHeldElsewhere(err: unknown): boolean {
+function hasSqliteCode(err: unknown, codes: ReadonlySet<number>): boolean {
   const code = (err as { errcode?: unknown } | null)?.errcode;
-  return typeof code === 'number' && HELD_CODES.has(code & 0xff);
+  return typeof code === 'number' && codes.has(code & 0xff);
+}
+
+const isHeldElsewhere = (err: unknown): boolean => hasSqliteCode(err, HELD_CODES);
+
+/** `node:sqlite` without the "SQLite is an experimental feature" line Node 22 prints on its first load. */
+async function loadSqlite(): Promise<typeof import('node:sqlite')> {
+  const emitWarning = process.emitWarning;
+  process.emitWarning = ((warning: string | Error, ...rest: unknown[]) => {
+    if (rest[0] === 'ExperimentalWarning' && String(warning).startsWith('SQLite ')) return;
+    Reflect.apply(emitWarning, process, [warning, ...rest]);
+  }) as typeof process.emitWarning;
+  try {
+    return await import('node:sqlite');
+  } finally {
+    process.emitWarning = emitWarning;
+  }
 }
 
 function readHolder(): ServerLockHolder | null {
@@ -72,7 +94,7 @@ function readHolder(): ServerLockHolder | null {
 
 /** Take the lock on `file` once. Throws what SQLite throws, including "held elsewhere". */
 async function tryLock(file: string): Promise<DatabaseSync> {
-  const { DatabaseSync } = await import('node:sqlite');
+  const { DatabaseSync } = await loadSqlite();
   const db = new DatabaseSync(file);
   try {
     // A new file gets its first page now, so holding the lock later writes nothing.
@@ -124,6 +146,13 @@ export async function acquireServerLock(
       break;
     } catch (err) {
       if (!isHeldElsewhere(err)) {
+        if (hasSqliteCode(err, DAMAGED_CODES)) {
+          const file = dataPath(LOCK_FILE);
+          return {
+            ok: true,
+            warning: `could not check for another server: ${file} is damaged. Stop Codeman and delete that file to repair it.`,
+          };
+        }
         return { ok: true, warning: `could not check for another server on ${getDataDir()}: ${getErrorMessage(err)}` };
       }
       if (!waited && (await lockingIsBroken())) {
@@ -150,6 +179,20 @@ function createPrivate(file: string): void {
     closeSync(openSync(file, 'wx', 0o600));
   } catch {
     /* exists already; anything else is reported by the open that follows */
+  }
+}
+
+/**
+ * Whether another process holds this data folder right now, without claiming it. Null means no,
+ * or that it cannot be told here; the start itself decides that case.
+ */
+export async function findServerLockHolder(): Promise<{ holder: ServerLockHolder | null } | null> {
+  if (!existsSync(dataPath(LOCK_FILE))) return null;
+  try {
+    (await tryLock(dataPath(LOCK_FILE))).close();
+    return null;
+  } catch (err) {
+    return isHeldElsewhere(err) && !(await lockingIsBroken()) ? { holder: readHolder() } : null;
   }
 }
 

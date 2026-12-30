@@ -327,6 +327,10 @@ export function registerRalphRoutes(
 
     const filePath = join(workingDir, '@ralph_prompt.md');
 
+    if (await leadsToServerLockFile(filePath)) {
+      return createErrorResponse(ApiErrorCode.INVALID_INPUT, '@ralph_prompt.md is a link to a protected file');
+    }
+
     try {
       await fs.writeFile(filePath, content, 'utf-8');
       return {
@@ -383,6 +387,13 @@ export function registerRalphRoutes(
         ctx.broadcast(SseEvent.CaseCreated, { name: caseName, path: casePath });
       } catch (err) {
         return createErrorResponse(ApiErrorCode.OPERATION_FAILED, `Failed to create case: ${getErrorMessage(err)}`);
+      }
+    }
+
+    // Both are written below. Before anything is created, so a refusal leaves nothing behind.
+    for (const name of ['@fix_plan.md', '@ralph_prompt.md']) {
+      if (await leadsToServerLockFile(join(casePath, name))) {
+        return createErrorResponse(ApiErrorCode.INVALID_INPUT, `${name} is a link to a protected file`);
       }
     }
 

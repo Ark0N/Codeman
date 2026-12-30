@@ -1,8 +1,18 @@
 /**
  * @fileoverview One live server per data folder. The holder is a real child process, because the property under test (the operating system drops the lock when its process dies, however it dies) cannot be seen inside one process.
  */
-import { spawn, type ChildProcess } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -15,7 +25,7 @@ import { RalphFixPlanWatcher } from '../src/ralph-fix-plan-watcher.js';
 import { dataPath } from '../src/config/instance.js';
 import { registerFileRoutes } from '../src/web/routes/file-routes.js';
 import { createRouteTestHarness } from './routes/_route-test-utils.js';
-import { acquireServerLock, releaseServerLock, serverLockRefusal } from '../src/server-lock.js';
+import { acquireServerLock, findServerLockHolder, releaseServerLock, serverLockRefusal } from '../src/server-lock.js';
 
 const MODULE = resolve(import.meta.dirname, '../src/server-lock.ts');
 // Before the stub below: the route resolves it at import, inside the temp HOME of test/setup.ts.
@@ -89,6 +99,29 @@ describe('acquireServerLock', () => {
     expect(await pending).toEqual({ ok: true });
   });
 
+  it('can be asked who holds the folder without taking it', async () => {
+    expect(await findServerLockHolder()).toBeNull();
+    const child = await holder();
+    expect(await findServerLockHolder()).toEqual({ holder: { pid: child.pid, url: 'http://127.0.0.1:3000' } });
+    await end(child, 'SIGKILL');
+    expect(await findServerLockHolder()).toBeNull();
+    await holder(); // free again: asking did not keep it
+  });
+
+  it('starts without the experimental notice of SQLite, and leaves other warnings alone', () => {
+    const code = `const m = await import(${JSON.stringify(MODULE)});
+      const r = await m.acquireServerLock('http://127.0.0.1:3000', 0);
+      process.emitWarning('another one');
+      console.log(JSON.stringify(r));`;
+    const run = spawnSync(process.execPath, ['--import', 'tsx', '--input-type=module', '-e', code], {
+      env: { ...process.env, CODEMAN_DATA_DIR: dir },
+      encoding: 'utf8',
+    });
+    expect(run.stdout.trim()).toBe('{"ok":true}');
+    expect(run.stderr).toContain('another one');
+    expect(run.stderr).not.toContain('SQLite');
+  });
+
   it('lets a server with its own data folder start beside a running one', async () => {
     const other = mkdtempSync(join(tmpdir(), 'codeman-lock-other-'));
     try {
@@ -107,7 +140,9 @@ describe('acquireServerLock', () => {
     );
     const result = await acquireServerLock('http://127.0.0.1:3000', 0);
     expect(result.ok).toBe(true);
-    expect(result).toHaveProperty('warning');
+    // Nothing repairs the file, so the warning has to say which one it is and what to do.
+    expect((result as { warning: string }).warning).toContain(join(dir, 'server-lock.sqlite'));
+    expect((result as { warning: string }).warning).toContain('delete that file');
   });
 
   it('starts, with a warning, where every lock attempt reports busy (no lock service)', async () => {
@@ -218,6 +253,56 @@ describe('acquireServerLock', () => {
     Object.assign(watcher, { _remote: false });
     await watcher.loadFixPlanFromDisk();
     await holder(dir, 'refused');
+  });
+
+  it('survives links to it as the plan or prompt of a case and of a new Ralph loop', async () => {
+    const lock = join(dir, 'server-lock.sqlite');
+    await acquireServerLock('http://127.0.0.1:3000', 0);
+    releaseServerLock();
+    const before = readFileSync(lock); // only while nothing holds it
+    expect(await acquireServerLock('http://127.0.0.1:3000', 0)).toEqual({ ok: true });
+    for (const [name, file] of [
+      ['plan-link', '@fix_plan.md'],
+      ['prompt-link', '@ralph_prompt.md'],
+    ]) {
+      mkdirSync(join(CASES_DIR, name), { recursive: true });
+      symlinkSync(lock, join(CASES_DIR, name, file));
+    }
+    symlinkSync(lock, join(dir, '@ralph_prompt.md'));
+
+    const cases = await createRouteTestHarness(registerCaseRoutes);
+    const ralph = await createRouteTestHarness(registerRalphRoutes, { sessionId: 'lock-session' });
+    ralph.ctx._session.workingDir = dir;
+    const sessions = ralph.ctx.sessions.size;
+    try {
+      const plan = await cases.app.inject({ url: '/api/cases/plan-link/fix-plan' });
+      expect(plan.json().error).toContain('protected file');
+      for (const caseName of ['plan-link', 'prompt-link']) {
+        const start = await ralph.app.inject({
+          method: 'POST',
+          url: '/api/ralph-loop/start',
+          payload: {
+            caseName,
+            taskDescription: 'a task',
+            planItems: [{ content: 'a step', priority: 'P0', enabled: true }],
+          },
+        });
+        expect(start.json().error, caseName).toContain('protected file');
+      }
+      const prompt = await ralph.app.inject({
+        method: 'POST',
+        url: '/api/sessions/lock-session/ralph-prompt/write',
+        payload: { content: 'text' },
+      });
+      expect(prompt.json().error).toContain('protected file');
+      expect(ralph.ctx.sessions.size).toBe(sessions);
+      await holder(dir, 'refused');
+    } finally {
+      await cases.app.close();
+      await ralph.app.close();
+    }
+    releaseServerLock();
+    expect(readFileSync(lock)).toEqual(before);
   });
 
   it('survives every file route being asked for the lock file, in a session on the data folder', async () => {

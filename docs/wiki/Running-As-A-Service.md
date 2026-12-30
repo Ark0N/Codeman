@@ -35,7 +35,11 @@ Two implementation details that explain the behaviour:
   because process ids get recycled.
 
 **It refuses to start a second server on the same data directory.** Two servers sharing a
-tmux socket attach to each other's live sessions.
+tmux socket attach to each other's live sessions. The same goes for a plain `codeman web`, on
+any port: a running server holds a lock on its data directory (`server-lock.sqlite`), and the
+system releases it when the process ends, after a crash too. A start that finds the lock taken
+waits up to 12 seconds for the other server to finish stopping, so a restart is not refused.
+Node.js 22.0 to 22.12 cannot take this lock; there Codeman starts with a warning and without it.
 
 ## Installing as a service
 

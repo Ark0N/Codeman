@@ -23,7 +23,7 @@ import type {
   SessionMode,
 } from '../../types.js';
 import { ApiErrorCode, createErrorResponse, getErrorMessage } from '../../types.js';
-import { isServerLockFile } from '../../server-lock.js';
+import { isServerLockFile, leadsToServerLockFile } from '../../server-lock.js';
 import {
   CreateCaseSchema,
   CloneCaseSchema,
@@ -2247,6 +2247,9 @@ export function registerCaseRoutes(
     }
     if (fixPlanState === 'absent') {
       return { exists: false, content: null, todos: [] };
+    }
+    if (await leadsToServerLockFile(fixPlanPath)) {
+      return createErrorResponse(ApiErrorCode.INVALID_INPUT, '@fix_plan.md is a link to a protected file');
     }
 
     try {
