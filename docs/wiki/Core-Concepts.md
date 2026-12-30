@@ -197,6 +197,11 @@ to avoid.
 Named instances leave shared user-level config files (such as `~/.claude/skills/codeman`)
 alone unless `CODEMAN_SHARED_CONFIG=1` is set.
 
+If you start `codeman web` from inside a managed pane of another Codeman instance, that
+pane inherits the owning server's `CODEMAN_TMUX_SOCKET`. A named instance ignores that
+inherited socket and uses its own; an unnamed server with its own `CODEMAN_DATA_DIR` is
+refused with guidance to set `CODEMAN_INSTANCE`.
+
 ## Hooks
 
 For Claude sessions, Codeman writes a hooks configuration into the case so Claude Code can
