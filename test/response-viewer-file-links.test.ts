@@ -48,6 +48,7 @@ function loadCodemanAppClass() {
     document,
     NodeFilter,
     marked,
+    URL,
     localStorage: { length: 0, key: vi.fn(), getItem: vi.fn(), setItem: vi.fn(), removeItem: vi.fn() },
     window: {
       addEventListener: vi.fn(),
@@ -686,5 +687,125 @@ describe('response viewer modes', () => {
     expect(app.closeResponseViewer()).toBe(true);
     expect(focused.focus).not.toHaveBeenCalled();
     expect(app.terminal.focus).not.toHaveBeenCalled();
+  });
+});
+
+describe('Codex labeled web links', () => {
+  const label = 'Live Protect working deck, slide 9';
+  const url = 'https://docs.example.com/Doc.aspx?sourcedoc=%7B123%7D&action=edit';
+  const message = (text: string, role = 'assistant') => ({ text, role });
+  const find = (messages: unknown[], target = label) => {
+    const app = Object.create(CodemanApp.prototype);
+    // Use the same markdown shape as the response view.
+    app._renderMarkdown = renderChat;
+    return { value: app._findCodexResponseUrl(messages, target), app };
+  };
+
+  it('resolves the exact assistant link and preserves its query string', () => {
+    expect(find([message(`[${label}](${url})`), message(`[${label}](https://elsewhere.example)`, 'user')]).value).toBe(
+      url
+    );
+  });
+
+  it('ignores non-assistant roles, non-array messages, and empty or whitespace labels', () => {
+    expect(find([message(`[${label}](${url})`, 'system')]).value).toBeNull();
+    expect(find([message(`[${label}](${url})`, 'tool')]).value).toBeNull();
+    expect(find([message(`[${label}](${url})`, 'user')]).value).toBeNull();
+    expect(find([{ role: 'assistant', text: null }]).value).toBeNull();
+    expect(find(null as unknown as unknown[]).value).toBeNull();
+    expect(find([message(`[](${url})`)], '').value).toBeNull();
+    expect(find([message(`[   ](${url})`)], '   ').value).toBeNull();
+  });
+
+  it('agrees when duplicate assistant links normalize to the same HTTP(S) URL', () => {
+    expect(
+      find([
+        message(`[${label}](https://DOCS.EXAMPLE.COM/Doc.aspx?sourcedoc=%7B123%7D&action=edit)`),
+        message(`[${label}](${url})`),
+      ]).value
+    ).toBe(url);
+  });
+
+  it('resolves links inside Markdown tables, inline code labels, and punctuated labels', () => {
+    expect(find([message(`| [${label}](${url}) | Ready |`)], label).value).toBe(url);
+    expect(find([message(`See [\`report.v2\`](https://example.com/report?v=2)`)], 'report.v2').value).toBe(
+      'https://example.com/report?v=2'
+    );
+    expect(find([message(`[Slide 9: Status!](https://example.com/s9)`)], 'Slide 9: Status!').value).toBe(
+      'https://example.com/s9'
+    );
+  });
+
+  it('checks rendered labels for ambiguity even when the Markdown spelling differs', () => {
+    expect(
+      find([
+        message(`[${label}](${url})`),
+        message('[Live **Protect** working deck, slide 9](https://elsewhere.example)'),
+      ]).value
+    ).toBeNull();
+  });
+
+  it.each([
+    'https://elsewhere.example',
+    'javascript:alert(1)',
+    'JAVASCRIPT:alert(1)',
+    'data:text/html,<script>alert(1)</script>',
+    'file:///etc/passwd',
+    'vbscript:msgbox(1)',
+    'ftp://example.com/file',
+    'mailto:user@example.com',
+    '//evil.example/path',
+    '/tmp/slides.pptx',
+    './slides.pptx',
+    'https://user:pass@example.com/deck',
+    'https://user@example.com/deck',
+    'https://',
+    'https:///evil',
+  ])('does not guess when the same label also refers to %s', (other) => {
+    expect(find([message(`[${label}](${url})`), message(`[${label}](<${other}>)`)]).value).toBeNull();
+  });
+
+  it.each([
+    'javascript:alert(1)',
+    'data:text/html,hi',
+    'file:///tmp/secret.txt',
+    'https://user:pass@example.com/secret',
+    'http://example.com/\nfoo',
+    '//evil.example/x',
+    '/tmp/slides.pptx',
+  ])('rejects unsafe or non-web standalone destination %s', (bad) => {
+    expect(find([message(`[${label}](<${bad}>)`)]).value).toBeNull();
+  });
+
+  it('skips large link-free assistant messages before invoking the Markdown parser', () => {
+    const app = Object.create(CodemanApp.prototype);
+    app._renderMarkdown = vi.fn(renderChat);
+    const big = `${label} `.repeat(2500);
+    expect(app._findCodexResponseUrl([message(big)], label)).toBeNull();
+    expect(app._renderMarkdown).not.toHaveBeenCalled();
+  });
+
+  it('skips assistant messages with unrelated links before invoking marked.parse', () => {
+    const app = Object.create(CodemanApp.prototype);
+    const parseSpy = vi.spyOn(marked, 'parse');
+    app._renderMarkdown = renderChat;
+    try {
+      const unrelated = message('See [Quarterly budget report](https://example.com/budget) for details.');
+      expect(app._findCodexResponseUrl([unrelated], label)).toBeNull();
+      expect(parseSpy).not.toHaveBeenCalled();
+
+      const matching = message(`Open [${label}](${url}) now.`);
+      expect(app._findCodexResponseUrl([unrelated, matching], label)).toBe(url);
+      expect(parseSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      parseSpy.mockRestore();
+    }
+  });
+
+  it('still renders messages with HTML entities or inline HTML tags so formatted labels resolve', () => {
+    expect(find([message(`[Q&amp;A deck](${url})`)], 'Q&A deck').value).toBe(url);
+    expect(find([message(`[&#76;ive Protect](${url})`)], 'Live Protect').value).toBe(url);
+    expect(find([message(`<a href="${url}">Live <b>Protect</b></a>`)], 'Live Protect').value).toBe(url);
+    expect(find([message(`[Live <strong>Protect</strong>](${url})`)], 'Live Protect').value).toBe(url);
   });
 });

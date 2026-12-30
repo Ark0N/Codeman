@@ -4373,6 +4373,28 @@ function describeSessionHarness(session, catalog) {
   return { id, label, model, title };
 }
 
+/**
+ * Return the normalized href for an absolute HTTP(S) URL without credentials
+ * or ASCII control characters, or null.
+ *
+ * @param {unknown} value
+ * @returns {string|null}
+ */
+function safeHttpUrl(value) {
+  // eslint-disable-next-line no-control-regex
+  if (typeof value !== 'string' || !/^https?:\/\/[^\s/\\]/i.test(value) || /[\x00-\x1f\x7f]/.test(value)) {
+    return null;
+  }
+  let url;
+  try {
+    url = new URL(value);
+  } catch {
+    return null;
+  }
+  if ((url.protocol !== 'https:' && url.protocol !== 'http:') || url.username || url.password) return null;
+  return url.href;
+}
+
 if (typeof window !== 'undefined') {
   window.CodemanSessionHarness = { describeSessionHarness, SESSION_MODEL_MAX_CHARS };
   window.CodemanHistoryFormat = { formatHistoryBytes, computeHistoryTruncationNotice, computeRewriteScrollLine };
@@ -4393,6 +4415,7 @@ if (typeof window !== 'undefined') {
     terminalUrlContinuationExtent,
     findTerminalUrls,
     terminalCellWrappedPaths,
+    safeHttpUrl,
   };
   window.CodemanUrlSession = { sessionIdFromFragment };
   window.CodemanSplitPane = {

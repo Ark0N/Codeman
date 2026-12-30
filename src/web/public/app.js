@@ -3397,6 +3397,39 @@ class CodemanApp {
     button.hidden = !this._supportsCodexResponseFiles(this.activeSessionId);
   }
 
+  _findCodexResponseUrl(messages, label) {
+    // A terminal label has no message ID. Only use it when all matching
+    // assistant anchors agree on a single absolute HTTP(S) destination.
+    const target = typeof label === 'string' ? label.trim() : '';
+    if (!target || !Array.isArray(messages)) return null;
+    const normalize = (value) => value.replace(/[^\p{L}\p{N}]+/gu, '').toLowerCase();
+    const targetKey = normalize(target);
+    let match = null;
+    const rendered = document.createElement('template');
+    for (const message of messages) {
+      if (!message || message.role !== 'assistant' || typeof message.text !== 'string') continue;
+      // Skip link-free assistant text before running the Markdown parser.
+      if (!/\]\(|\]:|<a\s|https?:\/\/|www\./i.test(message.text)) continue;
+      // Skip messages that cannot contain the label unless entities or inline HTML may rewrite it.
+      if (
+        targetKey &&
+        !/&(?:#\d+|#x[\da-f]+|[a-z]+);/i.test(message.text) &&
+        !/<[a-z!/]/i.test(message.text) &&
+        !normalize(message.text).includes(targetKey)
+      ) {
+        continue;
+      }
+      rendered.innerHTML = this._renderMarkdown(message.text);
+      for (const link of rendered.content.querySelectorAll('a')) {
+        if (link.textContent.trim() !== target) continue;
+        const safeUrl = window.CodemanTerminalLines?.safeHttpUrl(link.getAttribute('href') || '');
+        if (!safeUrl || (match && match !== safeUrl)) return null;
+        match = safeUrl;
+      }
+    }
+    return match;
+  }
+
   _findCodexResponseFile(messages, label, sessionId, sidebar = false) {
     const [prefix, suffix, ...extra] = sidebar ? label.split('…') : [];
     const abbreviated = Boolean(prefix && suffix && extra.length === 0);
