@@ -2172,17 +2172,6 @@ html[data-tab-orientation='vertical'].tab-rail-compact
   background: rgba(255, 255, 255, 0.1);
 }
 
-.session-tab.new-tab {
-  padding: 0.35rem 0.5rem;
-  color: var(--text-muted);
-  font-size: 1rem;
-  font-weight: 300;
-}
-
-.session-tab.new-tab:hover {
-  color: var(--green);
-}
-
 /* Tab alerts: a STEADY red/yellow base with a pulse breathing on top.
    ⚠ The original animation swung background AND border to transparent at its
    0%/100% keyframes, so for roughly half of every cycle an alerted tab was
