@@ -43,6 +43,7 @@ function loadBar() {
   const bar = (context as unknown as { __bar: Bar }).__bar;
   bar.syncReadMyMind = () => {};
   bar.syncCodexKeys = () => {};
+  bar.syncAntigravityKeys = () => {};
   bar._syncComposerDraftIndicator = () => {};
   bar.init();
   // `null` is a press on the bar itself (padding, a gap): closest() finds no key.
@@ -69,6 +70,7 @@ describe('accessory keys keep the terminal focused on press', () => {
       'shift-tab',
       'shift-left',
       'shift-right',
+      'alt-m',
       'ctrl',
       'ctrl-o',
       'opt-enter',

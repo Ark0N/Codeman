@@ -15,6 +15,7 @@ import { isBlockedAttachmentPath, isUnderTree, loadAttachmentGuardConfig } from 
 import { EDITABLE_EXTENSIONS } from './config/file-editing.js';
 import { validateSessionFilePath } from './web/route-helpers.js';
 import { remoteProbePaths, RemoteFileAccessError, type RemoteProbe } from './remote-files.js';
+import { normalizeWslLocalPath } from './utils/wsl-path.js';
 import type { AttachmentDetectedEvent, AttachmentDetectedType } from './types.js';
 import type { SessionRemote } from './types/session.js';
 
@@ -341,6 +342,7 @@ export async function registerExternalAttachment(
   // whose home this server does not know. A clicked terminal link sends it as is
   // (Claude Code echoes attachments as `~/…`). Every guard below runs on the
   // resolved absolute path either way.
+  requestedPath = normalizeWslLocalPath(requestedPath, { remote: options.remote });
   const homeRelative = typeof requestedPath === 'string' && requestedPath.startsWith('~/');
   if (!requestedPath || (!isAbsolute(requestedPath) && !homeRelative)) {
     throw new AttachmentRegistrationError('Attachment path must be an absolute local path');

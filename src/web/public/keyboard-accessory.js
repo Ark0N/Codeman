@@ -7,7 +7,9 @@
  *   keyboard on mobile: arrow up/down, /init, Tab, Compose, Esc, and dismiss (the extended
  *   bar adds /clear, /compact, Shift+Tab and more). Shift+Left/Right ship in both agent
  *   layouts but are revealed only on Codex sessions (`codex-enabled` marker class on the
- *   bar, synced on every session switch), since they are Codex bindings. Tab flushes any locally-buffered
+ *   bar, synced on every session switch), since they are Codex bindings. Alt+M follows
+ *   the same bar-level marker-class pattern (`antigravity-enabled`) for Antigravity
+ *   sessions, where it triggers alternate submit (send immediately / queue). Tab flushes any locally-buffered
  *   prompt text to the PTY before sending \t, so completion applies to what was typed.
  *   Agent bars expose a Compose dialog with an autocorrect-aware multiline textarea,
  *   per-session in-memory drafts and image attach. Shell bars keep the direct Paste
@@ -878,7 +880,7 @@ const COMPOSER_PASTE_START = '\x1b[200~';
 const COMPOSER_PASTE_END = '\x1b[201~';
 
 // Accessory keys that act on the terminal and leave the keyboard up.
-const ACCESSORY_REFOCUS_ACTIONS = new Set(['scroll-up', 'scroll-down', 'arrow-left', 'arrow-right', 'tab', 'shift-tab', 'shift-left', 'shift-right', 'ctrl', 'ctrl-o', 'opt-enter', 'esc', 'effort-max', 'clear-input']);
+const ACCESSORY_REFOCUS_ACTIONS = new Set(['scroll-up', 'scroll-down', 'arrow-left', 'arrow-right', 'tab', 'shift-tab', 'shift-left', 'shift-right', 'alt-m', 'ctrl', 'ctrl-o', 'opt-enter', 'esc', 'effort-max', 'clear-input']);
 
 /**
  * KeyboardAccessoryBar - Quick action buttons shown above keyboard when typing.
@@ -917,6 +919,7 @@ const KeyboardAccessoryBar = {
       <button class="accessory-btn" data-action="tab" title="Tab">Tab</button>
       <button class="accessory-btn accessory-btn-codex" data-action="shift-left" title="Shift+Left (Codex: edit queued message)" aria-label="Shift+Left (Codex: edit queued message)">⇧←</button>
       <button class="accessory-btn accessory-btn-codex" data-action="shift-right" title="Shift+Right (Codex: prompt stack back)" aria-label="Shift+Right (Codex: prompt stack back)">⇧→</button>
+      <button class="accessory-btn accessory-btn-antigravity" data-action="alt-m" title="Alt+M (Antigravity: send immediately / queue)" aria-label="Alt+M (Antigravity: send immediately or queue)">Alt+M</button>
       <button class="accessory-btn accessory-btn-compose" data-action="compose" title="Compose prompt" aria-label="Compose prompt">
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
           <path d="M12 20h9"/>
@@ -1004,6 +1007,7 @@ const KeyboardAccessoryBar = {
       <button class="accessory-btn" data-action="tab" title="Tab">Tab</button>
       <button class="accessory-btn accessory-btn-codex" data-action="shift-left" title="Shift+Left (Codex: edit queued message)" aria-label="Shift+Left (Codex: edit queued message)">⇧←</button>
       <button class="accessory-btn accessory-btn-codex" data-action="shift-right" title="Shift+Right (Codex: prompt stack back)" aria-label="Shift+Right (Codex: prompt stack back)">⇧→</button>
+      <button class="accessory-btn accessory-btn-antigravity" data-action="alt-m" title="Alt+M (Antigravity: send immediately / queue)" aria-label="Alt+M (Antigravity: send immediately or queue)">Alt+M</button>
       <button class="accessory-btn" data-action="shift-tab" title="Shift+Tab">⇧Tab</button>
       <button class="accessory-btn" data-action="effort-max" title="/effort max">Max</button>
       <button class="accessory-btn" data-action="ctrl-o" title="Ctrl+O">⌃O</button>
@@ -1030,9 +1034,10 @@ const KeyboardAccessoryBar = {
     // The 🧠 key is opt-in (`readMyMindEnabled`, synced): it ships in both
     // templates but stays display:none until the bar carries the marker class.
     this.syncReadMyMind();
-    // The ⇧←/⇧→ keys are Codex bindings: same shape, gated on the active
-    // session's mode instead of a setting.
+    // The ⇧←/⇧→ keys are Codex bindings and Alt+M is an Antigravity binding:
+    // same shape, gated on the active session's mode instead of a setting.
     this.syncCodexKeys();
+    this.syncAntigravityKeys();
     this._syncComposerDraftIndicator();
 
     // A key that keeps the keyboard up must not take focus on press at all.
@@ -1096,6 +1101,7 @@ const KeyboardAccessoryBar = {
     }
     this._applyLayout(this._resolveMode());
     this.syncCodexKeys();
+    this.syncAntigravityKeys();
     this._syncComposerDraftIndicator();
   },
 
@@ -1112,6 +1118,11 @@ const KeyboardAccessoryBar = {
   _isCodexSession() {
     if (typeof app === 'undefined' || !app.activeSessionId) return false;
     return app.sessions?.get(app.activeSessionId)?.mode === 'codex';
+  },
+
+  _isAntigravitySession() {
+    if (typeof app === 'undefined' || !app.activeSessionId) return false;
+    return app.sessions?.get(app.activeSessionId)?.mode === 'antigravity';
   },
 
   /** Swap the button set in the DOM. */
@@ -1219,6 +1230,22 @@ const KeyboardAccessoryBar = {
         break;
       case 'shift-right':
         this.sendNavKey('\x1b[1;2C');
+        break;
+      case 'alt-m':
+        // Antigravity alternate submit (send immediately / queue). If the CJK
+        // field is open, submit its held/live text with ESC m instead of
+        // leaving the draft stranded behind an empty keystroke; otherwise flush
+        // any buffered local-echo text before sending ESC m.
+        if (
+          typeof CjkInput !== 'undefined' &&
+          typeof document !== 'undefined' &&
+          document.getElementById?.('cjkInput')?.classList.contains('cjk-input-visible') &&
+          typeof CjkInput.submit === 'function'
+        ) {
+          CjkInput.submit('\x1bm');
+        } else {
+          this.flushPendingThen('\x1bm', 'accessory-alt-m');
+        }
         break;
       case 'esc':
         this.sendKey('\x1b');
@@ -1334,6 +1361,13 @@ const KeyboardAccessoryBar = {
   syncCodexKeys() {
     if (!this.element) return;
     this.element.classList.toggle('codex-enabled', this._isCodexSession());
+  },
+
+  /** Reveal the Alt+M key only while the active session runs Antigravity,
+   *  mirroring syncCodexKeys() so the gate survives setMode() DOM rebuilds. */
+  syncAntigravityKeys() {
+    if (!this.element?.classList) return;
+    this.element.classList.toggle('antigravity-enabled', this._isAntigravitySession());
   },
 
   /** Capture the destination before settling native input; background drafts
@@ -1483,8 +1517,8 @@ const KeyboardAccessoryBar = {
    *  so the frame is built directly rather than through terminal.paste().
    *  Enter stays a separate delayed write because Codex drops keys sharing a
    *  PTY read with a bracketed paste. */
-  _sendComposedPrompt(sessionId, text) {
-    return this._sendBracketedPaste(sessionId, text, 'Prompt', true);
+  _sendComposedPrompt(sessionId, text, submitKey = '\r') {
+    return this._sendBracketedPaste(sessionId, text, 'Prompt', submitKey === '\r' ? true : submitKey);
   },
 
   /** One bracketed-paste write on the durable session-bound path, the same
@@ -1509,7 +1543,8 @@ const KeyboardAccessoryBar = {
     }
     this._prepareInput(sessionId, submit ? 'accessory-compose-send' : 'accessory-paste', { flushEcho: true });
     const ops = [{ write: `${COMPOSER_PASTE_START}${pasteText}${COMPOSER_PASTE_END}` }];
-    if (submit) ops.push({ gap: 120 }, { write: '\r', useMux: true });
+    if (submit === true) ops.push({ gap: 120 }, { write: '\r', useMux: true });
+    else if (typeof submit === 'string' && submit) ops.push({ gap: 120 }, { write: submit });
     app._enqueueInput(sessionId, ops);
     return true;
   },
