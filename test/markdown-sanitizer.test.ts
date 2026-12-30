@@ -30,6 +30,7 @@
 import { describe, it, expect, beforeAll } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import vm from 'node:vm';
 import { JSDOM } from 'jsdom';
 
 const publicDir = join(process.cwd(), 'src/web/public');
@@ -43,7 +44,9 @@ const jsdomDocument = jsdomWindow.document;
 /** Build the SHIPPING sanitizer the way the browser does: vendored DOMPurify (bound to our jsdom
  *  window) + the EXACT CONFIG from sanitize-html.js — so the same allow/forbid lists are exercised
  *  under vitest without a real browser. */
-function loadShippingSanitizer(): (html: string) => string {
+type Sanitize = (html: string, schemes?: string[]) => string;
+
+function loadShippingSanitizer(): Sanitize {
   const dompurifySrc = readFileSync(join(publicDir, 'vendor/dompurify.min.js'), 'utf8');
   const sanitizeSrc = readFileSync(join(publicDir, 'sanitize-html.js'), 'utf8');
 
@@ -55,15 +58,10 @@ function loadShippingSanitizer(): (html: string) => string {
   const factory = dpModule.exports as (win: unknown) => { sanitize: (h: string, c?: unknown) => string };
   const DOMPurify = factory(jsdomWindow);
 
-  // sanitize-html.js exposes createMarkdownSanitizer via its CommonJS export.
-  const sanModule: { exports: { createMarkdownSanitizer?: (dp: unknown) => (html: string) => string } } = {
-    exports: {},
-  };
-  // eslint-disable-next-line @typescript-eslint/no-implied-eval, no-new-func
-  new Function('module', 'exports', sanitizeSrc)(sanModule, sanModule.exports);
-  const create = sanModule.exports.createMarkdownSanitizer;
-  if (typeof create !== 'function') throw new Error('createMarkdownSanitizer not exported');
-  const fn = create(DOMPurify);
+  const constants = readFileSync(join(publicDir, 'constants.js'), 'utf8');
+  const context = vm.createContext({ console, URL, DOMPurify });
+  vm.runInContext(`globalThis.window = globalThis;\n${constants}\n${sanitizeSrc}`, context);
+  const fn = context.sanitizeMarkdownHtml as Sanitize;
   if (typeof fn !== 'function') throw new Error('sanitizeMarkdownHtml not wired');
   return fn;
 }
@@ -135,11 +133,32 @@ function assertNeutralized(out: string, label: string) {
 }
 
 describe('COD-56 markdown sanitizer (DOMPurify allowlist)', () => {
-  let sanitize: (html: string) => string;
+  let sanitize: Sanitize;
 
   beforeAll(() => {
     sanitize = loadShippingSanitizer();
   });
+
+  it('rebuilds the allowlist when settings change and only permits desktop URLs as anchor destinations', () => {
+    const html = '<a href="EVERNOTE:///view/abc">Note</a><a href="my.app+v2://open/file">Open</a>';
+    expect(sanitize(html, [' Evernote:// ', 'my.app+v2'])).toBe(html);
+    expect(sanitize(html, ['obsidian'])).toBe('<a>Note</a><a>Open</a>');
+    expect(sanitize('<a href="myXappv2://open/file">Open</a>', ['my.app+v2'])).toBe('<a>Open</a>');
+    expect(sanitize(html, [])).toBe(sanitize(html));
+    expect(sanitize('<img src="evernote://note"><a href="evernote://user@host/abc">Note</a>', ['evernote'])).toBe(
+      '<img><a>Note</a>'
+    );
+    expect(sanitize('<a href="ever&#9;note://note">Note</a>', ['evernote'])).toBe('<a>Note</a>');
+  });
+
+  it.each(['javascript', 'data', 'vbscript', 'file', 'blob', 'about', 'filesystem', 'view-source'])(
+    'strips %s links, including when a restored allowlist tries to admit them',
+    (scheme) => {
+      const html = `<a href="${scheme}://example.test/path">Blocked</a>`;
+      expect(sanitize(html, ['evernote'])).toBe('<a>Blocked</a>');
+      expect(sanitize(html, [` ${scheme.toUpperCase()}:// `])).toBe('<a>Blocked</a>');
+    }
+  );
 
   describe('mXSS / XSS payloads are neutralized', () => {
     for (const { name, html } of PAYLOADS) {

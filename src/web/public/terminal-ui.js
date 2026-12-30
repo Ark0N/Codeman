@@ -2352,11 +2352,13 @@ Object.assign(CodemanApp.prototype, {
         // wrapped short of the edge (a table cell or an indented paragraph),
         // where nothing marks the break and no row is full width.
         const MAX_STITCHED_ROWS = 12;
+        const customSchemes = self.loadAppSettingsFromStorage?.()?.customLinkSchemes ?? [];
         const logical = window.CodemanTerminalLines?.terminalLinkLine(
           buffer,
           bufferLineNumber - 1,
           terminal.cols,
-          MAX_STITCHED_ROWS
+          MAX_STITCHED_ROWS,
+          customSchemes
         );
         if (!logical) {
           callback(undefined);
@@ -2545,7 +2547,7 @@ Object.assign(CodemanApp.prototype, {
         // Match all patterns — URLs first so they take priority
         let match;
 
-        for (const reference of window.CodemanTerminalLines?.findTerminalUrls?.(lineText) ?? []) {
+        for (const reference of window.CodemanTerminalLines?.findTerminalUrls?.(lineText, customSchemes) ?? []) {
           addUrlLink(reference);
         }
 
@@ -2554,7 +2556,7 @@ Object.assign(CodemanApp.prototype, {
           addLink(match[2], match.index);
         }
 
-        for (const found of findFilePathLinks(lineText)) {
+        for (const found of findFilePathLinks(lineText, customSchemes)) {
           addLink(found.path, found.index, !!found.folder);
         }
 
@@ -2650,12 +2652,21 @@ Object.assign(CodemanApp.prototype, {
   /**
    * xterm's handler for OSC 8 hyperlinks (a program's own `ESC ]8;;url` links),
    * which take precedence over the text link provider. Routed through the same
-   * opener after confirming the real target (the label may hide it), and only
-   * for web URLs: any other scheme a program sends is ignored.
+   * opener after confirming the real target (the label may hide it).
    */
   _terminalOsc8LinkHandler() {
+    const app = this;
     return {
+      // xterm only forwards non-web OSC 8 links if the handler opts in.
+      get allowNonHttpProtocols() {
+        const schemes = app.loadAppSettingsFromStorage?.()?.customLinkSchemes;
+        return !!window.CodemanCustomLinks?.policy(schemes);
+      },
       activate: (_event, text) => {
+        if (!/^https?:/i.test(text)) {
+          this._handleTerminalLink?.(text, true);
+          return;
+        }
         // OSC 8 gives us the complete target, including any literal spaces.
         if (!/^https?:\/\/[^\s/\\]/i.test(text) || /[\x00-\x1f\x7f]/.test(text)) return;
         let url;
@@ -2672,11 +2683,23 @@ Object.assign(CodemanApp.prototype, {
 
   /** Open a URL clicked in a terminal (text link or OSC 8). */
   _openTerminalUrl(text) {
+    if (!/^https?:/i.test(text)) {
+      this._handleTerminalLink(text);
+      return;
+    }
     // A `localhost` link tapped from another device can only work through the
     // server: route it into a proxied web tab (webview-tabs.js). Anything else
     // opens in a new tab.
     if (this.openLinkThroughWebTabIfLoopback?.(text)) return;
     window.open(text, '_blank', 'noopener,noreferrer');
+  },
+
+  /** Hand a configured desktop URL to the browser's OS protocol handler. */
+  _handleTerminalLink(text, confirmTarget = false) {
+    const schemes = this.loadAppSettingsFromStorage?.()?.customLinkSchemes;
+    const url = window.CodemanCustomLinks?.policy(schemes)?.parseUrl(text);
+    if (!url || (confirmTarget && !window.confirm(`Open this link?\n\n${url.href}`))) return;
+    window.location.assign(url.href);
   },
 
   /**

@@ -1544,6 +1544,21 @@ export const RebootRestoreRequestSchema = z
   })
   .strict();
 
+const RESERVED_LINK_SCHEMES = new Set([
+  'javascript',
+  'data',
+  'vbscript',
+  'file',
+  'blob',
+  'about',
+  'filesystem',
+  'view-source',
+  'http',
+  'https',
+  'mailto',
+  'tel',
+]);
+
 export const SettingsUpdateSchema = z
   .object({
     // User-facing product branding. This changes browser/UI copy only; package,
@@ -1566,6 +1581,27 @@ export const SettingsUpdateSchema = z
     defaultClaudeMdPath: z.string().max(500).optional(),
     defaultWorkingDir: z.string().max(500).optional(),
     lastUsedCase: z.string().max(200).optional(),
+    /** Browser-side desktop links. An absent setting resolves to an empty list. */
+    customLinkSchemes: z
+      .array(
+        z
+          .string()
+          .transform((value) =>
+            value
+              .trim()
+              .toLowerCase()
+              .replace(/:(?:\/\/)?$/, '')
+          )
+          .pipe(
+            z
+              .string()
+              .regex(/^[a-z][a-z0-9+.-]{0,31}$/)
+              .refine((value) => !RESERVED_LINK_SCHEMES.has(value), 'Reserved link scheme')
+          )
+      )
+      .transform((values) => [...new Set(values)])
+      .pipe(z.array(z.string()).max(20))
+      .optional(),
     /** The case a person last picked in a case picker; what other devices follow while `syncCaseState` is on. */
     lastPickedCase: z.string().max(200).optional(),
     /**

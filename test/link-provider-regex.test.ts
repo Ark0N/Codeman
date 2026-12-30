@@ -117,7 +117,10 @@ describe('terminal link-provider regexes (shipped source)', () => {
       ['trailing https://x.com/a?b=1& next', 'https://x.com/a?b=1'],
     ];
     for (const [line, want] of cases) {
-      expect(findUrls(line).map((match) => match.url), line).toEqual([want]);
+      expect(
+        findUrls(line).map((match) => match.url),
+        line
+      ).toEqual([want]);
     }
   });
 
@@ -187,7 +190,7 @@ describe('terminal link-provider regexes (shipped source)', () => {
   it('terminal-ui finds its paths through the shared helper', () => {
     // Structural guard: a local literal here would drift from the response
     // viewer's linkifier, which is the divergence the move exists to prevent.
-    expect(SOURCE).toContain('findFilePathLinks(lineText)');
+    expect(SOURCE).toContain('findFilePathLinks(lineText, customSchemes)');
     expect(SOURCE).not.toMatch(/const extPattern =\s*\n?\s*\//);
   });
 
@@ -195,6 +198,43 @@ describe('terminal link-provider regexes (shipped source)', () => {
     const extensions = (name: string) => /\\\.\(\?:([^()]*)\)\)\\b$/.exec(shippedPattern(name).source)?.[1];
     expect(extensions('FILE_PATH_LINK_PATTERN')).toBeTruthy();
     expect(extensions('RELATIVE_FILE_PATH_LINK_PATTERN')).toBe(extensions('FILE_PATH_LINK_PATTERN'));
+  });
+
+  it('matches only literal, configured desktop schemes with a destination', () => {
+    const context = vm.createContext({ console, URL });
+    vm.runInContext(`${CONSTANTS_SOURCE}\nglobalThis.findUrls = findTerminalUrls;`, context);
+    const findUrls = context.findUrls as (text: string, schemes?: string[]) => Array<{ url: string }>;
+    const schemes = [' Evernote:// ', 'my.app+v2'];
+    const urls = ['evernote://view/abc', 'EVERNOTE:///view/abc', 'my.app+v2://open/item'];
+    const rejected = [
+      'evernote://',
+      'evernote:///',
+      'evernote:////bad',
+      'evernote://?bad',
+      'https:///bad',
+      'bad+evernote://view/abc',
+      'myXapppv2://open/item',
+      'my.appv2://open/item',
+    ];
+    expect(findUrls(urls.join(' '))).toEqual([]);
+    expect(findUrls([...urls, ...rejected].map((url) => `(${url}).`).join(' '), schemes).map((hit) => hit.url)).toEqual(
+      urls
+    );
+  });
+
+  it('bounds 40k-character scans with and without 20 opted-in schemes', () => {
+    const context = vm.createContext({ console, URL });
+    vm.runInContext(`${CONSTANTS_SOURCE}\nglobalThis.findUrls = findTerminalUrls;`, context);
+    const findUrls = context.findUrls as (text: string, schemes: string[]) => unknown[];
+    const schemes = Array.from({ length: 20 }, (_, i) => `my.app+v${i}`);
+    for (const activeSchemes of [[], schemes]) {
+      const start = performance.now();
+      for (const prefix of ['https://example.test/', 'my.app+v19://open/', 'my.app+v20:////']) {
+        const text = (prefix + '.'.repeat(40_000)).slice(0, 39_999) + 'x';
+        findUrls(text, activeSchemes);
+      }
+      expect(performance.now() - start).toBeLessThan(500);
+    }
   });
 
   it('cmdPattern arg group cannot match empty tokens (the exponential trigger)', () => {
