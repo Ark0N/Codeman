@@ -62,6 +62,7 @@
 import { open, readdir, realpath, stat } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 
+import { resolveEffectiveCodexHome } from './agent-codex-identity.js';
 import {
   codexMessageFromLine,
   codexSessionsRoot,
@@ -591,34 +592,6 @@ async function sameDirectory(a: string, b: string): Promise<boolean> {
   return ra !== null && ra === rb;
 }
 
-/**
- * Which codex thread each dead pane was holding, for reboot restore. One walk of
- * the store answers every request.
- *
- * The answer is EXACT or it is `null`. Two kinds of evidence count, and nothing
- * else does (never the newest rollout in a directory, never cwd alone):
- *
- *  - a rollout whose `session_meta.originator` is this pane's `codeman_<id>`
- *    (codex stamps CODEX_INTERNAL_ORIGINATOR_OVERRIDE there), not older than the
- *    session, and not a sub-agent thread codex spawned for itself;
- *  - the rollout of the thread the pane was launched to resume, found by its
- *    file name, because a resumed rollout keeps its original `session_meta`.
- *
- * When both exist, or `/new` inside the TUI left several owned rollouts, the
- * pane was on the one written last, which is the rule `codexThreadBySessionId()`
- * applies. Two candidates written in the same millisecond, a candidate whose
- * `cwd` is another directory, a candidate last written before the pane's last
- * Enter (the pane moved to another thread with `/resume` inside the TUI, which
- * leaves no originator stamp; see {@link CodexPaneThreadRequest.lastSubmitAt}),
- * or a budget that ran out before the store was read far enough back all answer
- * `null`, and the session is not offered. An aborted `options.signal` answers
- * `null` for every pane and stops the walk at its next read.
- *
- * Bounded: the walk stops at the oldest session's creation time (minus clock
- * skew), owned rollouts are recognised from a {@link PREFIX_BYTES} prefix, and
- * only a prefix that names a pending pane, or does not show the key at all,
- * costs a full head read.
- */
 async function resolveCodexPaneRollouts(
   requests: readonly CodexPaneThreadRequest[],
   budget: CodexPaneThreadBudget = DEFAULT_CODEX_PANE_THREAD_BUDGET,
@@ -746,6 +719,12 @@ async function resolveCodexPaneRollouts(
   return aborted() ? allNull() : out;
 }
 
+/**
+ * Resolve each pane's Codex thread ID for reboot restore in one bounded store walk.
+ * The pane's originator stamp or configured resume ID establishes ownership.
+ * Ambiguous, stale, unverified, or budget-exhausted lookups return `null`.
+ * Aborting the walk returns `null` for every pane.
+ */
 export async function resolveCodexPaneThreads(
   requests: readonly CodexPaneThreadRequest[],
   budget?: CodexPaneThreadBudget,
@@ -755,14 +734,15 @@ export async function resolveCodexPaneThreads(
   return new Map(Array.from(rollouts, ([sessionId, rollout]) => [sessionId, rollout?.threadId ?? null]));
 }
 
-/** A bounded conversation sample from the same ownership-checked rollout used for reboot restore. */
+/** A bounded sample from the owned rollout, or `null` when ownership could not be established. */
 export async function readCodexPaneConversation(
   request: CodexPaneThreadRequest,
   codexHome?: string
-): Promise<Array<{ role: 'user' | 'assistant'; text: string }>> {
-  const sessionsRoot = codexHome ? join(codexHome, 'sessions') : undefined;
-  const rollout = (await resolveCodexPaneRollouts([request], undefined, { sessionsRoot })).get(request.sessionId);
-  if (!rollout) return [];
+): Promise<Array<{ role: 'user' | 'assistant'; text: string }> | null> {
+  const sessionsRoot = join(resolveEffectiveCodexHome(codexHome, request.workingDir), 'sessions');
+  const rollouts = await resolveCodexPaneRollouts([request], undefined, { sessionsRoot }).catch(() => null);
+  const rollout = rollouts?.get(request.sessionId);
+  if (!rollout) return null;
   const whole = rollout.size <= HEAD_BYTES + TAIL_BYTES;
   const head = await readHead(rollout.path, whole ? rollout.size : HEAD_BYTES);
   const windows = whole

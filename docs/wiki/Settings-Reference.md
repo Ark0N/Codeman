@@ -181,8 +181,10 @@ default) adds **Retitle session** to the actions menu on the active tab of the t
 (only while this setting is on, only for a session that can be retitled, and not on
 phones), in the vertical rail (**Tab Orientation**), the expanded left sidebar (**Session
 List Layout**) and the header of each tile in the [Tile Grid](Tile-Grid). For a local,
-non-adopted session, it uses a Claude transcript, an owned Codex rollout or a masked tmux
-excerpt to name the tab with an isolated Haiku one-shot. Retitling can also update
+non-adopted session, an isolated Haiku one-shot names the tab from a Claude transcript or
+an owned Codex rollout once the user sends a usable prompt. Codex panes without a provably
+owned rollout and other local modes without a retitle transcript reader use a masked tmux
+excerpt. Retitling can also update
 Claude's native title. A Codex retitle updates the Codeman tab only. Typed titles are
 API-only via `POST /api/sessions/:id/retitle`.
 Off, the route answers `403 FORBIDDEN` naming `retitleSessionEnabled`.

@@ -23,6 +23,7 @@ import { tmpdir } from 'node:os';
 import {
   scanCodexSessionsHistory,
   codexThreadBySessionId,
+  readCodexPaneConversation,
   __clearCodexIdentityCache,
 } from '../src/codex-transcript.js';
 
@@ -89,6 +90,25 @@ afterEach(async () => {
   if (prevCodexHome === undefined) delete process.env.CODEX_HOME;
   else process.env.CODEX_HOME = prevCodexHome;
   await rm(home, { recursive: true, force: true });
+});
+
+describe('readCodexPaneConversation', () => {
+  it.each(['environment', 'session override'])('resolves relative CODEX_HOME from the pane (%s)', async (source) => {
+    const workingDir = join(home, 'workspace');
+    await mkdir(workingDir);
+    const id = '11111111-1111-4111-8111-111111111111';
+    const request = { sessionId: 'owned-pane', workingDir, createdAt: Date.now() - 1000 };
+    await writeRollout(id, [
+      sessionMeta({ id, cwd: workingDir, originator: 'codeman_owned-pane' }),
+      itemCompletedUser('Review invoice totals'),
+    ]);
+    const override = source === 'session override' ? '..' : undefined;
+    process.env.CODEX_HOME = override ? join(home, 'unrelated') : '..';
+
+    expect(await readCodexPaneConversation(request, override)).toEqual([
+      { role: 'user', text: 'Review invoice totals' },
+    ]);
+  });
 });
 
 describe('scanCodexSessionsHistory', () => {

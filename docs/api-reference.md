@@ -1133,8 +1133,9 @@ Experimental and opt-in. The synced Settings option "Retitle session from conver
 (`retitleSessionEnabled`) defaults to OFF. The server returns `403 FORBIDDEN` until it is enabled.
 
 With an empty or omitted body, a local, non-adopted session uses its Claude transcript or
-owned Codex rollout when a usable user prompt exists. Otherwise a local tmux pane supplies
-a bounded terminal excerpt. The terminal excerpt uses best-effort credential masking before
+owned Codex rollout when a usable user prompt exists. These sessions return 409 until such
+a prompt exists. Codex panes without a provably owned rollout and other local modes without
+a retitle transcript reader use a bounded tmux excerpt with best-effort credential masking before
 it is sent to the model. All model-written titles use the server's Claude Code installation
 and Haiku in an isolated one-shot with a private `0700` working directory and
 `--safe-mode --tools "" --strict-mcp-config --no-session-persistence`.

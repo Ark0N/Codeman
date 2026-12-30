@@ -37,6 +37,18 @@ describe('terminal title excerpt', () => {
     ['quoted combined -p', "$ mysql '-psoft lavender dusk' inventory"],
     ['mysql options before -p', '$ mysql --port 3307 -h db-prod -psoft_lavender_dusk inventory'],
     ['sshpass -p', "$ sshpass -p 'soft lavender dusk' ssh host"],
+    ['docker login -p', '$ docker login -u app -p "soft lavender dusk" registry.example.test'],
+    ['docker login with attached -p', '$ docker login -psoft_lavender_dusk registry.example.test'],
+    ['docker login --password', '$ docker login --password "soft lavender dusk" registry.example.test'],
+    ['docker login --password=', '$ docker login --password=soft_lavender_dusk registry.example.test'],
+    ['wrapped docker login -p', '$ docker login registry.example.test -p soft\nlavender dusk'],
+    ['redis-cli -a', '$ redis-cli -h cache.example.test -a "soft lavender dusk" PING'],
+    ['wrapped redis-cli -a', '$ redis-cli -h cache.example.test -a\nsoft lavender dusk PING'],
+    ['vault login token', '$ vault login soft_lavender_dusk'],
+    ['vault login with flags', '$ vault login -no-print "soft lavender dusk"'],
+    ['ENCRYPTION_KEY assignment', '$ export ENCRYPTION_KEY="soft lavender dusk"'],
+    ['DB_KEY assignment', 'DB_KEY=soft_lavender_dusk node server.js'],
+    ['wrapped app key assignment', '$ export INVOICE_SIGNING_KEY=soft\nlavender dusk'],
     ['curl quoted basic auth', '$ curl -u user:"soft lavender dusk" https://example.test'],
     ['entire named value', '$ export DB_PASSWORD=soft lavender dusk'],
     ['assigned JSON value', '{"api_key":"soft lavender dusk"}'],
@@ -90,11 +102,21 @@ describe('terminal title excerpt', () => {
     }
   });
 
-  it('drops potentially orphaned secret output at the start of a clipped capture', () => {
-    expect(dropUnanchoredRows('orphan secret row\nmore output\n$ npm run build\nCompiling')).toBe(
-      '$ npm run build\nCompiling'
-    );
-    expect(dropUnanchoredRows('orphan secret row\nother orphan secret')).toBe('');
+  it.each(['[bob@h a]$', 'bash-5.2$', '(venv) user@host:~$', '~/app %', 'user@host:~$', '$', '>', '❯'])(
+    'uses %s to recover from a clipped capture and to end a wrapped secret',
+    (prompt) => {
+      const build = `${prompt} npm run build\nCompiling`;
+      const clipped = `orphan secret row\nflattened data > more secret output\n${build}`;
+      expect(dropUnanchoredRows(clipped)).toBe(build);
+      expect(terminalExcerpt([dropUnanchoredRows(clipped)])).toEqual(build.split('\n'));
+      expect(maskSecrets(`$ export DB_PASSWORD=uncommonly long secret\n${build}`)).toBe(
+        `$ export DB_PASSWORD=[hidden]\n${build}`
+      );
+    }
+  );
+
+  it('drops all clipped output when no prompt is recognizable', () => {
+    expect(dropUnanchoredRows('orphan secret row\nmore secret output > remaining rows')).toBe('');
   });
 
   it('keeps normal prose, commands, paths, and log lines', () => {
@@ -102,6 +124,12 @@ describe('terminal title excerpt', () => {
       '❯ Explain why the command to print the token is disabled',
       'You can rotate the service credential in the settings page.',
       '$ mysql --port 3307 -h db-prod -u readonly',
+      '$ docker login --password-stdin registry.example.test',
+      '$ redis-cli -h cache.example.test PING',
+      '$ vault login -method=oidc',
+      'Run vault login to authenticate before deploying.',
+      'The DB_KEY setting controls where the database key is read.',
+      'The output map uses sort_key=created_at in this example.',
       '$ ssh app@example.test',
       '$ git checkout fix/NormalizeInvoices_v2',
       'INFO invoice-worker: built 42 rows',

@@ -23,17 +23,30 @@ const SECRET_NAME =
 const NAMED_SECRET = new RegExp(
   `(?:\\b(?:(?:proxy-)?authorization|(?:set-)?cookie)["']?[ \\t]{0,3}[:=]` +
     `|${SECRET_NAME}[\\w-]{0,40}["']?(?:[ \\t]?\\[[^\\]\\n]{0,40}\\])?[ \\t]{0,3}[:=]` +
-    `|--?[\\w-]{0,40}${SECRET_NAME}[\\w-]{0,20}(?=[ \\t]{1,3}[^\\s-]))[ \\t]{0,3}`,
+    `|(?<![\\w-])(?!--?password-stdin\\b)--?[\\w-]{0,40}${SECRET_NAME}[\\w-]{0,20}(?=[ \\t]{1,3}[^\\s-]))[ \\t]{0,3}`,
   'gi'
 );
+/** Shell-style key names such as `DB_KEY=`, while leaving ordinary references to a key alone. */
+const KEY_ASSIGNMENT = /\b[A-Z][A-Z0-9_]{0,63}_KEY[ \t]{0,3}=[ \t]{0,3}/g;
 const PASSWORD_OPTION =
   /\b(?:mysql\w{0,12}|mariadb[\w-]{0,12}|sshpass)(?=[ \t])[^\n]{0,200}?[ \t][\\"']{0,3}-p[\\"']{0,3}(?:[ \t]{1,3}(?=[^\s-])|(?=\S))/gi;
+const DOCKER_PASSWORD =
+  /\bdocker[ \t]{1,3}login(?=[ \t])[^\n]{0,200}?[ \t]["']?(?:-p["']?(?:[ \t]{1,3}(?=\S)|(?=[^\s-]))|--password["']?(?:=[ \t]{0,3}|[ \t]{1,3}(?=\S)))/gi;
+const REDIS_PASSWORD = /\bredis-cli(?=[ \t])[^\n]{0,200}?[ \t]["']?-a["']?[ \t]{1,3}(?=\S)/gi;
+const VAULT_TOKEN =
+  /(?:^|[$#%>❯\u203a➜|;&])[ \t]{0,8}(?:sudo[ \t]{1,3})?vault[ \t]{1,3}login[ \t]{1,3}(?:(?:-no-print|-no-store|-method=token)[ \t]{1,3}){0,3}(?=[^\s<-])/gim;
 const BASIC_AUTH = /(?:^|[ \t])(?:-u|--user)[ \t]{1,3}["']?[^\s:"']{1,128}:/gm;
 /** Retain possible wraps down to the narrow widths used by split panes. */
 const MIN_WRAP_CHARS = 30;
 const MAX_WRAPPED_ROWS = 8;
-/** `$ cmd`, `user@host:~/dir$ cmd`: a new command, so not the rest of a wrapped row. */
-const PROMPT_ROW = /^\s{0,8}(?:[\w.-]{1,64}@[\w.-]{1,64}[^\n$#%]{0,200})?[$#%❯\u203a➜]\s/;
+/** Recognizable shell and agent prompts, shared by clipping and credential masking. */
+const PROMPT_ROW = new RegExp(
+  '^[ \\t]{0,8}(?:\\([\\w.-]{1,40}\\)[ \\t]{1,3})?(?:\\d{1,2}:\\d{2}(?::\\d{2})?[ \\t]{1,3})?' +
+    '(?:\\[[\\w.-]{1,64}@[\\w.-]{1,64}[ \\t][^\\]\\r\\n]{1,120}\\]|' +
+    '[\\w.-]{1,64}@[\\w.-]{1,64}[^\\r\\n$#%>❯\u203a➜]{0,130}|' +
+    '(?:bash|zsh|ksh|sh)-\\d{1,3}(?:\\.\\d{1,3}){0,3}|(?:~|\\.{0,2}/)[^\\r\\n$#%>❯\u203a➜]{0,160})?' +
+    '[$#%>❯\u203a➜](?=[ \\t\\r]|$)'
+);
 
 const KEY_MARKER = /-----(BEGIN|END) [A-Z ]{0,40}PRIVATE KEY-----/;
 const KEY_BODY = /^[A-Za-z0-9+/=]{1,120}$/;
@@ -100,9 +113,6 @@ const AGENT_SECRET_COMMAND = new RegExp(
     `(?:[\\w.~-]{0,40}/[\\w./-]{0,100})?${SECRET_PRINTER}`,
   'i'
 );
-/** Any prompt, whatever its theme puts first: `(venv) bob@host:~$ `, `~/app % `, `[bob@host app]# `. */
-const ANY_PROMPT = /^[^\n$#%>❯\u203a➜]{0,200}[$#%>❯\u203a➜](?=\s)/;
-
 /** A row that is one password-like word: three kinds of character, and not a path, file or version. */
 function isLonePassword(row: string): boolean {
   if (!/^[^\s/\\]{8,128}$/.test(row) || /\.[A-Za-z]\w{0,7}$|[:,;()[\]{}<>]|^[\w-]{1,64}@\d/.test(row)) return false;
@@ -115,6 +125,7 @@ function isLonePassword(row: string): boolean {
 interface Row {
   start: number;
   end: number;
+  prompt: string | undefined;
   /** The next row may be the rest of this one, wrapped at any width, at a space or inside a word. */
   wraps: boolean;
 }
@@ -126,15 +137,14 @@ function splitRows(text: string): Row[] {
     const lead = /^[\s\u2500-\u259f]*/.exec(raw)![0].length;
     let end = raw.length;
     while (end > lead && /[\s\u2500-\u259f]/.test(raw[end - 1])) end -= 1;
-    rows.push({ start: at + lead, end: at + end, wraps: false });
+    rows.push({ start: at + lead, end: at + end, prompt: PROMPT_ROW.exec(raw.slice(lead, end))?.[0], wraps: false });
     at += raw.length + 1;
   }
   for (let i = 0; i + 1 < rows.length; i += 1) {
     const next = text.slice(rows[i + 1].start, rows[i + 1].end);
     const firstWord = /^\S*/.exec(next)![0].length;
     const length = rows[i].end - rows[i].start;
-    rows[i].wraps =
-      length > 0 && firstWord > 0 && length + 1 + firstWord > MIN_WRAP_CHARS && !PROMPT_ROW.test(`${next} `);
+    rows[i].wraps = length > 0 && firstWord > 0 && length + 1 + firstWord > MIN_WRAP_CHARS && !rows[i + 1].prompt;
   }
   return rows;
 }
@@ -168,8 +178,6 @@ export function maskSecrets(text: string): string {
     }
   };
 
-  // Digits aside (a clock, an exit code), the prompt after a command that only prints is the same one.
-  const promptOf = (row: string): string | undefined => ANY_PROMPT.exec(`${row} `)?.[0].replace(/\d+/g, '0');
   /** The prompt a secret was printed under: rows stay hidden until it is back. */
   let printing: string | undefined;
   let keyStart: number | undefined;
@@ -186,7 +194,8 @@ export function maskSecrets(text: string): string {
       hidden.fill(1, rows[start].start, rows[r].end);
       keyStart = undefined;
     }
-    const prompt = promptOf(row);
+    // Digits aside (a clock, an exit code), the prompt after a command that only prints is the same one.
+    const prompt = rows[r].prompt?.replace(/\d+/g, '0');
     if (prompt !== undefined && (printing === undefined || prompt === printing)) {
       const parts = [row];
       for (let n = r; n < r + MAX_WRAPPED_ROWS && rows[n].wraps; n += 1) {
@@ -228,15 +237,22 @@ export function maskSecrets(text: string): string {
       if (to - starts[last] >= rows[last].end - rows[last].start) hideRest(last);
     };
 
-    for (const pattern of [NAMED_SECRET, PASSWORD_OPTION, BASIC_AUTH]) {
+    for (const pattern of [
+      NAMED_SECRET,
+      KEY_ASSIGNMENT,
+      PASSWORD_OPTION,
+      DOCKER_PASSWORD,
+      REDIS_PASSWORD,
+      VAULT_TOKEN,
+      BASIC_AUTH,
+    ]) {
       pattern.lastIndex = 0;
       for (let m = pattern.exec(view); m; m = pattern.exec(view)) {
         const end = m.index + m[0].length;
         if (end >= view.length) break;
         const r = rowAt(end);
         const { start, end: rowEnd } = rows[r];
-        const prompt = (row: string) => ANY_PROMPT.test(row + ' ');
-        if (r !== rowAt(m.index) && prompt(text.slice(start, rowEnd))) {
+        if (r !== rowAt(m.index) && rows[r].prompt) {
           // Keep scanning from the new prompt so we also check the command on that row.
           pattern.lastIndex = Math.max(m.index + 1, starts[r]);
           continue;
@@ -245,7 +261,7 @@ export function maskSecrets(text: string): string {
         hideNamed(valueStart, r);
         if (pattern === NAMED_SECRET && m[0].trimEnd().endsWith(':') && valueStart === rowEnd && r + 1 < rows.length) {
           const next = rows[r + 1];
-          if (!prompt(text.slice(next.start, next.end))) hideNamed(next.start, r + 1);
+          if (!next.prompt) hideNamed(next.start, r + 1);
         }
         pattern.lastIndex = Math.max(end, starts[r] + rowEnd - start);
       }
@@ -253,6 +269,9 @@ export function maskSecrets(text: string): string {
     for (const pattern of SECRET_SHAPES) {
       for (const m of view.matchAll(pattern)) {
         const [from, to] = m.indices!.at(-1)!;
+        // A whitespace separator can reach the next line, where a new prompt is not a secret value.
+        const first = rowAt(from);
+        if (rows[first].prompt && first !== rowAt(m.index)) continue;
         hide(from, to);
       }
     }
@@ -274,7 +293,7 @@ export function maskSecrets(text: string): string {
 
 /** `user@host:~/dir$`, `~ %`, `❯`: a prompt with nothing typed after it. */
 function isEmptyPrompt(line: string): boolean {
-  return line.length <= 200 && /[$#%>❯\u203a➜]$/.test(line) && !/[$#%>❯\u203a➜]\s/.test(line);
+  return PROMPT_ROW.exec(line)?.[0] === line;
 }
 
 function cleanLines(raw: string): string[] {

@@ -61,6 +61,16 @@ describe('POST /api/sessions/:id/retitle', () => {
     return path;
   }
 
+  function makeCodexStore(): { workspace: string; rollouts: string } {
+    const workspace = mkdtempSync(join(tmpdir(), 'codeman-retitle-codex-'));
+    tempDirs.push(workspace);
+    const home = join(workspace, 'codex');
+    vi.stubEnv('CODEX_HOME', home);
+    const rollouts = join(home, 'sessions');
+    mkdirSync(rollouts, { recursive: true });
+    return { workspace, rollouts };
+  }
+
   function makeSession(props: { id: string; name: string; mode: string; workingDir?: string; isAdopted?: boolean }) {
     const session = createMockSession(props.id);
     session.name = props.name;
@@ -296,33 +306,10 @@ describe('POST /api/sessions/:id/retitle', () => {
     await app.close();
   });
 
-  it('returns 409 when a retitle is already running, transcript is missing, has no user prompt, or session closes', async () => {
+  it('returns 409 when a retitle is already running or the session closes while retitling', async () => {
     setRetitleEnabled(true);
     const { app, ctx } = await createHarness();
 
-    // Missing transcript
-    const noTr = makeSession({ id: 's-notr', name: 'w1-app', mode: 'claude' });
-    ctx.sessions.set('s-notr', noTr as never);
-    ctx.getTranscriptPath = () => null;
-    const missingRes = await app.inject({ method: 'POST', url: '/api/sessions/s-notr/retitle', payload: {} });
-    expect(missingRes.statusCode).toBe(409);
-
-    // Transcript with no user prompt
-    const emptyTr = makeTranscript([
-      {
-        type: 'assistant',
-        uuid: 'a1',
-        parentUuid: null,
-        message: { role: 'assistant', content: [{ type: 'text', text: 'ready' }] },
-      },
-    ]);
-    const noPrompt = makeSession({ id: 's-nop', name: 'w1-app', mode: 'claude' });
-    ctx.sessions.set('s-nop', noPrompt as never);
-    ctx.getTranscriptPath = () => emptyTr;
-    const noPromptRes = await app.inject({ method: 'POST', url: '/api/sessions/s-nop/retitle', payload: {} });
-    expect(noPromptRes.statusCode).toBe(409);
-
-    // Already in flight & session closed mid-request
     const validTr = makeTranscript([
       {
         type: 'user',
@@ -399,14 +386,9 @@ describe('POST /api/sessions/:id/retitle', () => {
     'reads an owned Codex rollout for %s and updates the tab only',
     async (mode) => {
       setRetitleEnabled(true);
-      const dir = mkdtempSync(join(tmpdir(), 'codeman-retitle-codex-'));
-      tempDirs.push(dir);
-      const codexHome = join(dir, 'codex');
-      vi.stubEnv('CODEX_HOME', codexHome);
-      const rolloutDir = join(codexHome, 'sessions', '2026', '12', '01');
-      mkdirSync(rolloutDir, { recursive: true });
+      const { workspace, rollouts } = makeCodexStore();
       const { app, ctx } = await createHarness();
-      const session = Object.assign(makeSession({ id: 's-cdx', name: 'w1-case', mode, workingDir: dir }), {
+      const session = Object.assign(makeSession({ id: 's-cdx', name: 'w1-case', mode, workingDir: workspace }), {
         createdAt: Date.now() - 1000,
       });
       ctx.sessions.set(session.id, session);
@@ -422,10 +404,10 @@ describe('POST /api/sessions/:id/retitle', () => {
       }
 
       const writeRollout = (id: string, originator: string, prompt: string) => {
-        const path = join(rolloutDir, 'rollout-' + id + '.jsonl');
+        const path = join(rollouts, 'rollout-' + id + '.jsonl');
         const original =
           [
-            { type: 'session_meta', payload: { id, cwd: dir, originator } },
+            { type: 'session_meta', payload: { id, cwd: workspace, originator } },
             { type: 'event_msg', payload: { type: 'user_message', message: prompt } },
             {
               type: 'response_item',
@@ -462,34 +444,107 @@ describe('POST /api/sessions/:id/retitle', () => {
     }
   );
 
-  it.each(['shell', 'claude', 'codex'])('uses masked pane text for %s without a transcript prompt', async (mode) => {
+  it.each([
+    ['a fresh tab', null, 'Welcome to Claude Code\nTry "refactor <filepath>"'],
+    ['an assistant-only transcript', [], 'Claude is ready'],
+    ['a slash-only session', ['/model opus'], '❯ /model opus\nSet model to Opus'],
+    [
+      'a !-only session',
+      ['<bash-input>cat ~/.pgpass</bash-input>', '<bash-stdout>orchard:5432:billing:bob:soft violet</bash-stdout>'],
+      '! cat ~/.pgpass\norchard:5432:billing:bob:soft violet',
+    ],
+  ])('returns 409 without capturing the Claude pane for %s', async (_, inputs, pane) => {
     setRetitleEnabled(true);
     const { app, ctx } = await createHarness();
-    const session = makeSession({ id: 's-fallback', name: 'w1-app', mode });
-    vi.stubEnv('CODEX_HOME', join(SETTINGS_PATH, '..', 'missing-codex-home'));
+    const session = makeSession({ id: 's-claude', name: 'w1-app', mode: 'claude' });
     ctx.sessions.set(session.id, session);
-    const captureTitleText = vi.fn(async () => ({
-      shellScreen: '$ export BUILD_PASSWORD="silk meadow violet"\n$ npm run build\n',
-      text: 'Compiling invoice templates\n',
-    }));
+    const transcript =
+      inputs &&
+      makeTranscript([
+        ...inputs.map((content, i) => ({ type: 'user', uuid: `u${i}`, message: { role: 'user', content } })),
+        { type: 'assistant', uuid: 'a1', message: { role: 'assistant', content: [{ type: 'text', text: 'Ready' }] } },
+      ]);
+    ctx.getTranscriptPath = () => transcript;
+    const captureTitleText = vi.fn(async () => ({ text: pane, shellScreen: null }));
     Object.assign(ctx.mux, { captureTitleText });
-    if (mode === 'claude') {
-      ctx.getTranscriptPath = () =>
-        makeTranscript([
-          { type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: 'Greetings' }] } },
-        ]);
-    }
-    const spy = vi.spyOn(retitleRunner, 'run').mockResolvedValue({ value: 'Build invoice templates', durationMs: 10 });
-    const res = await app.inject({ method: 'POST', url: '/api/sessions/s-fallback/retitle', payload: {} });
-    expect(res.statusCode).toBe(200);
-    expect(captureTitleText).toHaveBeenCalledWith(session.muxName);
-    const prompt = spy.mock.calls[0][1].prompt;
-    expect(prompt).toContain('{"terminal":"$ export BUILD_PASSWORD=[hidden]"}');
-    expect(prompt).toContain('{"terminal":"Compiling invoice templates"}');
-    expect(prompt).not.toMatch(/silk meadow violet|Greetings/);
-    expect(res.json().data.surfaces.native).toBe(mode === 'claude' ? 'updated' : 'unsupported');
+    const runner = vi.spyOn(retitleRunner, 'run').mockResolvedValue({ value: 'Thread topic', durationMs: 10 });
+
+    const res = await app.inject({ method: 'POST', url: '/api/sessions/s-claude/retitle', payload: {} });
+    expect(res.statusCode).toBe(409);
+    expect(res.json().errorCode).toBe(ApiErrorCode.CONFLICT);
+    expect(captureTitleText).not.toHaveBeenCalled();
+    expect(runner).not.toHaveBeenCalled();
+    expect(session.name).toBe('w1-app');
     await app.close();
   });
+
+  it('returns 409 without capturing the pane when an owned Codex rollout has no usable prompt', async () => {
+    setRetitleEnabled(true);
+    const { workspace, rollouts } = makeCodexStore();
+    const { app, ctx } = await createHarness();
+    const session = Object.assign(
+      makeSession({ id: 's-owned', name: 'w1-app', mode: 'codex', workingDir: workspace }),
+      {
+        createdAt: Date.now() - 1000,
+      }
+    );
+    ctx.sessions.set(session.id, session);
+    const id = '11111111-1111-4111-8111-111111111111';
+    writeFileSync(
+      join(rollouts, `rollout-${id}.jsonl`),
+      JSON.stringify({ type: 'session_meta', payload: { id, cwd: workspace, originator: 'codeman_s-owned' } }) + '\n'
+    );
+    const captureTitleText = vi.fn(async () => ({ text: 'Welcome to Codex', shellScreen: null }));
+    Object.assign(ctx.mux, { captureTitleText });
+    const runner = vi.spyOn(retitleRunner, 'run').mockResolvedValue({ value: 'Thread topic', durationMs: 10 });
+
+    const res = await app.inject({ method: 'POST', url: '/api/sessions/s-owned/retitle', payload: {} });
+    expect(res.statusCode).toBe(409);
+    expect(res.json().errorCode).toBe(ApiErrorCode.CONFLICT);
+    expect(captureTitleText).not.toHaveBeenCalled();
+    expect(runner).not.toHaveBeenCalled();
+    expect(session.name).toBe('w1-app');
+    await app.close();
+  });
+
+  it.each(['shell', 'codex'])(
+    'uses masked pane text for %s when no transcript ownership is established',
+    async (mode) => {
+      setRetitleEnabled(true);
+      const { app, ctx } = await createHarness();
+      const { workspace, rollouts } = makeCodexStore();
+      const session = Object.assign(makeSession({ id: 's-fallback', name: 'w1-app', mode, workingDir: workspace }), {
+        createdAt: Date.now() - 1000,
+      });
+      ctx.sessions.set(session.id, session);
+      const id = '22222222-2222-4222-8222-222222222222';
+      const unrelated = [
+        { type: 'session_meta', payload: { id, cwd: workspace, originator: 'codeman_another-pane' } },
+        { type: 'event_msg', payload: { type: 'user_message', message: 'Unrelated conversation' } },
+      ];
+      writeFileSync(
+        join(rollouts, `rollout-${id}.jsonl`),
+        unrelated.map((line) => JSON.stringify(line)).join('\n') + '\n'
+      );
+      const captureTitleText = vi.fn(async () => ({
+        shellScreen: '$ export BUILD_PASSWORD="silk meadow violet"\n$ npm run build\n',
+        text: 'Compiling invoice templates\n',
+      }));
+      Object.assign(ctx.mux, { captureTitleText });
+      const spy = vi
+        .spyOn(retitleRunner, 'run')
+        .mockResolvedValue({ value: 'Build invoice templates', durationMs: 10 });
+      const res = await app.inject({ method: 'POST', url: '/api/sessions/s-fallback/retitle', payload: {} });
+      expect(res.statusCode).toBe(200);
+      expect(captureTitleText).toHaveBeenCalledWith(session.muxName);
+      const prompt = spy.mock.calls[0][1].prompt;
+      expect(prompt).toContain('{"terminal":"$ export BUILD_PASSWORD=[hidden]"}');
+      expect(prompt).toContain('{"terminal":"Compiling invoice templates"}');
+      expect(prompt).not.toMatch(/silk meadow violet|Unrelated conversation/);
+      expect(res.json().data.surfaces.native).toBe('unsupported');
+      await app.close();
+    }
+  );
 
   it.each(['remote', 'docker'] as const)('rejects model-written retitle on %s sessions', async (location) => {
     setRetitleEnabled(true);
