@@ -64,10 +64,10 @@ function isUsableShell(candidate: string): boolean {
  * Every candidate must be an absolute path to an executable that is not a
  * nologin-style stub. Always returns a non-empty string.
  */
-export function resolveLocalShell(): string {
+export function resolveLocalShell(preferred: string | undefined = process.env.SHELL): string {
   const candidates: string[] = [];
 
-  const envShell = process.env.SHELL?.trim();
+  const envShell = preferred?.trim();
   if (envShell) candidates.push(envShell);
 
   try {

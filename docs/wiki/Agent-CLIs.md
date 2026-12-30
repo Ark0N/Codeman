@@ -46,11 +46,13 @@ codeman doctor --json
 
 If a CLI is installed but a Run button for it never appears:
 
-1. Check `which <cli>` in a plain login shell, not just your interactive one.
-2. If Codeman runs as a service, remember that launchd hands a job
+1. Run `codeman doctor`. When it finds an installed CLI the service cannot resolve, the
+   `problem:` line gives its path and the `install:` line explains how to make it available.
+2. Check `which <cli>` in a plain login shell.
+3. If Codeman runs as a service, remember that launchd hands a job
    `/usr/bin:/bin:/usr/sbin:/sbin`. `codeman service install` bakes your PATH into the unit
    precisely to avoid this; a hand-written plist or unit will not.
-3. Restart the server after installing a new CLI.
+4. Restart the server after installing a new CLI.
 
 `pi`, `grok`, `omp`, `copilot`, `dsh` and `jcode` are additionally identity-probed rather than trusted by name:
 `pi` and `omp` are generic enough that something else on your PATH may answer to them,
