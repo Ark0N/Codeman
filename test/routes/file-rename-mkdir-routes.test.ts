@@ -28,6 +28,9 @@ import {
 import { homedir, tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import fsp from 'node:fs/promises';
+import { EventEmitter } from 'node:events';
+import { ImageWatcher } from '../../src/image-watcher.js';
+import { _resetUserFileNotes } from '../../src/user-file-notes.js';
 import { createRouteTestHarness, type RouteTestHarness } from './_route-test-utils.js';
 import {
   registerFileRoutes,
@@ -35,6 +38,7 @@ import {
   FILES_PANEL_MANAGE_DISABLED_MESSAGE,
 } from '../../src/web/routes/file-routes.js';
 import { SETTINGS_PATH } from '../../src/web/route-helpers.js';
+import { MAX_STALLED_PATH_PROBES } from '../../src/config/path-probe.js';
 import { caseSessionSettled, noteCaseSessionStarting, withCaseLock } from '../../src/case-rename.js';
 import { createMockSession } from '../mocks/index.js';
 
@@ -64,6 +68,7 @@ describe('Files panel rename and new folder (real fs)', () => {
 
   beforeEach(async () => {
     _resetFileManagerRateBuckets();
+    _resetUserFileNotes();
     harness = await createRouteTestHarness(registerFileRoutes);
     base = realpathSync(mkdtempSync(join(tmpdir(), 'codeman-fileops-')));
     workDir = join(base, 'ws');
@@ -74,6 +79,7 @@ describe('Files panel rename and new folder (real fs)', () => {
   });
 
   afterEach(async () => {
+    _resetUserFileNotes();
     await harness.app.close();
     rmSync(base, { recursive: true, force: true });
     rmSync(SETTINGS_PATH, { force: true });
@@ -826,6 +832,29 @@ describe('Files panel rename and new folder (real fs)', () => {
       expect(existsSync(join(workDir, 'mounts', 'nas'))).toBe(true);
     });
 
+    it('probes session folders one at a time, so dead mounts cannot take every threadpool worker', async () => {
+      const dead = Array.from({ length: 6 }, (_, i) => join(outsideDir, `nas-${i}`));
+      dead.forEach((dir, i) => {
+        mkdirSync(dir);
+        addSession(`nas-${i}`, { workingDir: dir });
+      });
+      mkdirSync(join(workDir, 'proj'));
+      const realStat = fsp.stat.bind(fsp) as (...a: unknown[]) => Promise<unknown>;
+      const started: string[] = [];
+      vi.spyOn(fsp, 'stat').mockImplementation(((...args: unknown[]) => {
+        const path = resolve(String(args[0]));
+        if (!dead.includes(path)) return realStat(...args);
+        started.push(path);
+        return new Promise((done) => released.push(() => done(path)));
+      }) as never);
+
+      const res = await answersWithin(rename('proj', 'renamed'), 15_000);
+
+      expect(res.statusCode).toBe(200);
+      expect(started.length).toBeGreaterThan(0);
+      expect(started.length).toBeLessThanOrEqual(MAX_STALLED_PATH_PROBES);
+    });
+
     it("skips a remote or Docker session's CLAUDE_CONFIG_DIR, which is not a folder on this host", async () => {
       for (const name of ['remote-claude', 'docker-claude']) mkdirSync(join(workDir, name));
       addSession('remote', {
@@ -928,6 +957,42 @@ describe('Files panel rename and new folder (real fs)', () => {
       });
     });
 
+    describe('image watcher integration', () => {
+      async function announced(dir: string, files: string[]): Promise<string[]> {
+        const watcher = new ImageWatcher();
+        const names: string[] = [];
+        watcher.on('attachment:detected', (event: { fileName: string }) => names.push(event.fileName));
+        watcher.on('image:detected', (event: { fileName: string }) => names.push(event.fileName));
+        watcher.watchSession('s', dir);
+        try {
+          const chokidar = (watcher as unknown as { sessionWatchers: Map<string, EventEmitter> }).sessionWatchers.get(
+            's'
+          );
+          for (const file of files) chokidar?.emit('add', join(dir, file));
+          await new Promise((done) => setTimeout(done, 400));
+          return names.sort();
+        } finally {
+          watcher.stop();
+        }
+      }
+
+      it('skips a renamed file under its new name while emitting an agent file beside it', async () => {
+        writeFileSync(join(workDir, 'draft.txt'), 'bytes');
+        expect((await rename('draft.txt', 'chosen.png')).statusCode).toBe(200);
+        writeFileSync(join(workDir, 'agent.png'), 'bytes');
+
+        expect(await announced(workDir, ['chosen.png', 'agent.png'])).toEqual(['agent.png']);
+      });
+
+      it('emits a renamed file again once modified in place afterwards', async () => {
+        writeFileSync(join(workDir, 'a.png'), 'original');
+        expect((await rename('a.png', 'b.png')).statusCode).toBe(200);
+        writeFileSync(join(workDir, 'b.png'), 'rewritten by agent');
+
+        expect(await announced(workDir, ['b.png'])).toEqual(['b.png']);
+      });
+    });
+
     describe('multi-user mode', () => {
       let prevMultiUser: string | undefined;
 
@@ -958,6 +1023,154 @@ describe('Files panel rename and new folder (real fs)', () => {
           expect((await mkdir(undefined, 'alice-folder')).statusCode).toBe(200);
         } finally {
           await bob.app.close();
+        }
+      });
+    });
+  });
+
+  describe('case-folded protected dir and symlinked session guards', () => {
+    it('refuses renaming a protected data or config dir requested in a different letter case', async () => {
+      const home = homedir();
+      const prevDataDir = process.env.CODEMAN_DATA_DIR;
+      const realDataDir = join(home, '.codeman');
+      const altDataDir = join(home, '.CODEMAN');
+      mkdirSync(realDataDir, { recursive: true });
+      mkdirSync(altDataDir, { recursive: true });
+      process.env.CODEMAN_DATA_DIR = realDataDir;
+      harness.ctx._session.workingDir = home;
+      try {
+        const res = await rename('.CODEMAN', 'moved-codeman');
+        expect(res.statusCode).toBe(409);
+        expect(existsSync(altDataDir)).toBe(true);
+      } finally {
+        if (prevDataDir === undefined) delete process.env.CODEMAN_DATA_DIR;
+        else process.env.CODEMAN_DATA_DIR = prevDataDir;
+      }
+    });
+
+    it('refuses renaming a folder when a live session was opened through a symlink to it', async () => {
+      const realProj = join(workDir, 'real-proj');
+      const linkProj = join(workDir, 'link-proj');
+      mkdirSync(realProj);
+      symlinkSync(realProj, linkProj);
+      const other = createMockSession('sym-session');
+      Object.assign(other, { name: 'sym', workingDir: linkProj });
+      harness.ctx.sessions.set(other.id, other);
+      try {
+        const res = await rename('real-proj', 'renamed-proj');
+        expect(res.statusCode).toBe(409);
+        expect(existsSync(realProj)).toBe(true);
+      } finally {
+        harness.ctx.sessions.delete(other.id);
+      }
+    });
+
+    it('refuses renaming a folder when a live session or case lock holds it in another letter case', async () => {
+      const upper = join(workDir, 'Project');
+      const lower = join(workDir, 'project');
+      mkdirSync(upper);
+
+      const other = createMockSession('case-session');
+      Object.assign(other, { name: 'case', workingDir: lower });
+      harness.ctx.sessions.set(other.id, other);
+      try {
+        const res = await rename('Project', 'Project2');
+        expect(res.statusCode).toBe(409);
+        expect(existsSync(upper)).toBe(true);
+      } finally {
+        harness.ctx.sessions.delete(other.id);
+      }
+
+      const lockRes = await withCaseLock(lower, join(workDir, 'project-new'), () => rename('Project', 'Project2'));
+      expect(lockRes.statusCode).toBe(409);
+      expect(existsSync(upper)).toBe(true);
+
+      const token = {};
+      noteCaseSessionStarting(token, lower);
+      try {
+        const startRes = await rename('Project', 'Project2');
+        expect(startRes.statusCode).toBe(409);
+        expect(existsSync(upper)).toBe(true);
+      } finally {
+        caseSessionSettled(token);
+      }
+    });
+
+    it('refuses under a case lock on a parent folder, or on a child, in another letter case', async () => {
+      mkdirSync(join(workDir, 'Outer', 'Inner'), { recursive: true });
+
+      await withCaseLock(join(workDir, 'outer'), join(workDir, 'outer-new'), async () => {
+        expect((await rename('Outer/Inner', 'x')).statusCode).toBe(409);
+      });
+      await withCaseLock(join(workDir, 'outer', 'inner'), join(workDir, 'outer', 'inner-new'), async () => {
+        expect((await rename('Outer', 'x')).statusCode).toBe(409);
+      });
+
+      expect(readdirSync(join(workDir, 'Outer'))).toEqual(['Inner']);
+    });
+
+    describe('what changes while the real path of a session folder is being read', () => {
+      /** Run `during` inside the first `realpath` of another session's folder, then let it answer. */
+      const renameWhile = async (during: () => void) => {
+        const slow = join(outsideDir, 'slow');
+        mkdirSync(slow);
+        mkdirSync(join(workDir, 'proj'));
+        const other = createMockSession('slow-session');
+        Object.assign(other, { name: 'slow', workingDir: slow });
+        harness.ctx.sessions.set(other.id, other);
+        const realpath = fsp.realpath.bind(fsp) as (...a: unknown[]) => Promise<unknown>;
+        let ran = 0;
+        const spy = vi.spyOn(fsp, 'realpath').mockImplementation((async (...args: unknown[]) => {
+          if (resolve(String(args[0])) === slow && ran++ === 0) during();
+          return realpath(...args);
+        }) as never);
+        try {
+          const res = await rename('proj', 'moved');
+          expect(ran).toBeGreaterThan(0);
+          return res;
+        } finally {
+          spy.mockRestore();
+        }
+      };
+
+      it('sees a session that opens through a symlink meanwhile', async () => {
+        const link = join(outsideDir, 'link');
+        const res = await renameWhile(() => {
+          symlinkSync(join(workDir, 'proj'), link);
+          const late = createMockSession('late-session');
+          Object.assign(late, { name: 'late-tab', workingDir: link });
+          harness.ctx.sessions.set(late.id, late);
+        });
+
+        expect(res.statusCode).toBe(409);
+        expect(res.json().error).toContain('late-tab');
+        expect(existsSync(join(workDir, 'proj'))).toBe(true);
+      });
+
+      it('sees a session that starts in the folder meanwhile', async () => {
+        const marker = {};
+        try {
+          const res = await renameWhile(() => noteCaseSessionStarting(marker, join(workDir, 'proj')));
+          expect(res.statusCode).toBe(409);
+          expect(existsSync(join(workDir, 'proj'))).toBe(true);
+        } finally {
+          caseSessionSettled(marker);
+        }
+      });
+
+      it('sees a case rename that takes a folder inside it meanwhile', async () => {
+        let letGo = () => {};
+        const held = new Promise<void>((done) => (letGo = done));
+        let lock: Promise<void> | undefined;
+        try {
+          const res = await renameWhile(() => {
+            lock = withCaseLock(join(workDir, 'proj', 'a'), join(workDir, 'proj', 'b'), () => held);
+          });
+          expect(res.statusCode).toBe(409);
+          expect(existsSync(join(workDir, 'proj'))).toBe(true);
+        } finally {
+          letGo();
+          await lock;
         }
       });
     });

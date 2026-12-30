@@ -648,6 +648,340 @@ describe('host-absolute Markdown links', () => {
   });
 });
 
+describe('Markdown preview :line suffixes and trailing-slash folder links', () => {
+  const rebase = (
+    html: string,
+    opts: {
+      sessionId?: string;
+      filePath?: string;
+      attachmentId?: string | null;
+      sessions?: Array<[string, Record<string, unknown>]>;
+      external?: (p: string) => boolean;
+      outsideWt?: (p: string) => boolean;
+    } = {}
+  ) => {
+    const { app } = loadApp();
+    for (const [id, data] of opts.sessions ?? [['s1', { workingDir: '/srv/repo' }]]) app.sessions.set(id, data);
+    if (opts.external) app._isExternalPreviewPath = opts.external;
+    if (opts.outsideWt) app._isOutsideWorktreePath = opts.outsideWt;
+    const root = document.createElement('div');
+    root.innerHTML = html;
+    app._rebaseFilePreviewMarkdownRefs(root, {
+      sessionId: opts.sessionId ?? 's1',
+      filePath: opts.filePath ?? 'docs/README.md',
+      attachmentId: opts.attachmentId ?? null,
+    });
+    return root;
+  };
+
+  it('strips :line and :line:col suffixes before decoding across workspace, root-relative, and host paths', () => {
+    const root = rebase(
+      [
+        '<a href="src/app.ts:42">a</a>',
+        '<a href="src/app.ts:42:7">b</a>',
+        '<a href="../other.ts:10:2#heading?raw=1">c</a>',
+        '<a href="/docs/guide.md:12">d</a>',
+        '<a href="/tmp/out/note.md:42:7">e</a>',
+        '<a href="/srv/repo/src/index.ts:1:1">f</a>',
+        '<a href="my%20file.ts:42:7">g</a>',
+        '<a href="dir/a%3A42:7">h</a>',
+        '<a href="dir/a%3A42">i</a>',
+        '<a href="./file.ts:foo">j</a>',
+        '<a href="src/file.ts:L42">k</a>',
+        '<img src="img/chart:12" alt="chart">',
+      ].join(''),
+      { external: (p) => p.startsWith('/tmp/') }
+    );
+    const links = Array.from(root.querySelectorAll<HTMLAnchorElement>('a.rv-path'));
+    expect(links.map((a) => [a.dataset.path, a.dataset.folder, a.dataset.fallbackPath])).toEqual([
+      ['docs/src/app.ts', undefined, undefined],
+      ['docs/src/app.ts', undefined, undefined],
+      ['other.ts', undefined, undefined],
+      ['docs/guide.md', undefined, undefined],
+      ['/tmp/out/note.md', undefined, 'tmp/out/note.md'],
+      ['/srv/repo/src/index.ts', undefined, undefined],
+      ['docs/my file.ts', undefined, undefined],
+      ['docs/dir/a:42', undefined, undefined],
+      ['docs/dir/a:42', undefined, undefined],
+      ['docs/file.ts:foo', undefined, undefined],
+      ['docs/src/file.ts:L42', undefined, undefined],
+    ]);
+    // Images do not strip :line suffixes.
+    expect(root.querySelector('img')!.getAttribute('src')).toBe(
+      `/api/sessions/s1/file-raw?path=${encodeURIComponent('docs/img/chart:12')}`
+    );
+  });
+
+  it('unwraps bare :line and ?query links that leave no path and leaves external URLs untouched', () => {
+    const root = rebase(
+      '<a href=":42">bareLine</a>' +
+        '<a href=":42:7">bareLineCol</a>' +
+        '<a href="?tab=1">bareQuery</a>' +
+        '<a href="https://example.com:8443/a:42">https</a>' +
+        '<a href="http://localhost:3000/dir/">port</a>' +
+        '<a href="C:/Users/alice/file.ts:42">win</a>' +
+        '<a href="tel:1234">tel</a>' +
+        '<a href="README.md:42">schemeShaped</a>' +
+        '<a href="//cdn.example.com/dir/">proto</a>'
+    );
+    expect(root.querySelectorAll('a.rv-path')).toHaveLength(0);
+    expect(root.querySelector('a[href=":42"]')).toBeNull();
+    expect(root.querySelector('a[href="?tab=1"]')).toBeNull();
+    expect(root.textContent).toContain('bareLinebareLineColbareQuery');
+    expect(root.querySelector('a[href="https://example.com:8443/a:42"]')).not.toBeNull();
+    expect(root.querySelector('a[href="http://localhost:3000/dir/"]')).not.toBeNull();
+    expect(root.querySelector('a[href="C:/Users/alice/file.ts:42"]')).not.toBeNull();
+    expect(root.querySelector('a[href="tel:1234"]')).not.toBeNull();
+    expect(root.querySelector('a[href="README.md:42"]')).not.toBeNull();
+    expect(root.querySelector('a[href="//cdn.example.com/dir/"]')).not.toBeNull();
+  });
+
+  it('marks trailing-slash folder links with dataset.folder and absolute paths for openFolderGrid', () => {
+    const root = rebase(
+      [
+        '<a href="sub/">rel</a>',
+        '<a href="../docs/">up</a>',
+        '<a href="./">cur</a>',
+        '<a href="../">parent</a>',
+        '<a href="/">root</a>',
+        '<a href="/data/">data</a>',
+        '<a href="/data/sub/">dataSub</a>',
+        '<a href="/tmp/out/">host</a>',
+        '<a href="/mnt/c/work/My%20Clips/#top">spaced</a>',
+        '<a href="src/dir:42/">colonDir</a>',
+        '<a href="dir/:42">dirLine</a>',
+        '<a href="dir%2F">encSlash</a>',
+        '<a href="/tmp/out/Makefile">extless</a>',
+      ].join(''),
+      { external: (p) => p.startsWith('/data/') || p.startsWith('/tmp/') || p.startsWith('/mnt/') }
+    );
+    const links = Array.from(root.querySelectorAll<HTMLAnchorElement>('a.rv-path'));
+    expect(links.map((a) => [a.dataset.path, a.dataset.folder, a.dataset.fallbackPath])).toEqual([
+      ['/srv/repo/docs/sub', '1', undefined],
+      ['/srv/repo/docs', '1', undefined],
+      ['/srv/repo/docs', '1', undefined],
+      ['/srv/repo', '1', undefined],
+      ['/srv/repo', '1', undefined],
+      ['/srv/repo/data', '1', undefined],
+      ['/data/sub', '1', undefined],
+      ['/tmp/out', '1', undefined],
+      ['/mnt/c/work/My Clips', '1', undefined],
+      ['/srv/repo/docs/src/dir:42', '1', undefined],
+      ['/srv/repo/docs/dir', '1', undefined],
+      ['/srv/repo/docs/dir', '1', undefined],
+      ['/tmp/out/Makefile', undefined, 'tmp/out/Makefile'],
+    ]);
+  });
+
+  it('handles root-level documents, exact workspace roots, outside worktrees, missing/root workingDir, and bare attachments', () => {
+    const fromRoot = rebase('<a href="./">root</a><a href="docs/">docs</a>', { filePath: 'README.md' });
+    expect(Array.from(fromRoot.querySelectorAll('a.rv-path')).map((a) => [a.dataset.path, a.dataset.folder])).toEqual([
+      ['/srv/repo', '1'],
+      ['/srv/repo/docs', '1'],
+    ]);
+
+    const exactWs = rebase('<a href="/app/project/">ws</a><a href="/app/project-other/">other</a>', {
+      sessions: [['s1', { workingDir: '/app/project' }]],
+    });
+    expect(Array.from(exactWs.querySelectorAll('a.rv-path')).map((a) => [a.dataset.path, a.dataset.folder])).toEqual([
+      ['/app/project', '1'],
+      ['/app/project/app/project-other', '1'],
+    ]);
+
+    const wt = rebase('<a href="/sub/">wtRoot</a><a href="../other/">wtUp</a><a href="/">wtTop</a>', {
+      sessionId: 's-wt',
+      filePath: '/wt/feat/docs/README.md',
+      sessions: [['s-wt', { workingDir: '/srv/repo', outsideWorktree: { outside: true, path: '/wt/feat' } }]],
+      outsideWt: (p) => p.startsWith('/wt/feat/'),
+    });
+    expect(Array.from(wt.querySelectorAll('a.rv-path')).map((a) => [a.dataset.path, a.dataset.folder])).toEqual([
+      ['/wt/feat/sub', '1'],
+      ['/wt/feat/other', '1'],
+      ['/wt/feat', '1'],
+    ]);
+
+    const noWd = rebase('<a href="sub/">sub</a><a href="/tmp/">bare</a>', { sessions: [['s1', {}]] });
+    expect(Array.from(noWd.querySelectorAll('a.rv-path')).map((a) => [a.dataset.path, a.dataset.folder])).toEqual([
+      ['docs/sub', undefined],
+      ['tmp', undefined],
+    ]);
+
+    const slashWd = rebase('<a href="/tmp/">bare</a>', { sessions: [['s1', { workingDir: '/' }]] });
+    const slashLink = slashWd.querySelector<HTMLAnchorElement>('a.rv-path')!;
+    expect([slashLink.dataset.path, slashLink.dataset.folder]).toEqual(['tmp', undefined]);
+
+    const traversal = rebase('<a href="/mnt/c/%2e%2e/%2e%2e/etc/">t1</a><a href="/tmp/../">t2</a>');
+    expect(Array.from(traversal.querySelectorAll('a.rv-path')).map((a) => [a.dataset.path, a.dataset.folder])).toEqual([
+      ['/srv/repo/etc', '1'],
+      ['/srv/repo', '1'],
+    ]);
+
+    const bare = rebase('<a href="sub/">sub</a><a href="src/a.ts:42">line</a>', {
+      filePath: 'README.md',
+      attachmentId: 'att-1',
+    });
+    expect(bare.querySelectorAll('a.rv-path')).toHaveLength(0);
+    expect(bare.textContent).toBe('subline');
+  });
+
+  it('routes clicked :line and trailing-slash folder links through the shipping click delegate', async () => {
+    const loadCommonJs = <T>(name: string): T => {
+      const mod = { exports: {} as T };
+      vm.runInNewContext(publicFile(name), { module: mod, exports: mod.exports, window: dom.window });
+      return mod.exports;
+    };
+    const folderCalls: string[] = [];
+    const folderFailures = new Set<string>();
+    let slowListing: Promise<void> | null = null;
+    const fetchMock = vi.fn(async (url: string, init?: { body?: string }) => {
+      if (url.endsWith('/folders')) {
+        const folderPath = JSON.parse(init?.body || '{}').path as string;
+        folderCalls.push(folderPath);
+        if (slowListing) await slowListing;
+        if (folderFailures.has(folderPath)) {
+          return {
+            ok: false,
+            status: 404,
+            json: async () => ({ success: false, error: 'Folder not found' }),
+            text: async () => '',
+          };
+        }
+        return jsonResponse({
+          success: true,
+          data: {
+            folderId: 'fld_1',
+            path: folderPath,
+            files: [{ name: 'a.md', extension: 'md', attachmentType: 'text', size: 12, mtimeMs: 1 }],
+            folders: [],
+            truncated: false,
+          },
+        });
+      }
+      const path = decodeURIComponent(new URL(url, 'http://x').searchParams.get('path') || '');
+      const content =
+        path === 'docs/README.md' ? 'Open [note](./note.md:12:3), [sub](sub/), and [out](/tmp/out/).\n' : '# Note\n';
+      return jsonResponse({
+        success: true,
+        data: { content, totalLines: 1, size: content.length, truncated: false, extension: 'md' },
+      });
+    });
+    const createDOMPurify = loadCommonJs<(win: unknown) => unknown>('vendor/dompurify.min.js');
+    const { createMarkdownSanitizer } = loadCommonJs<{ createMarkdownSanitizer: (dp: unknown) => unknown }>(
+      'sanitize-html.js'
+    );
+    const context = vm.createContext({
+      console: { ...console, warn: vi.fn(), error: vi.fn() },
+      performance,
+      setInterval: vi.fn(),
+      clearInterval: vi.fn(),
+      setTimeout,
+      clearTimeout,
+      requestAnimationFrame: vi.fn(),
+      HTMLCanvasElement: class HTMLCanvasElement {},
+      CodemanBase: { url: (p: string) => p },
+      document,
+      NodeFilter: dom.window.NodeFilter,
+      localStorage: { length: 0, key: vi.fn(), getItem: () => null, setItem: vi.fn(), removeItem: vi.fn() },
+      window: {
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+        sanitizeMarkdownHtml: createMarkdownSanitizer(createDOMPurify(dom.window)),
+      },
+      marked: loadCommonJs('vendor/marked.min.js'),
+      MobileDetection: {},
+      confirm: () => true,
+      fetch: fetchMock,
+    });
+    vm.runInContext(
+      `${constantsJs}\n${publicFile('app.js')}\n${panelsJs}\nglobalThis.__CodemanApp = CodemanApp;`,
+      context,
+      { filename: 'app.js' }
+    );
+    const CodemanApp = (context as { __CodemanApp: { prototype: object } }).__CodemanApp;
+    mountPreviewDom();
+    document.body.insertAdjacentHTML(
+      'beforeend',
+      `<div id="folderGridOverlay">
+        <span id="folderGridTitle"></span>
+        <button id="folderGridUpBtn"></button>
+        <div id="folderGridFolders"></div>
+        <div id="folderGridBody"></div>
+        <div id="folderGridFooter"></div>
+      </div>`
+    );
+    const shipped = Object.create(CodemanApp.prototype) as Record<string, any>;
+    shipped.$ = (id: string) => document.getElementById(id);
+    shipped.sessions = new Map([['s1', { workingDir: '/home/alice/repo' }]]);
+    shipped.filePreviewContent = '';
+    shipped.formatFileSize = (n: number) => `${n} B`;
+    shipped.showToast = vi.fn();
+    shipped._resetFilePreviewEdit = () => {};
+    shipped._recordFilePreviewHistory = () => {};
+    shipped._bindFilePreviewChrome = () => {};
+    shipped._applyFilePreviewExpanded = () => {};
+    shipped._updateFolderPreviewNav = () => {};
+    shipped._updateFilePreviewHistoryNav = () => {};
+
+    const previewOverlay = document.getElementById('filePreviewOverlay')!;
+    const gridOverlay = document.getElementById('folderGridOverlay')!;
+    const gridTitle = document.getElementById('folderGridTitle')!;
+    const byText = (label: string) =>
+      Array.from(document.querySelectorAll<HTMLAnchorElement>('#filePreviewBody a.rv-path')).find(
+        (a) => a.textContent === label
+      )!;
+
+    await shipped.openFilePreview('docs/README.md', 's1');
+    expect(previewOverlay.classList.contains('visible')).toBe(true);
+
+    // Dashboard: opening a folder link shows the grid and closes the preview underneath.
+    byText('sub').dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true, cancelable: true }));
+    await vi.waitFor(() => expect(gridOverlay.classList.contains('visible')).toBe(true));
+    expect(previewOverlay.classList.contains('visible')).toBe(false);
+    expect(gridTitle.textContent).toBe('/home/alice/repo/docs/sub');
+
+    // Failed folder listing: preview stays open and an error toast is shown.
+    shipped.closeFolderGrid();
+    await shipped.openFilePreview('docs/README.md', 's1');
+    expect(previewOverlay.classList.contains('visible')).toBe(true);
+    folderFailures.add('/home/alice/repo/docs/sub');
+    byText('sub').dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true, cancelable: true }));
+    await vi.waitFor(() => expect(shipped.showToast).toHaveBeenCalled());
+    expect(previewOverlay.classList.contains('visible')).toBe(true);
+    expect(gridOverlay.classList.contains('visible')).toBe(false);
+    expect(shipped.showToast).toHaveBeenCalledWith(expect.stringContaining('Folder not found'), 'error');
+
+    // Slow listing: a file opened while it loads is newer than the click, so it stays open.
+    folderFailures.clear();
+    let answer = () => {};
+    slowListing = new Promise((done) => (answer = done));
+    byText('sub').dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true, cancelable: true }));
+    await shipped.openFilePreview('docs/newer.md', 's1');
+    answer();
+    await vi.waitFor(() => expect(gridOverlay.classList.contains('visible')).toBe(true));
+    expect(previewOverlay.classList.contains('visible')).toBe(true);
+    expect(document.getElementById('filePreviewBody')!.textContent).toContain('Note');
+    slowListing = null;
+    shipped.closeFolderGrid();
+    await shipped.openFilePreview('docs/README.md', 's1');
+
+    // File preview tab: the preview stays open while the grid opens over it.
+    shipped.isFilePreviewPage = true;
+    byText('out').dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true, cancelable: true }));
+    await vi.waitFor(() => expect(gridOverlay.classList.contains('visible')).toBe(true));
+    expect(previewOverlay.classList.contains('visible')).toBe(true);
+    expect(gridTitle.textContent).toBe('/tmp/out');
+
+    const sub = '/home/alice/repo/docs/sub';
+    expect(folderCalls).toEqual([sub, sub, sub, '/tmp/out']);
+
+    shipped.isFilePreviewPage = false;
+    byText('note').dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true, cancelable: true }));
+    await new Promise((r) => setTimeout(r, 20));
+    expect(fetchMock.mock.calls.some(([url]) => url.includes('/file-content?path=docs%2Fnote.md'))).toBe(true);
+    expect(fetchMock.mock.calls.some(([url]) => url.includes('12'))).toBe(false);
+  });
+});
+
 describe('FILE_PREVIEW_EXTENSIONS', () => {
   it('routes avif, ico and markdown paths to the viewer and leaves other text with the tail viewer', () => {
     const { exts } = loadApp();

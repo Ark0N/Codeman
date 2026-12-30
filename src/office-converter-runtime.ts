@@ -139,7 +139,16 @@ export function runOfficeConverter(
     const ownGroup = process.platform !== 'win32';
     let child: ChildProcess;
     try {
-      child = spawn(bin, [...args], { stdio: ['ignore', 'ignore', 'pipe'], detached: ownGroup });
+      child = spawn(bin, [...args], {
+        stdio: ['ignore', 'ignore', 'pipe'],
+        detached: ownGroup,
+        // Opening a .docx makes LibreOffice ask CUPS for printers, which a PDF conversion does not need.
+        // Where nothing answers port 631 and nothing refuses it either (WSL2), that wait is 30 s per file.
+        // SAL_DISABLE_CUPS is worse when lpstat is installed because LibreOffice falls back to `lpstat -s`
+        // (92 s). Pointing CUPS_SERVER at a nonexistent socket fails both lookups at once, and it overrides
+        // any operator CUPS_SERVER because a print server setting says nothing about headless previews.
+        env: { ...process.env, CUPS_SERVER: '/nonexistent/cups.sock' },
+      });
     } catch (err) {
       resolve({ stderr: '', error: err instanceof Error ? err.message : String(err) });
       return;

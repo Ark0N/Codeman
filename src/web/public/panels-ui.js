@@ -4306,9 +4306,11 @@ Object.assign(CodemanApp.prototype, {
     if (!overlay) return;
     const terminalWrap = this.$('terminalContainer')?.closest('.terminal-wrap');
     // Docking is one of the Codex files extras (_codexFilePreviewsEnabled, app.js): with the
-    // setting off a preview only ever floats. Undocking is always allowed.
+    // setting off a preview only ever floats. So does one in a pop-out that gave its session back,
+    // where "Session moved" covers the page. Undocking is always allowed.
     dock = Boolean(
       dock &&
+        !this._soloReleased &&
         this._codexFilePreviewsEnabled?.() &&
         terminalWrap?.parentElement?.matches('.main:not(.tiles-active, .webview-active)') &&
         window.matchMedia?.('(min-width: 1180px)').matches
@@ -4349,6 +4351,7 @@ Object.assign(CodemanApp.prototype, {
   _maybeCloseDockedFilePreviewOnEscape(event) {
     const overlay = this.$('filePreviewOverlay');
     if (!this._isFilePreviewDocked() || !overlay?.classList.contains('visible') || !overlay.contains(event.target)) return false;
+    this._filePreviewEscapeEvent = event;
     event.preventDefault();
     event.stopPropagation();
     this.closeFilePreview();
@@ -4785,6 +4788,9 @@ Object.assign(CodemanApp.prototype, {
     this._bindFolderGridKeys();
     // Two quick opens (a chip, then its parent): only the newer one may render.
     const load = (this._folderGridLoad = (this._folderGridLoad || 0) + 1);
+    // The preview this click may have come from. One opened while the listing loads is newer
+    // than the click, so the grid must not close it.
+    const previewLoad = this._filePreviewLoad;
     let result = null;
     let status = 0;
     try {
@@ -4810,6 +4816,12 @@ Object.assign(CodemanApp.prototype, {
       this.showToast(`Cannot open folder ${folderPath}: ${reason}`, 'error');
       return;
     }
+    if (
+      !this.isFilePreviewPage &&
+      previewLoad === this._filePreviewLoad &&
+      this.$('filePreviewOverlay')?.classList.contains('visible')
+    )
+      this.closeFilePreview();
     this.folderGrid = { sessionId, ...result.data, index: null };
     this._renderFolderGrid();
     overlay.classList.add('visible');
@@ -5145,6 +5157,11 @@ Object.assign(CodemanApp.prototype, {
         const gridOpen = this.$('folderGridOverlay')?.classList.contains('visible');
         const previewPaging = !!(this.isFilePreviewPage && previewOpen && grid.index !== null);
         if (!gridOpen && !previewPaging) return;
+        // The global Escape handler (app.js) listens on document too and runs first, and
+        // stopPropagation does not stop a second listener on the same node. When this very key
+        // already closed a docked preview, the grid (which lies over it) is the next Escape's. Keyed
+        // on the preview, not on defaultPrevented, so another layer that took Escape closes with it.
+        if (ev.key === 'Escape' && this._filePreviewEscapeEvent === ev) return;
         const t = ev.target;
         const typing =
           t && (t.isContentEditable || (/^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName) && !t.classList?.contains('xterm-helper-textarea')));
@@ -5778,7 +5795,8 @@ Object.assign(CodemanApp.prototype, {
       }
       return parts.join('/');
     };
-    const isUnderHostDir = (candidate, base) => !!base && base.startsWith('/') && candidate.startsWith(`${base}/`);
+    const isUnderHostDir = (candidate, base) =>
+      !!base && base.startsWith('/') && (candidate === base || candidate.startsWith(`${base}/`));
     const resolveHostAbsoluteRef = (ref) => {
       const decoded = stripAndDecode(ref);
       if (!decoded.startsWith('/')) return null;
@@ -5822,18 +5840,40 @@ Object.assign(CodemanApp.prototype, {
         a.replaceWith(...a.childNodes);
         continue;
       }
+      // `#L42`, `?plain=1` and a `:42:7` suffix name a spot in the file, not the
+      // file. Cut before decoding, as `_linkifyFilePaths` does, so an encoded `%3A` stays.
+      const ref = href.split('#')[0].split('?')[0].replace(/:\d+(?::\d+)?$/, '');
+      const decoded = stripAndDecode(ref);
+      // A bare `?query` or `:42` names no path (same guard as `_linkifyFilePaths`).
+      if (!decoded) {
+        a.replaceWith(...a.childNodes);
+        continue;
+      }
       a.className = 'rv-path';
       // A Markdown destination such as `/docs/guide.md` follows GitHub's
       // workspace-root convention. A host path such as `/mnt/c/.../clip.wav`
       // (or a path under this session's workspace or followed worktree) keeps
       // its leading slash so openFilePreview routes it through workspace reads
       // or the guarded external attachment flow.
-      const hostPath = resolveHostAbsoluteRef(href);
-      const workspacePath = resolveRef(href);
-      a.dataset.path = hostPath || workspacePath;
+      const hostPath = resolveHostAbsoluteRef(ref);
+      const workspacePath = resolveRef(ref);
+      const isFolder = decoded.endsWith('/');
+      let folderPath = '';
+      if (isFolder) {
+        // The folder grid accepts absolute paths only (listFolder requires it).
+        const candidate = hostPath || workspacePath;
+        if (candidate.startsWith('/')) folderPath = candidate;
+        else if (workingDir.startsWith('/')) {
+          folderPath = candidate ? resolveLinkedFilePath(candidate, workingDir) : workingDir;
+        }
+        if (folderPath) a.dataset.folder = '1';
+      }
+      a.dataset.path = folderPath || hostPath || workspacePath;
       // `/data/schema.md` may just as well be the repository's own `data/` folder: keep that
       // reading for openFilePreview to try when the host has no such file.
-      if (hostPath && this._isExternalPreviewPath(hostPath, sessionId)) a.dataset.fallbackPath = workspacePath;
+      if (!isFolder && hostPath && this._isExternalPreviewPath(hostPath, sessionId)) {
+        a.dataset.fallbackPath = workspacePath;
+      }
       a.dataset.sessionId = sessionId;
       a.setAttribute('href', '#');
       a.removeAttribute('target');
@@ -5935,8 +5975,37 @@ Object.assign(CodemanApp.prototype, {
   // File Viewer edit mode (issue #212 — docs/file-viewer-edit-plan.md)
   // ═══════════════════════════════════════════════════════════════
 
+  /**
+   * Browser prompt before a close, reload or navigation drops unsaved text. Listens only while the
+   * text is dirty: a standing `beforeunload` listener would keep the page out of the back/forward
+   * cache for nothing.
+   */
+  _syncFilePreviewUnloadGuard() {
+    if (!this.filePreviewEdit?.dirty && !this._filePreviewUnloadGuard) return;
+    this._filePreviewUnloadGuard ??= (ev) => {
+      if (!this.filePreviewEdit?.dirty) return;
+      ev.preventDefault();
+      ev.returnValue = true; // older engines ignore preventDefault here
+      // A pop-out has just told the dashboard it is closing (_initWindowChannel). This runs once
+      // the prompt is answered: if the user stayed, take the session back, or two windows size one
+      // PTY. An answer slower than the dashboard's redock grace finds the pane already sized for
+      // the dashboard, so size it for this window again. If they left, pagehide announces the
+      // close again.
+      if (this.isSoloWindow) {
+        setTimeout(() => {
+          if (this._soloReleased) return;
+          this._postWindowMessage({ type: 'detached', id: this.soloSessionId });
+          this.sendResize?.(this.soloSessionId, { force: true })?.catch?.(() => {});
+        }, 0);
+      }
+    };
+    if (this.filePreviewEdit?.dirty) window.addEventListener('beforeunload', this._filePreviewUnloadGuard);
+    else window.removeEventListener('beforeunload', this._filePreviewUnloadGuard);
+  },
+
   _resetFilePreviewEdit() {
     this.filePreviewEdit = null;
+    this._syncFilePreviewUnloadGuard?.();
     this.filePreviewEditTarget = null;
     const editBtn = this.$('filePreviewEditBtn');
     if (editBtn) editBtn.hidden = true;
@@ -6019,6 +6088,7 @@ Object.assign(CodemanApp.prototype, {
     const textarea = this.$('filePreviewBody')?.querySelector('textarea.file-preview-editor');
     if (!textarea) return;
     edit.dirty = textarea.value !== edit.original;
+    this._syncFilePreviewUnloadGuard?.();
     const dirtyEl = this.$('filePreviewDirty');
     if (dirtyEl) dirtyEl.hidden = !edit.dirty;
     const saveBtn = this.$('filePreviewSaveBtn');

@@ -312,24 +312,35 @@ describe('file preview tab and the folder grid', () => {
     expect(folderBtn.hidden).toBe(true);
   });
 
-  it('warns before unloading a file preview tab with unsaved edits', async () => {
+  it('warns before unloading a file preview tab only while edits are dirty', async () => {
     const { app, context } = await bootPage({ search: '?session=s1&path=docs%2FNOTES.md' });
-    const addListener = (context as { window: { addEventListener: ReturnType<typeof vi.fn> } }).window.addEventListener;
-    const beforeUnload = addListener.mock.calls.find(([type]) => type === 'beforeunload')?.[1] as
-      | ((ev: { preventDefault: () => void; returnValue?: string }) => void)
-      | undefined;
-    expect(beforeUnload).toBeTypeOf('function');
+    const win = (
+      context as {
+        window: { addEventListener: ReturnType<typeof vi.fn>; removeEventListener: ReturnType<typeof vi.fn> };
+      }
+    ).window;
+    const beforeUnloadCalls = () => win.addEventListener.mock.calls.filter(([type]) => type === 'beforeunload');
+    expect(beforeUnloadCalls()).toHaveLength(0);
 
-    const cleanEvent = { preventDefault: vi.fn(), returnValue: undefined as string | undefined };
-    app.filePreviewEdit = { dirty: false };
-    beforeUnload!(cleanEvent);
-    expect(cleanEvent.preventDefault).not.toHaveBeenCalled();
+    const textarea = document.createElement('textarea');
+    textarea.className = 'file-preview-editor';
+    textarea.value = 'changed';
+    body().replaceChildren(textarea);
+    app.filePreviewEdit = { original: 'initial', dirty: false, saving: false };
+    app._onFilePreviewEditInput();
+    expect(beforeUnloadCalls()).toHaveLength(1);
+    const beforeUnload = beforeUnloadCalls()[0]![1] as (ev: {
+      preventDefault: () => void;
+      returnValue?: boolean | string;
+    }) => void;
 
-    const dirtyEvent = { preventDefault: vi.fn(), returnValue: undefined as string | undefined };
-    app.filePreviewEdit = { dirty: true };
-    beforeUnload!(dirtyEvent);
+    const dirtyEvent = { preventDefault: vi.fn(), returnValue: undefined as boolean | string | undefined };
+    beforeUnload(dirtyEvent);
     expect(dirtyEvent.preventDefault).toHaveBeenCalledTimes(1);
-    expect(dirtyEvent.returnValue).toBe('');
+    expect(dirtyEvent.returnValue).toBe(true);
+
+    app._resetFilePreviewEdit();
+    expect(win.removeEventListener).toHaveBeenCalledWith('beforeunload', beforeUnload);
   });
 });
 

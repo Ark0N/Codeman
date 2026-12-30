@@ -27,7 +27,10 @@ import {
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import fsp from 'node:fs/promises';
+import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
+import { ImageWatcher } from '../../src/image-watcher.js';
+import { _resetUserFileNotes, isUserFile } from '../../src/user-file-notes.js';
 import { createRouteTestHarness, type RouteTestHarness } from './_route-test-utils.js';
 import {
   FILES_PANEL_UPLOAD_DISABLED_MESSAGE,
@@ -38,6 +41,8 @@ import { SETTINGS_PATH } from '../../src/web/route-helpers.js';
 
 const FILE_CAP = 4096;
 const PNG = Buffer.concat([Buffer.from('89504e470d0a1a0a0000000d49484452', 'hex'), Buffer.alloc(16)]);
+const JPEG = Buffer.concat([Buffer.from('ffd8ffe000104a4649460001', 'hex'), Buffer.alloc(16)]);
+const PDF = Buffer.from('%PDF-1.4\n%%EOF\n');
 const BOUNDARY = 'codeman-files-upload';
 
 function body(filename: string, bytes: Buffer, field = 'file'): Buffer {
@@ -93,6 +98,7 @@ describe('Files panel upload (real fs)', () => {
 
   beforeEach(async () => {
     _resetFileManagerRateBuckets();
+    _resetUserFileNotes();
     harness = await createRouteTestHarness(registerWithMultipart);
     base = realpathSync(mkdtempSync(join(tmpdir(), 'codeman-upload-')));
     workDir = join(base, 'ws');
@@ -105,6 +111,7 @@ describe('Files panel upload (real fs)', () => {
 
   afterEach(async () => {
     vi.restoreAllMocks();
+    _resetUserFileNotes();
     await harness.app.close();
     rmSync(base, { recursive: true, force: true });
     rmSync(SETTINGS_PATH, { force: true });
@@ -514,6 +521,79 @@ describe('Files panel upload (real fs)', () => {
       setUploadSetting(true, { attachmentConfineToWorkspace: true });
       expect((await upload(sibling, 'a.txt', Buffer.from('x'))).statusCode).toBe(404);
       expect(readdirSync(sibling)).toEqual([]);
+    });
+  });
+
+  describe('image watcher integration', () => {
+    /** Names announced by ImageWatcher over `dir` when chokidar fires `add` for `files`. */
+    async function announced(dir: string, files: string[]): Promise<string[]> {
+      const watcher = new ImageWatcher();
+      const names: string[] = [];
+      watcher.on('attachment:detected', (event: { fileName: string }) => names.push(event.fileName));
+      watcher.on('image:detected', (event: { fileName: string }) => names.push(event.fileName));
+      watcher.watchSession('s', dir);
+      try {
+        const chokidar = (watcher as unknown as { sessionWatchers: Map<string, EventEmitter> }).sessionWatchers.get(
+          's'
+        );
+        for (const file of files) chokidar?.emit('add', join(dir, file));
+        await new Promise((done) => setTimeout(done, 400));
+        return names.sort();
+      } finally {
+        watcher.stop();
+      }
+    }
+
+    it('skips uploaded images and documents (including via symlinked dir), while emitting agent files', async () => {
+      expect((await upload(undefined, 'mine.png', PNG)).statusCode).toBe(200);
+      expect((await upload(undefined, 'mine.jpg', JPEG)).statusCode).toBe(200);
+      expect((await upload(undefined, 'mine.pdf', PDF)).statusCode).toBe(200);
+      writeFileSync(join(workDir, 'agent.png'), PNG);
+      writeFileSync(join(workDir, 'agent.pdf'), PDF);
+
+      const alias = join(base, 'ws-alias');
+      symlinkSync(workDir, alias);
+      for (const dir of [workDir, alias]) {
+        expect(await announced(dir, ['mine.png', 'mine.jpg', 'mine.pdf', 'agent.png', 'agent.pdf'])).toEqual([
+          'agent.pdf',
+          'agent.png',
+        ]);
+      }
+    });
+
+    it('emits an uploaded file again once modified in place afterwards', async () => {
+      expect((await upload(undefined, 'chart.png', PNG)).statusCode).toBe(200);
+      const beforeIno = (await fsp.stat(join(workDir, 'chart.png'))).ino;
+
+      writeFileSync(join(workDir, 'chart.png'), Buffer.concat([PNG, Buffer.from('redrawn by agent')]));
+      expect((await fsp.stat(join(workDir, 'chart.png'))).ino).toBe(beforeIno);
+      expect(await announced(workDir, ['chart.png'])).toEqual(['chart.png']);
+    });
+
+    it('forgets the in-progress note when the write fails so a reused inode is not suppressed', async () => {
+      let createdPath = '';
+      const realOpen = fsp.open.bind(fsp);
+      vi.spyOn(fsp, 'open').mockImplementation(async (...args: Parameters<typeof fsp.open>) => {
+        const handle = await realOpen(...args);
+        createdPath = String(args[0]);
+        const realWrite = handle.writeFile.bind(handle);
+        handle.writeFile = (async (...writeArgs: Parameters<typeof handle.writeFile>) => {
+          await realWrite(...writeArgs);
+          expect(isUserFile(createdPath)).toBe(true);
+          throw Object.assign(new Error('no space left on device'), { code: 'ENOSPC' });
+        }) as typeof handle.writeFile;
+        return handle;
+      });
+
+      const res = await upload(undefined, 'fail.png', PNG);
+      expect(res.statusCode).toBe(507);
+      expect(existsSync(join(workDir, 'fail.png'))).toBe(false);
+
+      // If the kernel hands the freed inode to a new file right away, it must still be announced.
+      const next = join(workDir, 'after.png');
+      writeFileSync(next, PNG);
+      expect(isUserFile(next)).toBe(false);
+      expect(await announced(workDir, ['after.png'])).toEqual(['after.png']);
     });
   });
 
