@@ -396,6 +396,29 @@ describe('TerminalTile reconnects after a transient drop', () => {
     expect(tile._reconnectAttempts).toBe(0);
   });
 
+  it('writes one marker per outage, not one per failed retry, and still says why a retry was refused', async () => {
+    vi.useFakeTimers();
+    const { ws, term } = await connectTile(makeApp());
+    ws.open();
+
+    // Stepped, so the 8 s connect timeout never replaces the retry under test.
+    const nextRetry = async () => {
+      const opened = FakeSocket.instances.length;
+      while (FakeSocket.instances.length === opened) await vi.advanceTimersByTimeAsync(100);
+      return FakeSocket.instances.at(-1)!;
+    };
+
+    ws.onclose?.({ code: 1006 });
+    for (let i = 0; i < 3; i++) (await nextRetry()).onclose?.({ code: 1006 });
+    expect(term.writes.filter(isMarker)).toHaveLength(1);
+
+    (await nextRetry()).onclose?.({ code: 4004 });
+    expect(term.writes.filter(isMarker)).toEqual([
+      expect.stringContaining('reconnecting'),
+      expect.stringContaining('the session ended'),
+    ]);
+  });
+
   it('reconnects after the redelivery sweep force-closes a silent socket (1005)', async () => {
     vi.useFakeTimers();
     const { ws } = await connectTile(makeApp());

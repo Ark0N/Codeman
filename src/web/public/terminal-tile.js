@@ -600,13 +600,18 @@
       clearTimeout(this._connectTimer);
       this._connectTimer = null;
       this._wsReady = false;
+      const wasClosed = this._wsClosed;
       this._wsClosed = true;
       this._unregisterInputSocket();
       const code = event?.code;
       const permanent = TerminalTile.STOP_MARKERS[code];
       this._markerText = permanent || TerminalTile.MARKER_RECONNECTING;
-      if (this._loadRunning) this._markerOwed = true;
-      else this._writeDisconnectedMarker();
+      // One "reconnecting" marker per outage: a failed retry closes too, and a signed-out page
+      // retries until it is reloaded. The first is on screen, or still owed by the running load.
+      if (permanent || !wasClosed) {
+        if (this._loadRunning) this._markerOwed = true;
+        else this._writeDisconnectedMarker();
+      }
       if (this._destroyed) return;
       if (permanent) {
         this._stop(code);
