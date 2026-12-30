@@ -41,7 +41,11 @@ function makeEl(id = '', className = '', elementsById?: Map<string, FakeEl>): Fa
     querySelector(selector: string) {
       if (selector.startsWith('.')) {
         const cls = selector.slice(1);
-        return this.children.find((child) => child.className.split(/\s+/).includes(cls)) ?? null;
+        for (const child of this.children) {
+          if (child.className.split(/\s+/).includes(cls)) return child;
+          const nested = child.querySelector(selector);
+          if (nested) return nested;
+        }
       }
       return null;
     },
@@ -54,11 +58,13 @@ function loadBannerApp(initialPayload: Record<string, unknown> | null) {
   const elements = new Map<string, FakeEl>();
   const banner = makeEl('rebootRestoreBanner', 'reboot-restore-banner', elements);
   banner.hidden = true;
+  const row = makeEl('', 'reboot-restore-banner-row', elements);
   const text = makeEl('rebootRestoreBannerText', 'reboot-restore-banner-text', elements);
   const detail = makeEl('rebootRestoreBannerDetail', 'reboot-restore-banner-detail', elements);
   const note = makeEl('', 'reboot-restore-banner-note', elements);
   const accept = makeEl('rebootRestoreBannerAccept', 'reboot-restore-banner-accept', elements);
-  banner.append(text, detail, note, accept);
+  row.append(text, detail, note, accept);
+  banner.append(row);
 
   const posts: Array<{ url: string; body: unknown }> = [];
   let apiPayload = initialPayload;
@@ -114,10 +120,22 @@ describe('reboot-restore banner UI', () => {
     expect(ui.elements.get('rebootRestoreSkipped')).toBeUndefined();
   });
 
-  it('shows skipped-only reboot items with reason and path, and hides restore controls', async () => {
+  it('shows skipped-only reboot items with name or folder label, reason and path, and hides restore controls', async () => {
     const ui = loadBannerApp({
       sessions: [],
-      skipped: [{ id: 'sess-1', reason: 'workspace-missing', workingDir: '/tmp/deleted-project' }],
+      skipped: [
+        {
+          id: '11111111-2222-3333-4444-555555555555',
+          name: 'api-worker',
+          reason: 'workspace-missing',
+          workingDir: '/tmp/deleted-api',
+        },
+        {
+          id: 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee',
+          reason: 'workspace-missing',
+          workingDir: '/tmp/deleted-project/',
+        },
+      ],
     });
     await ui.app.initRebootRestoreBanner();
 
@@ -129,16 +147,21 @@ describe('reboot-restore banner UI', () => {
 
     const skippedList = ui.elements.get('rebootRestoreSkipped');
     expect(skippedList?.hidden).toBe(false);
-    expect(skippedList?.children).toHaveLength(1);
+    expect(skippedList?.children).toHaveLength(2);
     expect(skippedList?.children[0].children[0].textContent).toBe(
-      'sess-1: workspace is missing - /tmp/deleted-project'
+      'api-worker: workspace is missing - /tmp/deleted-api'
     );
+    expect(skippedList?.children[0].children[0].title).toBe('11111111-2222-3333-4444-555555555555');
+    expect(skippedList?.children[1].children[0].textContent).toBe(
+      'deleted-project: workspace is missing - /tmp/deleted-project/'
+    );
+    expect(skippedList?.children[1].children[0].title).toBe('aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee');
   });
 
-  it('renders restorable sessions alongside skipped items and omits missing workingDir cleanly', async () => {
+  it('renders restorable sessions alongside skipped items and falls back to short id when name and workingDir are absent', async () => {
     const ui = loadBannerApp({
       sessions: [{ id: 'sess-live', name: 'my-app', workingDir: '/tmp/my-app', mode: 'claude' }],
-      skipped: [{ id: 'sess-unk', reason: 'conversation-unknown' }],
+      skipped: [{ id: 'sess-unk-full-uuid', reason: 'conversation-unknown' }],
     });
     await ui.app.initRebootRestoreBanner();
 
@@ -152,6 +175,7 @@ describe('reboot-restore banner UI', () => {
     const skippedList = ui.elements.get('rebootRestoreSkipped');
     expect(skippedList?.children).toHaveLength(1);
     expect(skippedList?.children[0].children[0].textContent).toBe('sess-unk: conversation could not be matched');
+    expect(skippedList?.children[0].children[0].title).toBe('sess-unk-full-uuid');
   });
 
   it('clears skipped items on dismiss and hides stale skipped rows on refresh', async () => {

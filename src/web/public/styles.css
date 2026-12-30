@@ -16639,9 +16639,8 @@ html:not([data-skin="og"]) {
    asking a question, and the user can ignore it. See reboot-restore-ui.js. */
 .reboot-restore-banner {
   display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 0.6rem;
+  flex-direction: column;
+  gap: 0.35rem;
   padding: 0.45rem 1rem;
   background: linear-gradient(90deg, #b45309, #92400e);
   border-bottom: 1px solid rgba(0, 0, 0, 0.35);
@@ -16651,6 +16650,18 @@ html:not([data-skin="og"]) {
   letter-spacing: 0.01em;
   flex-shrink: 0;
   z-index: 1250;
+}
+
+.reboot-restore-banner-row {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 0.6rem;
+  min-width: 0;
+}
+
+.reboot-restore-banner-accept[hidden] + .reboot-restore-banner-dismiss {
+  margin-left: auto;
 }
 
 .reboot-restore-banner[hidden] {
@@ -16705,12 +16716,17 @@ html:not([data-skin="og"]) {
 }
 
 .reboot-restore-skipped {
-  flex: 1 0 100%;
   display: grid;
   gap: 0.3rem;
-  padding: 0.25rem 1.55rem 0.35rem;
+  max-height: 160px;
+  overflow-y: auto;
+  padding: 0.1rem 1.55rem 0.15rem;
   color: rgba(255, 255, 255, 0.9);
   font-weight: 500;
+}
+
+.reboot-restore-skipped[hidden] {
+  display: none;
 }
 
 .reboot-restore-skipped-item {

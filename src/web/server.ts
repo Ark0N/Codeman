@@ -4162,16 +4162,7 @@ export class WebServer extends EventEmitter {
     }
     rebootRestoreRegistry.set(
       restore,
-      skipped
-        .filter((item) => isActionableRebootSkip(item.reason))
-        .map((item) => {
-          const state = persisted[item.sessionId];
-          return {
-            ...item,
-            ...(state?.owner && !item.owner ? { owner: state.owner } : {}),
-            ...(state?.workingDir && !item.workingDir ? { workingDir: state.workingDir } : {}),
-          };
-        })
+      skipped.filter((item) => isActionableRebootSkip(item.reason))
     );
     if (restore.length > 0) {
       console.log(`[Server] Host reboot detected; offering ${restore.length} session(s) for restore`);

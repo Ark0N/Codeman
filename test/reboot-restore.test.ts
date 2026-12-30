@@ -284,15 +284,42 @@ describe('a workspace that is no longer on disk', () => {
     expect(plan.skipped).toEqual([{ sessionId: 'gone', reason: 'workspace-missing', workingDir: '/tmp/deleted-repo' }]);
   });
 
-  it('preserves owner on skipped entries so multi-user views filter them correctly', () => {
+  it('preserves owner and name on skipped entries and sets workingDir only for workspace-missing', () => {
     const persisted = {
-      gone: persistedSession({ id: 'gone', owner: 'alice', workingDir: '/tmp/deleted-repo' }),
-      stopped: persistedSession({ id: 'stopped', owner: 'bob', status: 'stopped' }),
+      gone: persistedSession({ id: 'gone', name: 'deleted-app', owner: 'alice', workingDir: '/tmp/deleted-repo' }),
+      stopped: persistedSession({ id: 'stopped', name: 'ended-app', owner: 'bob', status: 'stopped' }),
+      unknown: persistedSession({
+        id: 'unknown',
+        name: 'codex-app',
+        owner: 'alice',
+        mode: 'codex',
+        workingDir: '/tmp/existing-codex',
+      }),
+      shell: persistedSession({
+        id: 'shell',
+        name: 'plain-shell',
+        owner: 'alice',
+        mode: 'shell',
+        workingDir: '/tmp/shell-dir',
+      }),
     };
-    const plan = planRebootRestore(['gone', 'stopped'], persisted, () => false);
+    const plan = planRebootRestore(
+      ['gone', 'stopped', 'unknown', 'shell'],
+      persisted,
+      (dir) => dir !== '/tmp/deleted-repo',
+      new Map([['unknown', null]])
+    );
     expect(plan.skipped).toEqual([
-      { sessionId: 'gone', owner: 'alice', workingDir: '/tmp/deleted-repo', reason: 'workspace-missing' },
-      { sessionId: 'stopped', owner: 'bob', reason: 'intentionally-ended' },
+      {
+        sessionId: 'gone',
+        name: 'deleted-app',
+        owner: 'alice',
+        workingDir: '/tmp/deleted-repo',
+        reason: 'workspace-missing',
+      },
+      { sessionId: 'stopped', name: 'ended-app', owner: 'bob', reason: 'intentionally-ended' },
+      { sessionId: 'unknown', name: 'codex-app', owner: 'alice', reason: 'conversation-unknown' },
+      { sessionId: 'shell', name: 'plain-shell', owner: 'alice', reason: 'unsupported-mode' },
     ]);
   });
 
@@ -592,11 +619,11 @@ describe('the recovery construction path can create a resumed pane', () => {
     expect(mux.getSessions()[0].owner).toBe('alice');
   });
 
-  it('distinguishes actionable reboot skips from intentional stops and exits', () => {
+  it('distinguishes actionable reboot skips from intentional stops, exits, and unsupported modes', () => {
     expect(isActionableRebootSkip('workspace-missing')).toBe(true);
     expect(isActionableRebootSkip('workspace-forbidden')).toBe(true);
     expect(isActionableRebootSkip('conversation-unknown')).toBe(true);
-    expect(isActionableRebootSkip('unsupported-mode')).toBe(true);
+    expect(isActionableRebootSkip('unsupported-mode')).toBe(false);
     expect(isActionableRebootSkip('no-working-dir')).toBe(true);
     expect(isActionableRebootSkip('local-model-not-ready')).toBe(true);
     expect(isActionableRebootSkip('intentionally-ended')).toBe(false);

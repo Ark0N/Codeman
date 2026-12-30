@@ -106,38 +106,47 @@ describe('GET /api/reboot-restore', () => {
     await app.close();
   });
 
-  it('filters sessions and conversations that are already live across all conversation id fields', async () => {
-    const byChain = offerEntry('from-chain');
-    byChain.resumeConversationId = 'conv-chain-tail';
-    const byResume = offerEntry('from-resume');
-    byResume.resumeConversationId = 'conv-resume-field';
-    const byCodex = offerEntry('from-codex');
-    byCodex.mode = 'codex';
-    byCodex.resumeConversationId = 'conv-codex-thread';
-    const stillOffered = offerEntry('still-offered');
-    stillOffered.resumeConversationId = 'conv-unique';
-    rebootRestoreRegistry.set([byChain, byResume, byCodex, stillOffered]);
+  it('filters offers using only each live session current claudeSessionId', async () => {
+    const byActive = offerEntry('from-active');
+    byActive.resumeConversationId = 'conv-active';
+    const byOldChain = offerEntry('from-old-chain');
+    byOldChain.resumeConversationId = 'conv-old-chain';
+    const byLaunchResume = offerEntry('from-launch-resume');
+    byLaunchResume.resumeConversationId = 'conv-launch-resume';
+    const byStaleCodex = offerEntry('from-stale-codex');
+    byStaleCodex.mode = 'codex';
+    byStaleCodex.resumeConversationId = 'conv-stale-codex';
+    rebootRestoreRegistry.set([byActive, byOldChain, byLaunchResume, byStaleCodex]);
 
     const ctx = createMockRouteContext({ sessionId: 'live-1' });
     const live = ctx.sessions.get('live-1')!;
-    live.claudeSessionChain = ['conv-chain-tail'];
+    live.claudeSessionId = 'conv-active';
+    live.claudeSessionChain = ['conv-old-chain', 'conv-active'];
     live.toState = () => ({
       id: 'live-1',
       workingDir: '/tmp/live',
       status: 'idle',
       mode: 'codex',
-      resumeSessionId: 'conv-resume-field',
-      codexConfig: { resumeSessionId: 'conv-codex-thread' },
+      resumeSessionId: 'conv-launch-resume',
+      codexConfig: { resumeSessionId: 'conv-stale-codex' },
     });
     const app = await createHarnessWithCtx(ctx);
 
     const body = (await app.inject({ method: 'GET', url: '/api/reboot-restore' })).json().data;
-    expect(body.sessions.map((s: { id: string }) => s.id)).toEqual(['still-offered']);
-    expect(rebootRestoreRegistry.list(() => true).map((e) => e.sessionId)).toEqual(['still-offered']);
+    expect(body.sessions.map((s: { id: string }) => s.id)).toEqual([
+      'from-old-chain',
+      'from-launch-resume',
+      'from-stale-codex',
+    ]);
+    expect(rebootRestoreRegistry.list(() => true).map((e) => e.sessionId)).toEqual([
+      'from-old-chain',
+      'from-launch-resume',
+      'from-stale-codex',
+    ]);
     await app.close();
   });
 
-  it('returns actionable skipped items with their workspace path, scoped by owner', async () => {
+  it('returns actionable skipped items with name and workspace path, scoped by owner', async () => {
     const prevMultiuser = process.env.CODEMAN_MULTIUSER;
     process.env.CODEMAN_MULTIUSER = '1';
     try {
@@ -146,12 +155,14 @@ describe('GET /api/reboot-restore', () => {
         [
           {
             sessionId: 'a',
+            name: 'alice-app',
             owner: 'alice',
             reason: 'workspace-missing',
             workingDir: '/tmp/codeman-reboot-restore-missing/a',
           },
           {
             sessionId: 'b',
+            name: 'bob-app',
             owner: 'bob',
             reason: 'workspace-missing',
             workingDir: '/tmp/codeman-reboot-restore-missing/b',
@@ -164,6 +175,7 @@ describe('GET /api/reboot-restore', () => {
       expect(body.skipped).toEqual([
         {
           id: 'a',
+          name: 'alice-app',
           reason: 'workspace-missing',
           workingDir: '/tmp/codeman-reboot-restore-missing/a',
         },
@@ -338,17 +350,20 @@ describe('POST /api/reboot-restore/dismiss', () => {
 });
 
 describe('POST /api/reboot-restore/restore: unified conversation deduplication', () => {
-  it('skips an offer matching a live session claudeSessionChain or legacy config resume id', async () => {
-    const chainEntry = offerEntry('chain-offer');
-    chainEntry.resumeConversationId = 'conv-in-chain';
-    const codexEntry = offerEntry('codex-offer');
-    codexEntry.mode = 'codex';
-    codexEntry.resumeConversationId = 'conv-in-codex';
-    rebootRestoreRegistry.set([chainEntry, codexEntry]);
+  it('deduplicates against live claudeSessionId without blocking superseded chain or launch ids', async () => {
+    const activeEntry = offerEntry('active-offer');
+    activeEntry.resumeConversationId = 'conv-active';
+    const oldChainEntry = offerEntry('old-chain-offer');
+    oldChainEntry.resumeConversationId = 'conv-in-chain';
+    const staleCodexEntry = offerEntry('stale-codex-offer');
+    staleCodexEntry.mode = 'codex';
+    staleCodexEntry.resumeConversationId = 'conv-in-codex';
+    rebootRestoreRegistry.set([activeEntry, oldChainEntry, staleCodexEntry]);
 
     const ctx = createMockRouteContext({ sessionId: 'live-1' });
     const live = ctx.sessions.get('live-1')!;
-    live.claudeSessionChain = ['conv-in-chain'];
+    live.claudeSessionId = 'conv-active';
+    live.claudeSessionChain = ['conv-in-chain', 'conv-active'];
     live.toState = () => ({
       id: 'live-1',
       workingDir: '/tmp/live',
@@ -361,9 +376,69 @@ describe('POST /api/reboot-restore/restore: unified conversation deduplication',
     const res = (await app.inject({ method: 'POST', url: '/api/reboot-restore/restore', payload: {} })).json().data;
     expect(res.restored).toEqual([]);
     expect(res.skipped).toEqual([
-      { sessionId: 'chain-offer', reason: 'already-live' },
-      { sessionId: 'codex-offer', reason: 'already-live' },
+      { sessionId: 'active-offer', reason: 'already-live' },
+      {
+        sessionId: 'old-chain-offer',
+        reason: 'workspace-missing',
+        workingDir: '/tmp/codeman-reboot-restore-missing/old-chain-offer',
+      },
+      {
+        sessionId: 'stale-codex-offer',
+        reason: 'workspace-missing',
+        workingDir: '/tmp/codeman-reboot-restore-missing/stale-codex-offer',
+      },
     ]);
     await app.close();
+  });
+
+  it('keeps both sessions restorable after /clear (A -> Y) and reopening A as a second session', async () => {
+    const s1 = offerEntry('s1');
+    s1.resumeConversationId = 'conv-Y';
+    s1.state.claudeSessionChain = ['conv-A', 'conv-Y'];
+    s1.state.resumeSessionId = 'conv-A';
+
+    const s2 = offerEntry('s2');
+    s2.resumeConversationId = 'conv-A';
+    s2.state.resumeSessionId = 'conv-A';
+
+    rebootRestoreRegistry.set([s1, s2]);
+
+    // Before either is restored, both are offered.
+    const emptyCtx = createMockRouteContext();
+    emptyCtx.sessions.clear();
+    const beforeApp = await createHarnessWithCtx(emptyCtx);
+    const before = (await beforeApp.inject({ method: 'GET', url: '/api/reboot-restore' })).json().data;
+    expect(before.sessions.map((e: { id: string }) => e.id)).toEqual(['s1', 's2']);
+    await beforeApp.close();
+
+    // After s1 is rebuilt on Y with chain [A, Y] and launch resumeSessionId A,
+    // s2 (reopened A) must not be rejected as already-live.
+    const afterS1Ctx = createMockRouteContext({ sessionId: 's1' });
+    const liveS1 = afterS1Ctx.sessions.get('s1')!;
+    liveS1.claudeSessionId = 'conv-Y';
+    liveS1.claudeSessionChain = ['conv-A', 'conv-Y'];
+    liveS1.toState = () => ({
+      id: 's1',
+      workingDir: '/tmp/codeman-reboot-restore-missing/s1',
+      status: 'idle',
+      mode: 'claude',
+      resumeSessionId: 'conv-A',
+      claudeSessionChain: ['conv-A', 'conv-Y'],
+    });
+    const afterApp = await createHarnessWithCtx(afterS1Ctx);
+
+    const offered = (await afterApp.inject({ method: 'GET', url: '/api/reboot-restore' })).json().data;
+    expect(offered.sessions.map((e: { id: string }) => e.id)).toEqual(['s2']);
+
+    const restore = (await afterApp.inject({ method: 'POST', url: '/api/reboot-restore/restore', payload: {} })).json()
+      .data;
+    expect(restore.skipped).toEqual([
+      {
+        sessionId: 's2',
+        reason: 'workspace-missing',
+        workingDir: '/tmp/codeman-reboot-restore-missing/s2',
+      },
+    ]);
+    await afterApp.close();
   });
 });

@@ -55,6 +55,14 @@ function rebootSkipReason(reason) {
   }
 }
 
+/** Short user-facing label for a skipped session row. */
+function rebootSkipLabel(item) {
+  if (item.name) return item.name;
+  const folder = item.workingDir?.split(/[\\/]/).filter(Boolean).pop();
+  if (folder) return folder;
+  return item.id.slice(0, 8);
+}
+
 Object.assign(CodemanApp.prototype, {
   /** Ask the server whether a reboot left anything on offer, and show the banner if so. */
   async initRebootRestoreBanner() {
@@ -123,7 +131,8 @@ Object.assign(CodemanApp.prototype, {
         const row = document.createElement('div');
         row.className = 'reboot-restore-skipped-item';
         const description = document.createElement('span');
-        description.textContent = `${item.id}: ${rebootSkipReason(item.reason)}${item.workingDir ? ` - ${item.workingDir}` : ''}`;
+        description.textContent = `${rebootSkipLabel(item)}: ${rebootSkipReason(item.reason)}${item.workingDir ? ` - ${item.workingDir}` : ''}`;
+        description.title = item.id;
         row.append(description);
         skippedDetails.append(row);
       }

@@ -37,7 +37,6 @@ import {
 import { getLocalModelService } from '../../local-model/install-job.js';
 import { rebootRestoreRegistry } from '../reboot-restore-registry.js';
 import {
-  legacyResumeIdFor,
   rejectAlreadyLive,
   resumeLaunchFields,
   type RebootRestoreEntry,
@@ -68,19 +67,14 @@ function toBannerItem(entry: RebootRestoreEntry) {
   };
 }
 
-/** Collect every conversation id currently open across live sessions. */
+/** Collect the conversation id each live session is currently holding. */
 function collectLiveConversationIds(sessions: Iterable<Session>): Set<string> {
   const ids = new Set<string>();
   for (const session of sessions) {
-    const state = typeof session.toState === 'function' ? session.toState() : undefined;
-    for (const id of [
-      session.claudeSessionId,
-      state?.resumeSessionId,
-      ...(session.claudeSessionChain ?? []),
-      state ? legacyResumeIdFor(state) : undefined,
-    ]) {
-      if (id) ids.add(id);
-    }
+    // Session.claudeSessionId is already seeded from resumeSessionId, legacy
+    // config resume ids, and the chain tail, and updates on /clear. Reading only
+    // the active id avoids treating superseded chain entries as live.
+    if (session.claudeSessionId) ids.add(session.claudeSessionId);
   }
   return ids;
 }
@@ -105,6 +99,7 @@ export function registerRebootRestoreRoutes(app: FastifyInstance, ctx: RebootRes
       sessions: restore.map(toBannerItem),
       skipped: skipped.map((item) => ({
         id: item.sessionId,
+        ...(item.name ? { name: item.name } : {}),
         reason: item.reason,
         ...(item.workingDir ? { workingDir: item.workingDir } : {}),
       })),
