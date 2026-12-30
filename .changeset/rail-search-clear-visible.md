@@ -2,4 +2,4 @@
 "aicodeman": patch
 ---
 
-Keep the vertical session rail search clear button anchored inside the input wrapper, larger, higher contrast, and independently clickable even when a sibling control sits inside `.tab-rail-search` or at narrow rail widths. Reserve end padding on the input only while the clear button is visible.
+Make the clear button in the vertical rail's session search larger and easier to see (24px, up from 19px, in the full text colour), and keep it inside the search box at every rail width.
