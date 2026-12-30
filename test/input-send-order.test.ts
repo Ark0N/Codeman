@@ -19,6 +19,8 @@ import { resolve } from 'node:path';
 import vm from 'node:vm';
 import { describe, expect, it, vi } from 'vitest';
 
+const reliableStorage = new Map<string, string>();
+
 function loadCodemanAppClass() {
   const constants = readFileSync(resolve(import.meta.dirname, '../src/web/public/constants.js'), 'utf8');
   const source = readFileSync(resolve(import.meta.dirname, '../src/web/public/app.js'), 'utf8');
@@ -35,11 +37,17 @@ function loadCodemanAppClass() {
     fetch: (...args: Parameters<typeof fetch>) => global.fetch(...args),
     document: { addEventListener: vi.fn() },
     localStorage: {
-      length: 0,
-      key: vi.fn(),
-      getItem: vi.fn(),
-      setItem: vi.fn(),
-      removeItem: vi.fn(),
+      get length() {
+        return reliableStorage.size;
+      },
+      key: (i: number) => Array.from(reliableStorage.keys())[i] ?? null,
+      getItem: (k: string) => reliableStorage.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        reliableStorage.set(k, v);
+      },
+      removeItem: (k: string) => {
+        reliableStorage.delete(k);
+      },
     },
     window: { addEventListener: vi.fn(), removeEventListener: vi.fn() },
     MobileDetection: {},
@@ -233,5 +241,48 @@ describe('durable input delivery — _redeliverSweep ACK-loss recovery (COD-135)
     // It must NOT have re-sent over the dead socket.
     expect(close).toHaveBeenCalledTimes(1);
     expect(frames.map((f) => f.d)).toEqual(['a']);
+  });
+});
+
+describe('durable input delivery -- persistence across reload', () => {
+  it('persists tries after sending and preserves it across reload so a duplicate ACK is dropped', () => {
+    reliableStorage.clear();
+    reliableStorage.set('codeman:clientId', 'c-test');
+    try {
+      const app = makeApp() as App & Record<string, any>;
+      app._reliableMaxBytes = 1024 * 1024;
+      app._persistReliableTimer = null;
+      delete app._persistReliableNow;
+      delete app._persistReliableState;
+      const attachSocket = (target: App) => {
+        const frames: Frame[] = [];
+        target._ws = { readyState: 1, send: (data: string) => frames.push(JSON.parse(data)) };
+        target._wsSessionId = 'session-1';
+        return { frames };
+      };
+      attachSocket(app);
+      app._sendInputAsync('session-1', 'pending'); // on the wire, never ACKed
+
+      const restored = makeApp() as App & Record<string, any>;
+      restored._reliableMaxBytes = 1024 * 1024;
+      restored._persistReliableTimer = null;
+      delete restored._persistReliableNow;
+      delete restored._persistReliableState;
+      restored._loadReliableState();
+
+      expect(restored._clientId).toBe('c-test');
+      expect(restored._pendingDeliveries.get('session-1')).toMatchObject([
+        { seq: 1, data: 'pending', tries: 1, sentAt: 0 },
+      ]);
+
+      // Sent before the reload, so the server's "duplicate" means it landed: drop it, never type it again.
+      const { frames } = attachSocket(restored);
+      restored._drainSession('session-1');
+      restored._onWsInputAck(1, { t: 'ia', seq: 1, dup: true, last: 1 }, 'session-1');
+      expect(frames.map((f) => [f.seq, f.d])).toEqual([[1, 'pending']]);
+      expect(restored._pendingDeliveries.size).toBe(0);
+    } finally {
+      reliableStorage.clear();
+    }
   });
 });

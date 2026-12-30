@@ -42,6 +42,7 @@ type FakeTerminal = {
   buffer: { active: { type: string; viewportY: number; length: number } };
 };
 type FakeSocket = {
+  readyState?: number;
   onopen: unknown;
   onmessage: unknown;
   onclose: unknown;
@@ -1325,5 +1326,107 @@ describe('TerminalTile scroll-to-top history pull', () => {
     await settle();
 
     expect(pane.terminal.write).not.toHaveBeenCalled();
+  });
+});
+
+describe('TerminalTile WS connect timeout', () => {
+  it('detaches a stalled CONNECTING socket after 8s, marks closed, and schedules reconnect', () => {
+    const sockets: FakeSocket[] = [];
+    class FakeWebSocket {
+      static OPEN = 1;
+      readyState = 0;
+      onopen: (() => void) | null = null;
+      onmessage: unknown = null;
+      onclose: unknown = null;
+      onerror: unknown = null;
+      close = vi.fn(() => {
+        this.readyState = 3;
+      });
+      constructor() {
+        sockets.push(this);
+      }
+    }
+    const localDeadlines: Array<{ fn: () => void; ms: number; cleared: boolean }> = [];
+    const context = vm.createContext({
+      console: { ...console, log: vi.fn(), warn: vi.fn(), error: vi.fn() },
+      WebSocket: FakeWebSocket,
+      window: {
+        CodemanWsReconnect: {
+          plan: () => ({ action: 'reconnect', delayMs: 0 }),
+          CONNECT_TIMEOUT_MS: 8000,
+        },
+        app: {},
+      },
+      performance: { now: () => clock },
+      setTimeout: (fn: () => void, ms?: number) => {
+        localDeadlines.push({ fn, ms: ms ?? 0, cleared: false });
+        return localDeadlines.length;
+      },
+      clearTimeout: (id: unknown) => {
+        if (typeof id === 'number' && id >= 1) localDeadlines[id - 1].cleared = true;
+      },
+      fetch: (...args: unknown[]) => fetchMock(...args),
+      TERMINAL_CHUNK_SIZE,
+      TERMINAL_TAIL_SIZE,
+      SHELL_LOAD_BASE_QUERY,
+      SHELL_LOAD_QUERY,
+    });
+    vm.runInContext(`class CodemanApp { _onSessionDeleted() {} selectSession() {} }\n${SOURCE}`, context);
+    const LocalTile = (
+      context.window as {
+        TerminalTile: new (
+          id: string,
+          mount: unknown,
+          opts?: object
+        ) => PaneUnderTest & {
+          _socketUrl: string | null;
+          _openSocket(): void;
+          _onSocketOpen(): void;
+          _wsReady: boolean;
+        };
+      }
+    ).TerminalTile;
+
+    const tile = new LocalTile('s1', {}, { mode: 'claude' });
+    tile.terminal = makePane('claude').terminal;
+    tile._socketUrl = 'wss://test.local/ws/sessions/s1/terminal';
+
+    tile._openSocket();
+    expect(sockets).toHaveLength(1);
+    const connectTimer = localDeadlines[0];
+    expect(connectTimer.ms).toBe(8000);
+    expect(connectTimer.cleared).toBe(false);
+
+    // Fire connect timeout: detaches stalled socket, marks closed, schedules reconnect.
+    connectTimer.fn();
+    expect(sockets[0].close).toHaveBeenCalledOnce();
+    expect(sockets[0].onclose).toBeNull();
+    expect(tile._wsClosed).toBe(true);
+
+    // Fire reconnect timer: opens a replacement socket, and opening clears its connect timer.
+    const reconnectTimer = localDeadlines.find((t) => !t.cleared && t !== connectTimer)!;
+    reconnectTimer.fn();
+    expect(sockets).toHaveLength(2);
+    const secondConnectTimer = localDeadlines.filter((t) => t.ms === 8000)[1];
+    expect(secondConnectTimer.cleared).toBe(false);
+
+    (sockets[1].onopen as (() => void) | null)?.();
+    expect(secondConnectTimer.cleared).toBe(true);
+
+    // A socket that has opened while its onopen is still queued (a tab waking
+    // from suspension) must survive its own overdue timer.
+    tile._openSocket();
+    sockets[2].readyState = 1;
+    localDeadlines.filter((t) => t.ms === 8000)[2].fn();
+    expect(sockets[2].close).not.toHaveBeenCalled();
+    (sockets[2].onopen as (() => void) | null)?.();
+    expect(tile._wsReady).toBe(true);
+
+    // Opening another socket and destroying clears the pending connect timer.
+    tile._openSocket();
+    const thirdConnectTimer = localDeadlines.filter((t) => t.ms === 8000)[3];
+    expect(thirdConnectTimer.cleared).toBe(false);
+    tile.destroy();
+    expect(thirdConnectTimer.cleared).toBe(true);
   });
 });

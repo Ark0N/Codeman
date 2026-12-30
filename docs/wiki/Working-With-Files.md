@@ -174,9 +174,9 @@ File paths in a session are links. That works in two places:
   (`[report](/tmp/run/report.json)`, the way Codex cites files) opens the same way.
 
 In a Codex session, with the **Codex files** setting on (App Settings > Header & Panels,
-per device, off by default), clicking a file name Codex underlined opens it in Codeman's
-preview when it names a single supported file from the conversation; anything else goes to
-Codex as before. The same setting adds three more: a **Response files** header button that lists the files linked in
+per device, off by default), clicking a label Codex underlined opens a single HTTP(S) web link
+from the conversation in the browser after confirming, or opens a single supported file in
+Codeman's preview; anything else goes to Codex as before. The same setting adds three more: a **Response files** header button that lists the files linked in
 the latest reply (desktop only), a file name in Codex's own sidebar opening the preview when it
 matches a single linked file, and a **Dock** button that, on a wide window with a single
 terminal, switches between a preview beside the terminal and a floating one.

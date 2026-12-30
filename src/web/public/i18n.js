@@ -575,8 +575,8 @@
     'Lifecycle Log': '生命周期日志',
     'Response Viewer': '回复查看器',
     'Codex files': 'Codex 文件',
-    'Codex sessions: underlined file names and Codex sidebar file tabs open in the preview, a Response files header button, and a Dock control on file previews':
-      'Codex 会话：在预览中打开带下划线的文件名和 Codex 侧边栏文件标签、标题栏的回复中的文件按钮，以及文件预览上的停靠控件',
+    'Codex sessions: underlined labels open a matching web link after confirming or a file in the preview, Codex sidebar file tabs open in the preview, a Response files header button, and a Dock control on file previews':
+      'Codex 会话：带下划线的标签在确认后打开匹配的网页链接或在预览中打开文件，Codex 侧边栏文件标签在预览中打开，标题栏显示回复中的文件按钮，以及文件预览上的停靠控件',
     'Attachments Button': '附件按钮',
     'Multi-monitor Button': '多显示器按钮',
     'Session Manager Button': '会话管理器按钮',

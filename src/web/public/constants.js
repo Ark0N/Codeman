@@ -623,6 +623,11 @@ function r1(n) {
   return Math.round(n * 10) / 10;
 }
 
+// Bound a WebSocket handshake stuck in CONNECTING (e.g. a reverse proxy that
+// accepted TCP without completing the upgrade). Matches SSE's connect timeout
+// pattern so the client detaches and falls back to the normal reconnect ladder.
+const WS_CONNECT_TIMEOUT_MS = 8000;
+
 // COD-134 — Terminal WebSocket reconnect policy.
 //
 // Decide what to do after a terminal WebSocket closes, given the close `code`
@@ -1801,6 +1806,7 @@ if (typeof window !== 'undefined') {
   };
   window.CodemanWsReconnect = {
     plan: planWsReconnect,
+    CONNECT_TIMEOUT_MS: WS_CONNECT_TIMEOUT_MS,
   };
   window.CodemanLineage = {
     computeTree: computeLineageTree,
@@ -4381,6 +4387,32 @@ function describeSessionHarness(session, catalog) {
   return { id, label, model, title };
 }
 
+/**
+ * Return the normalized href for an absolute HTTP(S) URL without ASCII control
+ * characters, or null. A URL with a username or password is refused unless the
+ * caller allows it: an OSC 8 target is shown in full before it opens, and a
+ * username in one is ordinary (`https://org@dev.azure.com/...`).
+ *
+ * @param {unknown} value
+ * @param {{allowCredentials?: boolean}} [options]
+ * @returns {string|null}
+ */
+function safeHttpUrl(value, { allowCredentials = false } = {}) {
+  // eslint-disable-next-line no-control-regex
+  if (typeof value !== 'string' || !/^https?:\/\/[^\s/\\]/i.test(value) || /[\x00-\x1f\x7f]/.test(value)) {
+    return null;
+  }
+  let url;
+  try {
+    url = new URL(value);
+  } catch {
+    return null;
+  }
+  if (url.protocol !== 'https:' && url.protocol !== 'http:') return null;
+  if (!allowCredentials && (url.username || url.password)) return null;
+  return url.href;
+}
+
 if (typeof window !== 'undefined') {
   window.CodemanSessionHarness = { describeSessionHarness, SESSION_MODEL_MAX_CHARS };
   window.CodemanHistoryFormat = { formatHistoryBytes, computeHistoryTruncationNotice, computeRewriteScrollLine };
@@ -4401,6 +4433,7 @@ if (typeof window !== 'undefined') {
     terminalUrlContinuationExtent,
     findTerminalUrls,
     terminalCellWrappedPaths,
+    safeHttpUrl,
   };
   window.CodemanUrlSession = { sessionIdFromFragment };
   window.CodemanSplitPane = {

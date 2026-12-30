@@ -97,13 +97,24 @@ function attachCjk(
   context: vm.Context
 ) {
   const listeners = new Map<string, (event: object) => void>();
+  let value = '';
   const field = {
-    value: '',
-    selectionStart: 1,
-    selectionEnd: 1,
+    get value() {
+      return value;
+    },
+    // As in a browser, assigning the value puts the caret at its end.
+    set value(next: string) {
+      value = next;
+      this.selectionStart = this.selectionEnd = next.length;
+    },
+    selectionStart: 0,
+    selectionEnd: 0,
     style: {},
     setAttribute: vi.fn(),
-    setSelectionRange: vi.fn(),
+    setSelectionRange(start: number, end: number) {
+      this.selectionStart = start;
+      this.selectionEnd = end;
+    },
     addEventListener: (name: string, fn: (event: object) => void) => listeners.set(name, fn),
     removeEventListener: vi.fn(),
   };
@@ -1070,5 +1081,148 @@ describe('native main transactions and boundaries', () => {
     };
     app._handleCjkInput('composed');
     expect(wire).toEqual([['old', 'composed']]);
+  });
+
+  it('keeps a held Send-on-Enter draft and loses no character when focus lands on xterm textarea', () => {
+    const { app, wire, context } = harness();
+    loadProducerModules(app, context);
+    const { cjk, field, fire } = attachCjk(app, context);
+    const cjkFocus = vi.fn(() => {
+      context.document.activeElement = field;
+    });
+    const xtermTextarea = { id: '' };
+    Object.assign(field, {
+      focus: cjkFocus,
+      classList: { contains: (name: string) => name === 'cjk-input-visible' },
+    });
+    app.terminal.textarea = xtermTextarea;
+    app._cjkInput = cjk;
+    app._prepareExternalInput = vi.fn();
+    app._localEchoEnabled = false;
+    const sendPrompt = vi.spyOn(app, '_sendCjkPrompt').mockReturnValue(true);
+
+    cjk.setHoldUntilEnter(true);
+    fire('focus');
+    field.value = '\u200Bdraft ';
+    fire('input', { inputType: 'insertText', isComposing: false });
+    fire('blur');
+    context.document.activeElement = xtermTextarea;
+    vi.advanceTimersByTime(1200);
+
+    expect(context.window.cjkActive).toBe(true);
+
+    // Focus report or query reply must not steal focus or inject into the draft.
+    app._handleTerminalData('\x1b[I', 'old');
+    app._handleTerminalData('\x1b[?62;22c', 'old');
+    expect(cjkFocus).not.toHaveBeenCalled();
+    expect(field.value).toBe('\u200Bdraft ');
+
+    // Unnamed input that is not xterm's textarea (e.g. tab rename) must not self-heal.
+    context.document.activeElement = { id: '' };
+    app._handleTerminalData('x', 'old');
+    expect(cjkFocus).not.toHaveBeenCalled();
+    expect(field.value).toBe('\u200Bdraft ');
+
+    // Back on xterm's textarea: first character is forwarded and draft stays intact.
+    context.document.activeElement = xtermTextarea;
+    app._handleTerminalData('h', 'old');
+    expect(cjkFocus).toHaveBeenCalledTimes(1);
+    expect(context.window.cjkActive).toBe(true);
+    expect(wire).toEqual([]);
+    expect(field.value).toBe('\u200Bdraft h');
+
+    // Remaining characters and Enter send the full draft to the session.
+    field.value += 'ello';
+    fire('input', { inputType: 'insertText', isComposing: false });
+    fire('keydown', { key: 'Enter', preventDefault: vi.fn() });
+    expect(sendPrompt).toHaveBeenCalledWith('draft hello', 'old');
+    expect(wire).toEqual([]);
+    expect(field.value).toBe('\u200B');
+  });
+
+  it('forwards the first character immediately in live mode when self-heal catches xterm textarea focus', () => {
+    const { app, wire, context } = harness();
+    const { cjk, field, fire } = attachCjk(app, context);
+    const cjkFocus = vi.fn(() => {
+      context.document.activeElement = field;
+    });
+    const xtermTextarea = { id: '' };
+    Object.assign(field, {
+      focus: cjkFocus,
+      classList: { contains: (name: string) => name === 'cjk-input-visible' },
+    });
+    app.terminal.textarea = xtermTextarea;
+    app._cjkInput = cjk;
+    app._prepareExternalInput = vi.fn();
+    app._localEchoEnabled = false;
+
+    fire('focus');
+    fire('blur');
+    context.document.activeElement = xtermTextarea;
+    app._handleTerminalData('h', 'old');
+
+    expect(cjkFocus).toHaveBeenCalledTimes(1);
+    expect(context.window.cjkActive).toBe(true);
+    expect(wire).toEqual([['old', 'h']]);
+  });
+
+  it('forwards every op of a multi-part native transaction into a held Send-on-Enter draft', () => {
+    const { app, wire, context } = harness();
+    const { cjk, field, fire } = attachCjk(app, context);
+    const cjkFocus = vi.fn(() => {
+      context.document.activeElement = field;
+    });
+    const xtermTextarea = { id: '' };
+    Object.assign(field, {
+      focus: cjkFocus,
+      classList: { contains: (name: string) => name === 'cjk-input-visible' },
+    });
+    app.terminal.textarea = xtermTextarea;
+    app._cjkInput = cjk;
+    app._prepareExternalInput = vi.fn();
+    app._localEchoEnabled = false;
+
+    cjk.setHoldUntilEnter(true);
+    fire('focus');
+    field.value = '\u200Bdraft XY';
+    fire('input', { inputType: 'insertText', isComposing: false });
+    fire('blur');
+    context.document.activeElement = xtermTextarea;
+
+    app._sendNativeInputTransaction(['\x7f', '\x7f', 'ab']);
+
+    expect(cjkFocus).toHaveBeenCalledTimes(1);
+    expect(field.value).toBe('\u200Bdraft ab');
+    expect(wire).toEqual([]);
+  });
+
+  it('forwards every op of a multi-part native transaction in live mode without dropping ops after focus moves', () => {
+    const { app, wire, context } = harness();
+    const { cjk, field, fire } = attachCjk(app, context);
+    const cjkFocus = vi.fn(() => {
+      context.document.activeElement = field;
+    });
+    const xtermTextarea = { id: '' };
+    Object.assign(field, {
+      focus: cjkFocus,
+      classList: { contains: (name: string) => name === 'cjk-input-visible' },
+    });
+    app.terminal.textarea = xtermTextarea;
+    app._cjkInput = cjk;
+    app._prepareExternalInput = vi.fn();
+    app._localEchoEnabled = false;
+
+    fire('focus');
+    fire('blur');
+    context.document.activeElement = xtermTextarea;
+
+    app._sendNativeInputTransaction(['\x7f', '\x7f', 'ab']);
+
+    expect(cjkFocus).toHaveBeenCalledTimes(1);
+    expect(wire).toEqual([
+      ['old', '\x7f'],
+      ['old', '\x7f'],
+      ['old', 'ab'],
+    ]);
   });
 });

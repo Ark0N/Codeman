@@ -12,10 +12,13 @@ prompt vanished with no trace and no resend.
 
 ## The guarantee
 
-Every byte of user input is **recorded durably before delivery** and **only
-dropped once the server ACKs it** — so a half-open socket, a reconnect, or a page
-reload can never lose input. Redelivery is **exactly-once**: the server applies
-each `(clientId, seq)` at most once, so a resend can't type the prompt twice.
+Every byte of user input is **queued before delivery**, **saved to localStorage in
+the same call that sends it**, and **only dropped once the server ACKs it**, so a
+half-open socket, a reconnect, or a page reload can never lose input. The save
+comes right after the send, not before it, so the saved record says whether it was
+sent (`tries`). Redelivery is **exactly-once**: the server applies each
+`(clientId, seq)` at most once, and `tries` survives a reload, so a resend can't
+type the prompt twice.
 
 ## How it works
 
@@ -25,10 +28,14 @@ each `(clientId, seq)` at most once, so a resend can't type the prompt twice.
   browser to the server's dedup across reconnects and reloads.
 - Each input frame gets a **monotonic per-session `seq`**. Frame records
   (`{seq,data,useMux,ts,tries,sentAt}`) live in `_pendingDeliveries`
-  (`Map<sessionId, record[]>`), persisted (debounced, + flushed on `pagehide`/
-  `visibilitychange`) to `localStorage['codeman:pendingInput']`. The seq counters
-  persist too, so seqs stay monotonic across reloads (never reset — a reset would
-  let the server treat fresh input as an already-applied duplicate).
+  (`Map<sessionId, record[]>`), persisted to `localStorage['codeman:pendingInput']`
+  (synchronously after each send in `_reliableSend()`, debounced for later changes,
+  + flushed on `pagehide`/`visibilitychange`). `sentAt` is not saved, so a reload
+  re-sends every record promptly. `tries` is: a record sent before the reload is a
+  retry after it, and a `dup` answer to a retry means the original landed. Loaded
+  as 0, it read as a first attempt and the prompt was typed a second time. The seq
+  counters persist too, so seqs stay monotonic across reloads (never reset — a reset
+  would let the server treat fresh input as an already-applied duplicate).
 - **Delivery** (`_drainSession`):
   - **WS path** — when the socket is `OPEN` for the session, send each not-yet-sent
     record (`sentAt === 0`) in seq order over the single ordered stream. Records

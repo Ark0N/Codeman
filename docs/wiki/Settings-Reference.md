@@ -69,8 +69,7 @@ Project Insights, File Browser, Subagents, Approvals Inbox, Read My Mind, Ultrac
 Ultracode Windows, Cron.
 
 **Codex files** (off by default, per device) switches on four extras for Codex sessions, together:
-a click on a file name Codex underlined in the pane opening that file in the preview when it names a
-single supported file from the conversation (off, the click goes to Codex), a **Response files** header button that lists the previewable files linked in the latest reply
+a click on a label Codex underlined in the pane opening a single HTTP(S) web link from the conversation after confirming, or a single supported file in the preview (off, the click goes to Codex), a **Response files** header button that lists the previewable files linked in the latest reply
 (desktop only: phones keep File Viewer as their one header button, even with this on), a click on a
 file name in Codex's own sidebar opening that file in the preview when it matches a single linked
 file (off, the click goes to Codex), and a **Dock** button on file previews that, on a window 1180px

@@ -556,6 +556,15 @@ describe('native OSC 8 terminal URLs', () => {
     }
     expect(open).toHaveBeenCalledTimes(1);
     expect(confirm).toHaveBeenCalledTimes(2);
+
+    // Credentials are refused for Codex labels only: here the whole target is
+    // confirmed first, and a username is ordinary in some hosts' clone links.
+    confirm.mockReturnValue(true);
+    for (const withUser of ['https://org@dev.azure.com/org/p/_git/repo', 'https://user:pass@docs.example.com/x']) {
+      handler.activate(null, withUser);
+      expect(confirm).toHaveBeenLastCalledWith(`Open this link?\n\n${withUser}`);
+      expect(open).toHaveBeenLastCalledWith(withUser);
+    }
   });
 });
 

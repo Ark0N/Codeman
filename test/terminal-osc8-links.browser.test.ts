@@ -7,6 +7,7 @@ const root = new URL('../', import.meta.url);
 const xterm = readFileSync(new URL('node_modules/@xterm/xterm/lib/xterm.js', root), 'utf8');
 const css = readFileSync(new URL('node_modules/@xterm/xterm/css/xterm.css', root), 'utf8');
 const terminalUi = readFileSync(new URL('src/web/public/terminal-ui.js', root), 'utf8');
+const constants = readFileSync(new URL('src/web/public/constants.js', root), 'utf8');
 
 it('opens a wrapped OSC 8 URL once without forwarding a mouse click', async () => {
   const browser = await chromium.launch();
@@ -23,6 +24,7 @@ it('opens a wrapped OSC 8 URL once without forwarding a mouse click', async () =
     await page.addStyleTag({ content: css });
     await page.addScriptTag({ content: xterm });
     await page.addScriptTag({ content: 'window.CodemanApp = class CodemanApp {};' });
+    await page.addScriptTag({ content: constants });
     await page.addScriptTag({ content: terminalUi });
     const rawUrl = 'https://docs.example.com/Shared Documents/Event Demos/Demo Booth.pptx?web=1';
     const position = await page.evaluate(async (url) => {
@@ -130,4 +132,88 @@ it.each(['accept', 'dismiss'] as const)(
     }
   },
   90000
+);
+
+it.each(['mouse', 'touch'])(
+  'confirms and opens a wrapped Codex underlined response label on %s when codexFilePreviewsEnabled is on',
+  async (gesture) => {
+    const browser = await chromium.launch();
+    try {
+      const context = await browser.newContext({ hasTouch: gesture === 'touch', deviceScaleFactor: 1 });
+      const page = await context.newPage();
+      const url = 'https://docs.example.com/Doc.aspx?sourcedoc=%7B123%7D&file=live-protect-slides.pptx&action=edit';
+      const label = 'Live Protect working deck, slide 9';
+      const confirmed: string[] = [];
+      page.on('dialog', async (dialog) => {
+        confirmed.push(dialog.message());
+        await dialog.accept();
+      });
+      await context.route('https://codeman.example.com/', (route) =>
+        route.fulfill({ body: '<div id="terminal"></div>' })
+      );
+      await context.route('https://codeman.example.com/api/sessions/pane/last-response?context=full', (route) =>
+        route.fulfill({ json: { data: { messages: [{ role: 'assistant', text: `[${label}](${url})` }] } } })
+      );
+      await context.route(url, (route) => route.fulfill({ body: 'Live Protect slides' }));
+      await page.goto('https://codeman.example.com/', { waitUntil: 'domcontentloaded' });
+      await page.addStyleTag({ content: css });
+      await page.addScriptTag({ content: xterm });
+      await page.addScriptTag({ content: 'window.MobileDetection = {};' });
+      for (const asset of [
+        'vendor/marked.min.js',
+        'vendor/dompurify.min.js',
+        'sanitize-html.js',
+        'constants.js',
+        'app.js',
+      ]) {
+        await page.addScriptTag({ content: readFileSync(new URL(`src/web/public/${asset}`, root), 'utf8') });
+      }
+      await page.addScriptTag({
+        content: terminalUi + '\nwindow.makeTestApp = () => Object.create(CodemanApp.prototype);',
+      });
+      const pos = await page.evaluate(async (text) => {
+        const harness = window as typeof window & {
+          makeTestApp: () => Record<string, any>;
+          Terminal: typeof import('@xterm/xterm').Terminal;
+        };
+        const app = harness.makeTestApp();
+        const terminal = new harness.Terminal({ cols: 24, rows: 5, allowProposedApi: true });
+        const mount = document.getElementById('terminal')!;
+        terminal.open(mount);
+        Object.assign(app, {
+          terminal,
+          activeSessionId: 'pane',
+          sessions: new Map([['pane', { mode: 'codex', status: 'idle' }]]),
+          _supportsCodexResponseFiles: () => true,
+          _codexFilePreviewsEnabled: () => true,
+          _shouldReportMouseToCli: () => true,
+          _sendSyntheticSgrTap: () => {
+            throw new Error('The click reached Codex');
+          },
+        });
+        app.registerFilePathLinkProvider();
+        mount.addEventListener('click', (event) => app._handleDesktopTerminalClick(event));
+        mount.addEventListener('touchend', (event) => {
+          event.preventDefault();
+          app._activateTerminalLinkAtPoint(event.changedTouches[0].clientX, event.changedTouches[0].clientY);
+        });
+        await new Promise<void>((resolve) => terminal.write(`• \x1b[4m${text}\x1b[24m`, resolve));
+        await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+        const rect = mount.querySelector('.xterm-screen')!.getBoundingClientRect();
+        return { x: rect.left + (rect.width / terminal.cols) * 6, y: rect.top + rect.height / terminal.rows / 2 };
+      }, label);
+      const errors: string[] = [];
+      page.on('pageerror', (error) => errors.push(error.message));
+      const tap = gesture === 'touch' ? page.touchscreen.tap.bind(page.touchscreen) : page.mouse.click.bind(page.mouse);
+      const [popup] = await Promise.all([context.waitForEvent('page'), tap(pos.x, pos.y)]);
+      await popup.waitForURL(url);
+      expect(confirmed).toEqual([`Open this link?\n\n${url}`]);
+      expect(await popup.evaluate(() => window.opener)).toBeNull();
+      expect(context.pages()).toHaveLength(2);
+      expect(errors).toEqual([]);
+    } finally {
+      await browser.close();
+    }
+  },
+  15000
 );

@@ -291,3 +291,72 @@ describe('WS upgrade cid — per-TAB identity (clientId:tabNonce)', () => {
     expect(FakeWebSocket.instances[0].url).not.toContain('cid=');
   });
 });
+
+describe('WS connect timeout -- self-heal stalled CONNECTING handshakes', () => {
+  it('closes a stalled CONNECTING socket after 8s, ignores late close, and reconnects', () => {
+    const { CodemanApp, timers } = loadHarness();
+    const { app } = makeApp(CodemanApp);
+
+    app._connectWs('s1');
+    const ws1 = FakeWebSocket.instances[0];
+    const lateOnClose = ws1.onclose;
+    expect(app._wsState).toBe('connecting');
+
+    const connectTimer = fireNextTimer(timers);
+    expect(connectTimer.delay).toBe(8000);
+    expect(ws1.closed).toBe(true);
+    expect(ws1.onclose).toBeNull();
+    expect(app._wsState).toBe('reconnecting');
+    expect((app as unknown as Record<string, unknown>)._wsOutputGapSession).toBe('s1');
+
+    // A late close callback from the detached socket must be a no-op.
+    lateOnClose?.({ code: 1006, reason: '' });
+    expect(app._wsReconnectAttempts).toBe(1);
+
+    // Firing the reconnect timer opens a replacement socket that connects cleanly.
+    fireNextTimer(timers);
+    const ws2 = FakeWebSocket.instances[1];
+    expect(FakeWebSocket.instances).toHaveLength(2);
+    ws2.readyState = 1;
+    ws2.onopen?.();
+    expect(app._wsState).toBe('connected');
+    expect(app._wsReady).toBe(true);
+  });
+
+  it('leaves a socket alone that has opened while its onopen is still queued', () => {
+    const { CodemanApp, timers } = loadHarness();
+    const { app } = makeApp(CodemanApp);
+
+    app._connectWs('s1');
+    const ws = FakeWebSocket.instances[0];
+    // A tab waking from suspension: the handshake finished, the overdue timer
+    // runs first, and the open event is dispatched after it.
+    ws.readyState = 1;
+    expect(fireNextTimer(timers).delay).toBe(8000);
+
+    expect(ws.closed).toBe(false);
+    expect(app._ws).toBe(ws);
+    ws.onopen?.();
+    expect(app._wsState).toBe('connected');
+    expect(FakeWebSocket.instances).toHaveLength(1);
+  });
+
+  it('clears the connect timeout on normal open and on _disconnectWs', () => {
+    const { CodemanApp, timers } = loadHarness();
+    const { app } = makeApp(CodemanApp);
+
+    app._connectWs('s1');
+    const t1 = timers.find((t) => t.delay === 8000)!;
+    expect(t1.cleared).toBe(false);
+    const ws1 = FakeWebSocket.instances[0];
+    ws1.readyState = 1;
+    ws1.onopen?.();
+    expect(t1.cleared).toBe(true);
+
+    app._connectWs('s1');
+    const t2 = timers.filter((t) => t.delay === 8000)[1];
+    expect(t2.cleared).toBe(false);
+    app._disconnectWs();
+    expect(t2.cleared).toBe(true);
+  });
+});
