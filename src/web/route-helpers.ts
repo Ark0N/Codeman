@@ -17,6 +17,7 @@ import { MAX_CONCURRENT_SESSIONS } from '../config/map-limits.js';
 import { parseRalphLoopConfig, extractCompletionPhrase } from '../ralph-config.js';
 import { SseEvent } from './sse-events.js';
 import { isSensitivePath } from './sensitive-path.js';
+import { isAuthSessionFile, PersistentAuthSessionStore } from './auth-session-store.js';
 import { isServerLockFile } from '../server-lock.js';
 import type { SessionPort } from './ports/session-port.js';
 import type { EventPort } from './ports/event-port.js';
@@ -105,7 +106,7 @@ export function validateSessionFilePath(
     return null;
   }
   // Reading it would drop this server's lock on its data folder.
-  if (isServerLockFile(resolvedPath)) return null;
+  if (isServerLockFile(resolvedPath) || isAuthSessionFile(resolvedPath)) return null;
   const confined = confineToRoot(resolvedWorkingDir, resolvedPath);
   if (confined || !isWslDriveCaseVariant(resolvedWorkingDir, resolvedPath)) return confined;
   return confineToCaseAlias(resolvedWorkingDir, resolvedPath);
@@ -402,14 +403,19 @@ export function revokeUserSessions(
   username: string,
   exceptToken?: string
 ): number {
-  if (!authSessions) return 0;
   const norm = username.trim().toLowerCase();
+  return revokeAuthSessions(authSessions, (token, record) => record.username === norm && token !== exceptToken);
+}
+
+export function revokeAuthSessions(
+  authSessions: StaleExpirationMap<string, AuthSessionRecord> | null,
+  matches: (token: string, record: AuthSessionRecord) => boolean
+): number {
+  if (!authSessions) return 0;
+  if (authSessions instanceof PersistentAuthSessionStore) return authSessions.revoke(matches);
   let removed = 0;
   for (const [token, record] of authSessions) {
-    if (record.username === norm && token !== exceptToken) {
-      authSessions.delete(token);
-      removed++;
-    }
+    if (matches(token, record) && authSessions.delete(token)) removed++;
   }
   return removed;
 }

@@ -1442,6 +1442,56 @@ usersCmd
     }
   });
 
+const authCmd = program.command('auth').description('Manage persisted browser sign-ins (experimental)');
+
+authCmd
+  .command('list')
+  .description('List active auth session IDs in this data directory')
+  .option('--json', 'Output as JSON')
+  .action(async (options: { json?: boolean }) => {
+    const { readPersistedAuthSessions } = await import('./web/auth-session-store.js');
+    const sessions = readPersistedAuthSessions();
+    if (options.json) {
+      console.log(JSON.stringify(sessions, null, 2));
+    } else if (sessions.length === 0) {
+      console.log('No active persisted auth sessions.');
+    } else {
+      for (const session of sessions) {
+        console.log(
+          `${session.id}  ${session.method}  ${session.username ?? '-'}  ${new Date(session.createdAt).toISOString()}`
+        );
+      }
+    }
+  });
+
+authCmd
+  .command('revoke [id]')
+  .description('Revoke a session ID, or all sessions when no ID is given')
+  .option('--all', 'Revoke all auth sessions')
+  .option('--user <name>', 'Revoke all sessions for one multi-user account')
+  .option('--json', 'Output as JSON')
+  .action(async (id: string | undefined, options: { all?: boolean; user?: string; json?: boolean }) => {
+    const { AuthSessionIdSchema, revokePersistedAuthSessions } = await import('./web/auth-session-store.js');
+    const { isValidUsername, normalizeUsername } = await import('./user-store.js');
+    const username = options.user === undefined ? undefined : normalizeUsername(options.user);
+    if (Number(id !== undefined) + Number(!!options.all) + Number(username !== undefined) > 1) {
+      throw new Error('Choose one of a session ID, --all, or --user.');
+    }
+    if (id !== undefined && !AuthSessionIdSchema.safeParse(id).success) {
+      throw new Error('Use a session ID from codeman auth list.');
+    }
+    if (username !== undefined && !isValidUsername(username)) throw new Error('Invalid username.');
+    const result = revokePersistedAuthSessions({ sessionId: id?.toLowerCase(), username });
+    if (options.json) {
+      console.log(JSON.stringify(result));
+    } else if (id && result.revoked === 0) {
+      console.error('No active auth session matches that ID.');
+    } else {
+      console.log(`Revoked ${result.revoked} auth session(s) (${result.remaining} remaining).`);
+    }
+    if (id && result.revoked === 0) process.exitCode = 1;
+  });
+
 /**
  * Missing REQUIRED tools are failures; a missing optional one or a skipped check
  * is just absence, so it stays muted rather than shouting red at everyone

@@ -16879,6 +16879,35 @@ html:not([data-skin="og"]) {
   display: none !important;
 }
 
+.auth-session-row,
+.auth-session-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.auth-session-row {
+  justify-content: space-between;
+  padding: 6px 0;
+  border-bottom: 1px solid var(--border);
+}
+
+.auth-session-row:last-child {
+  border-bottom: 0;
+}
+
+.auth-session-meta {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.auth-session-actions {
+  justify-content: flex-end;
+}
+
 .offline-overlay-card {
   width: min(420px, 100%);
   box-sizing: border-box;

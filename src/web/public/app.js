@@ -53,6 +53,31 @@
 // MobileDetection, KeyboardHandler, SwipeHandler are in mobile-handlers.js
 // DeepgramProvider, VoiceInput are in voice-input.js
 
+// Keep the SSE probe's late-response check independent of the polling guard.
+const fetchBeforeAuthGuard = typeof window.fetch === 'function' ? window.fetch.bind(window) : null;
+if (fetchBeforeAuthGuard && typeof Headers === 'function' && typeof Response === 'function') {
+  window.fetch = async (input, init) => {
+    const raw = typeof input === 'string' ? input : input instanceof URL ? input.href : input?.url;
+    let url;
+    try {
+      if (raw) url = new URL(raw, document.baseURI);
+    } catch {
+      return fetchBeforeAuthGuard(input, init);
+    }
+    const apiPath = '/api/';
+    if (!url || url.origin !== location.origin ||
+        !(url.pathname.startsWith(apiPath) || url.pathname.startsWith(CodemanBase.base + apiPath))) {
+      return fetchBeforeAuthGuard(input, init);
+    }
+    if (window.app?._signedOut) return new Response('Unauthorized', { status: 401 });
+    const headers = new Headers(init?.headers ?? input?.headers);
+    if (!headers.has('X-Requested-With')) headers.set('X-Requested-With', 'fetch');
+    const result = await fetchBeforeAuthGuard(input, { ...init, headers });
+    if (result.status === 401) window.app?._markSignedOut();
+    return result;
+  };
+}
+
 // ═══════════════════════════════════════════════════════════════
 // Global Error & Performance Diagnostics
 // ═══════════════════════════════════════════════════════════════
@@ -1030,7 +1055,7 @@ class CodemanApp {
     this._nextSseRetryAt = null;      // when the scheduled SSE retry fires (countdown)
     this._offlineOverlayDismissed = false;
     this._offlineRetryPending = false; // a user-triggered retry is in flight
-    this._signedOut = false;           // set when SSE failure probe returns 401
+    this._signedOut = false;           // set after an auth failure or local revocation
     this._sseAuthProbeInFlight = false;
     this._offlineUiTicker = null;
     this._lastOfflineUiKey = '';
@@ -2174,7 +2199,7 @@ class CodemanApp {
     // supersedes the previous attempt, and its deadline must go with it.
     this._clearTimer('_sseConnectTimeout');
 
-    // Do not reopen SSE after a 401 probe confirmed the session expired.
+    // Wait for a page reload after a 401.
     if (this._signedOut) return;
 
     // Check if browser is offline
@@ -2263,9 +2288,9 @@ class CodemanApp {
     };
 
     this.eventSource.onopen = () => {
+      if (this.eventSource !== eventSource || this._signedOut) return;
       this._clearTimer('_sseConnectTimeout');
       this.reconnectAttempts = 0;
-      this._signedOut = false;
       this._sseAuthProbeInFlight = false;
       // Start the liveness clock here, not at the first frame: the watchdog
       // only ever fires while the status is 'connected', and this is the
@@ -2491,7 +2516,7 @@ class CodemanApp {
         : '/api/status';
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), SSE_AUTH_PROBE_TIMEOUT_MS);
-    fetch(statusUrl, { headers: { 'X-Requested-With': 'fetch' }, signal: controller.signal })
+    (fetchBeforeAuthGuard ?? fetch)(statusUrl, { headers: { 'X-Requested-With': 'fetch' }, signal: controller.signal })
       .then((res) => {
         if (res && res.status === 401 && this._connectionStatus !== 'connected') {
           this._markSignedOut();
@@ -2506,14 +2531,17 @@ class CodemanApp {
       });
   }
 
-  /** Stop SSE reconnect retries and surface the signed-out UI. */
+  /** Pause background requests and show the reload prompt. */
   _markSignedOut() {
+    if (this._signedOut) return;
     this._signedOut = true;
+    this._offlineOverlayDismissed = false;
     this._nextSseRetryAt = null;
     this._offlineRetryPending = false;
     this._clearTimer('sseReconnectTimeout');
     this._clearTimer('_sseConnectTimeout');
     this._clearTimer('_offlineRetryTimer');
+    this._clearTimer('_initFallbackTimer');
     if (this._sseStaleWatchdog) {
       clearInterval(this._sseStaleWatchdog);
       this._sseStaleWatchdog = null;
@@ -2527,6 +2555,8 @@ class CodemanApp {
       this.eventSource = null;
       es.close();
     }
+    this._disconnectWs();
+    for (const { tile } of this._tileGrid?.tiles.values() ?? []) tile.pauseForSignOut();
     this.setConnectionStatus('disconnected');
     this._lastOfflineUiKey = '';
     this._updateConnectionLossUi();
@@ -4413,6 +4443,7 @@ class CodemanApp {
    * bidirectional connection. Falls back to SSE+POST if WS fails.
    */
   _connectWs(sessionId) {
+    if (this._signedOut) return;
     this._disconnectWs();
     this._wsState = 'connecting';
     this._updateConnectionIndicator();
@@ -5421,7 +5452,7 @@ class CodemanApp {
       status: this._connectionStatus,
       // Server state has landed at least once this page load (SSE `init`), so
       // there is a UI worth keeping visible behind a non-blocking banner.
-      everLoaded: this._initGeneration > 0,
+      everLoaded: this._initGeneration > 0 && !this._signedOut,
       downSince: this._connDownSince,
       now: Date.now(),
       nextRetryAt: this._nextSseRetryAt,
@@ -5431,6 +5462,7 @@ class CodemanApp {
     });
 
     const isSignedOut = state.kind === 'signed-out';
+    const translate = window.codemanT ?? ((text) => text);
 
     // The ticker drives both the countdown and the grace deadline; neither is
     // event-driven, so it must run whenever the transport is down, including
@@ -5445,7 +5477,7 @@ class CodemanApp {
         : state.retryInSec != null && state.retryInSec > 0
           ? `Retrying in ${state.retryInSec}s`
           : 'Retrying…';
-    const actionLabel = isSignedOut ? 'Reload to sign in' : 'Retry now';
+    const actionLabel = isSignedOut ? translate('Reload to sign in') : 'Retry now';
 
     // Called every second by the ticker, so skip the DOM writes when the rendered
     // result is unchanged (same reasoning as _updateConnectionIndicator).
@@ -5461,8 +5493,8 @@ class CodemanApp {
       const text = this.$('offlineBannerText');
       const detail = this.$('offlineBannerDetail');
       const retryBtn = this.$('offlineBannerRetry');
-      if (text) text.textContent = state.title;
-      if (detail) detail.textContent = isSignedOut ? state.detail : retryLabel;
+      if (text) text.textContent = isSignedOut ? translate(state.title) : state.title;
+      if (detail) detail.textContent = isSignedOut ? translate(state.detail) : retryLabel;
       if (retryBtn) retryBtn.textContent = actionLabel;
     } else if (state.mode === 'overlay') {
       const title = this.$('offlineOverlayTitle');
@@ -5471,8 +5503,8 @@ class CodemanApp {
       const hints = this.$('offlineOverlayHints');
       const retryBtn = this.$('offlineOverlayRetry');
       const status = this.$('offlineOverlayStatus');
-      if (title) title.textContent = state.title;
-      if (body) body.textContent = state.detail;
+      if (title) title.textContent = isSignedOut ? translate(state.title) : state.title;
+      if (body) body.textContent = isSignedOut ? translate(state.detail) : state.detail;
       if (host) host.textContent = location.host;
       if (hints) hints.hidden = isSignedOut;
       if (retryBtn) retryBtn.textContent = actionLabel;

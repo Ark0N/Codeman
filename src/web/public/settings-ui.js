@@ -188,10 +188,10 @@ Object.assign(CodemanApp.prototype, {
     const family = ua.match(/Chrome|Firefox|Safari|Edge|Mobile/)?.[0] || 'Browser';
     this.showToast(`Device authenticated via QR (${family}, ${data.ip}). Not you?`, 'warning', {
       duration: 10000,
-      action: { label: 'Revoke All', onClick: () => {
-        fetch('/api/auth/revoke', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })
-          .then(() => this.showToast('All sessions revoked', 'success'))
-          .catch(() => this.showToast('Failed to revoke sessions', 'error'));
+      action: { label: 'Revoke all sessions', onClick: async () => {
+        const auth = await this._apiJson('/api/auth/sessions');
+        if (auth) await this._revokeAuthSessions({}, auth.sessions.some((session) => session.current));
+        else this.showToast(window.codemanT?.('Could not load browser sessions.') ?? 'Could not load browser sessions.', 'error');
       }},
     });
   },
@@ -644,6 +644,7 @@ Object.assign(CodemanApp.prototype, {
     document.getElementById('appSettingsPromptCacheKeepWarmMaxHours').value = settings.promptCacheKeepWarmMaxHours ?? 2;
     document.getElementById('appSettingsTunnelEnabled').checked = settings.tunnelEnabled ?? false;
     this.loadTunnelStatus();
+    void this.loadAuthSessions();
     document.getElementById('appSettingsLocalEcho').checked = settings.localEchoEnabled ?? MobileDetection.isTouchDevice();
     // Default ON, so an absent key reads as enabled rather than as off.
     document.getElementById('appSettingsKeyboardHoldsRows').checked = settings.keyboardHoldsRows !== false;
@@ -2698,22 +2699,29 @@ Object.assign(CodemanApp.prototype, {
     this._tunnelPanelEscHandler = (e) => { if (e.key === 'Escape') this.closeTunnelPanel(); };
     document.addEventListener('keydown', this._tunnelPanelEscHandler);
 
-    // Fetch tunnel info
+    await this._loadTunnelPanel();
+  },
+
+  async _loadTunnelPanel() {
     try {
-      const res = await fetch('/api/tunnel/info');
-      const env = await res.json();
-      const info = env?.success === true ? env.data : env;
-      this._renderTunnelPanel(info);
+      const [info, auth] = await Promise.all([
+        this._apiJson('/api/tunnel/info'),
+        this._apiJson('/api/auth/sessions'),
+      ]);
+      if (!info) throw new Error('Tunnel status unavailable');
+      this._renderTunnelPanel(info, auth);
     } catch {
       const body = document.getElementById('tunnelPanelBody');
       if (body) body.innerHTML = '<div style="font-size:12px;color:var(--red);padding:8px 0">Failed to load tunnel info</div>';
     }
   },
 
-  _renderTunnelPanel(info) {
+  _renderTunnelPanel(info, auth) {
     const statusEl = document.getElementById('tunnelPanelStatus');
     const body = document.getElementById('tunnelPanelBody');
     if (!statusEl || !body) return;
+    const t = window.codemanT ?? ((text) => text);
+    const sessions = auth?.sessions ?? [];
 
     statusEl.textContent = info.running ? 'Connected' : 'Offline';
     statusEl.className = 'tunnel-panel-status' + (info.running ? '' : ' offline');
@@ -2741,27 +2749,16 @@ Object.assign(CodemanApp.prototype, {
     if (info.authEnabled) {
       html += `
         <div class="tunnel-panel-stat">
-          <span>Auth Sessions</span>
-          <span class="tunnel-panel-stat-value">${info.authSessions.length}</span>
+          <span>${escapeHtml(t('Browser sign-ins'))}</span>
+          <span class="tunnel-panel-stat-value">${sessions.length}</span>
         </div>`;
     }
     html += '</div>';
 
     // Auth sessions detail
-    if (info.authEnabled && info.authSessions.length > 0) {
-      html += '<div class="tunnel-panel-section"><div class="tunnel-panel-label">Authenticated Devices</div>';
-      for (const s of info.authSessions) {
-        const ua = s.ua || 'Unknown';
-        const browser = ua.match(/Chrome|Firefox|Safari|Edge|Mobile/)?.[0] || 'Browser';
-        const ago = this._formatTimeAgo(s.createdAt);
-        html += `
-          <div class="tunnel-panel-session">
-            <span class="tunnel-panel-session-dot"></span>
-            <span class="tunnel-panel-session-info" title="${escapeHtml(ua)}">${escapeHtml(browser)} &middot; ${escapeHtml(s.ip)} &middot; ${ago}</span>
-            <span class="tunnel-panel-session-method">${s.method}</span>
-          </div>`;
-      }
-      html += '</div>';
+    if (info.authEnabled) {
+      const empty = auth ? 'No active browser sessions.' : 'Could not load browser sessions.';
+      html += `<div class="tunnel-panel-section">${this._authSessionRows(sessions) || escapeHtml(t(empty))}</div>`;
     }
 
     // Actions
@@ -2776,14 +2773,20 @@ Object.assign(CodemanApp.prototype, {
     html += '</div>';
 
     // Revoke all sessions button
-    if (info.authEnabled && info.authSessions.length > 0) {
+    if (sessions.length > 0) {
       html += `
         <div style="padding-top:8px">
-          <button class="tunnel-panel-btn btn-revoke" style="width:100%" onclick="app._tunnelPanelRevokeAll()">Revoke All Sessions</button>
+          <button class="tunnel-panel-btn btn-revoke" style="width:100%" data-revoke-all>${escapeHtml(t('Revoke all sessions'))}</button>
         </div>`;
     }
 
     body.innerHTML = html;
+    const refresh = () => this._loadTunnelPanel();
+    this._bindAuthSessionRows(body, sessions, refresh);
+    const revokeAll = body.querySelector('[data-revoke-all]');
+    if (revokeAll) {
+      revokeAll.onclick = () => this._revokeAuthSessions({}, sessions.some((session) => session.current), refresh);
+    }
 
     // Bind URL copy handler
     const urlEl = document.getElementById('tunnelPanelUrl');
@@ -2978,17 +2981,76 @@ Object.assign(CodemanApp.prototype, {
     }
   },
 
-  async _tunnelPanelRevokeAll() {
-    try {
-      await fetch('/api/auth/revoke', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
-      this.showToast('All sessions revoked', 'success');
-      // Refresh panel
-      const res = await fetch('/api/tunnel/info');
-      const env = await res.json();
-      const info = env?.success === true ? env.data : env;
-      this._renderTunnelPanel(info);
-    } catch {
-      this.showToast('Failed to revoke sessions', 'error');
+  _authSessionRows(sessions) {
+    const t = window.codemanT ?? ((text) => text);
+    return sessions.map((session) => {
+      const ua = session.ua ?? '';
+      const browser = ua.match(/Edg|Chrome|Firefox|Safari|curl|Mobile/)?.[0] || t('Browser');
+      const created = new Date(session.createdAt).toLocaleString(window.CodemanI18n?.language);
+      const tags = [session.username, session.method === 'qr' ? t('QR code') : t('Password'),
+        session.current ? t('This browser') : null].filter(Boolean);
+      return `<div class="auth-session-row">
+        <div class="auth-session-meta" title="${escapeHtml(ua)}">
+          <code>${escapeHtml(session.id)}</code>
+          <span>${escapeHtml(browser)} &middot; ${escapeHtml(session.ip)} &middot; ${escapeHtml(created)}</span>
+          <span>${tags.map(escapeHtml).join(' &middot; ')}</span>
+        </div>
+        <button type="button" class="btn-toolbar btn-sm" data-revoke-session="${escapeHtml(session.id)}">${escapeHtml(t('Revoke'))}</button>
+      </div>`;
+    }).join('');
+  },
+
+  _bindAuthSessionRows(element, sessions, refresh) {
+    for (const button of element.querySelectorAll('[data-revoke-session]')) {
+      const session = sessions.find(({ id }) => id === button.dataset.revokeSession);
+      if (session) button.onclick = () => this._revokeAuthSessions({ sessionId: session.id }, session.current, refresh);
+    }
+  },
+
+  async loadAuthSessions() {
+    const list = document.getElementById('authSessionsList');
+    if (!list) return;
+    const all = document.getElementById('authSessionsAll');
+    const others = document.getElementById('authSessionsOthers');
+    all.disabled = true;
+    others.disabled = true;
+    const t = window.codemanT ?? ((text) => text);
+    list.textContent = t('Loading browser sessions...');
+    const auth = await this._apiJson('/api/auth/sessions');
+    const sessions = auth?.sessions ?? [];
+    this._currentAuthSessionListed = sessions.some((session) => session.current);
+    all.disabled = sessions.length === 0;
+    others.disabled = !this._currentAuthSessionListed || sessions.length < 2;
+    if (sessions.length > 0) {
+      list.innerHTML = this._authSessionRows(sessions);
+      this._bindAuthSessionRows(list, sessions, () => this.loadAuthSessions());
+    } else {
+      list.textContent = t(auth ? auth.authEnabled ? 'No active browser sessions.' : 'Authentication is disabled.' : 'Could not load browser sessions.');
+    }
+  },
+
+  revokeOtherAuthSessions() {
+    return this._revokeAuthSessions({ othersOnly: true }, false, () => this.loadAuthSessions());
+  },
+
+  revokeAllAuthSessions() {
+    return this._revokeAuthSessions({}, this._currentAuthSessionListed, () => this.loadAuthSessions());
+  },
+
+  async _revokeAuthSessions(selector, signsOutHere, refresh) {
+    const t = window.codemanT ?? ((text) => text);
+    const response = await this._apiPost('/api/auth/revoke', selector);
+    if (!response?.ok) {
+      this.showToast(t('Failed to revoke sessions'), 'error');
+      return;
+    }
+    this.showToast(t('Browser sessions revoked'), 'success');
+    if (signsOutHere) {
+      this.closeTunnelPanel();
+      this.closeAppSettings();
+      this._markSignedOut();
+    } else {
+      await refresh?.();
     }
   },
 

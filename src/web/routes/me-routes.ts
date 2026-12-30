@@ -17,7 +17,7 @@ import { ApiErrorCode, createErrorResponse } from '../../types.js';
 import { isMultiUserMode } from '../../config/multiuser.js';
 import { findUser, setPassword, verifyPassword } from '../../user-store.js';
 import { getAuthUser, revokeUserSessions } from '../route-helpers.js';
-import { AUTH_COOKIE_NAME } from '../middleware/auth.js';
+import { computeUserPasswordDigest, PersistentAuthSessionStore } from '../auth-session-store.js';
 import type { AuthPort } from '../ports/auth-port.js';
 
 const PasswordChangeSchema = z.object({
@@ -70,15 +70,15 @@ export function registerMeRoutes(app: FastifyInstance, ctx: AuthPort): void {
       reply.code(403);
       return createErrorResponse(ApiErrorCode.FORBIDDEN, 'Current password is incorrect');
     }
-    await setPassword(username, parsed.data.newPassword, { mustChangePassword: false });
+    const updated = await setPassword(username, parsed.data.newPassword, { mustChangePassword: false });
 
     // Revoke this user's OTHER cookie sessions; keep the caller's own session alive
     // and clear its mustChangePassword snapshot so they aren't re-locked immediately.
-    const currentToken = req.cookies[AUTH_COOKIE_NAME];
-    revokeUserSessions(ctx.authSessions, username, currentToken);
-    if (currentToken) {
-      const rec = ctx.authSessions?.get(currentToken);
-      if (rec) rec.mustChangePassword = false;
+    const currentToken = req.authSessionToken;
+    if (currentToken && ctx.authSessions instanceof PersistentAuthSessionStore) {
+      ctx.authSessions.updatePassword(username, currentToken, computeUserPasswordDigest(updated.password));
+    } else {
+      revokeUserSessions(ctx.authSessions, username, currentToken);
     }
     return { success: true };
   });

@@ -268,11 +268,19 @@ Notes and current limits:
 
 ## Session cookies and rate limits
 
-The first request prompts for HTTP Basic credentials. On success the server issues an opaque
-`codeman_session` cookie (24 hour lifetime, extended on activity, validated server-side so
-it cannot be forged offline). Ten failed attempts from one IP produce a `429` with a 15
-minute decay. A request with no credentials, such as an open tab whose cookie a restart
-invalidated, is never counted and always gets the login prompt.
+The first browser navigation prompts for HTTP Basic credentials. On success the server
+issues a `codeman_session` cookie with a 24-hour idle lifetime. Active sign-ins
+survive a restart in `auth-sessions.json` (mode `0600` in the instance data directory).
+When a sign-in expires or is revoked, the next unauthenticated API call pauses browser
+updates and offers **Reload to sign in**. Ten failed password attempts from one IP
+produce a `429` with a 15-minute decay. A request with no credentials does not count
+toward that limit.
+
+Use the Tunnel panel or **App Settings > System > Browser sign-ins** to manage these
+sessions. On the host, `codeman auth list` shows session IDs and
+`codeman auth revoke [id]` revokes one ID, or all sessions when no ID is given.
+The commands are experimental and use the same data directory as the web process.
+[API reference](https://github.com/Ark0N/Codeman/blob/master/docs/api-reference.md#experimental-browser-session-management).
 
 A valid cookie or a correct password recovers immediately even while an attacker is hammering
 the same IP, which matters because all tunnel traffic arrives from one loopback address.

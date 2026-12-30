@@ -793,6 +793,25 @@ describe('trusted-proxy sign-in', () => {
     expect((await res.json()).data.username).toBe('alice');
   });
 
+  it('lists sessions for the proxy identity without treating a different account cookie as current', async () => {
+    const app = appOf(await freshServer());
+    const login = await injectMe(app, '127.0.0.1', { authorization: basic('alice', 'alicepass1') });
+    const own = await injectMe(app, '127.0.0.1', { authorization: basic('bob', 'bobpass123') });
+    expect(own.statusCode).toBe(200);
+    const token = /codeman_session=([^;]+)/.exec(String(login.headers['set-cookie']))![1];
+    const result = await app.inject({
+      url: '/api/auth/sessions',
+      remoteAddress: '127.0.0.1',
+      headers: { host: 'localhost', ...proxied('bob', SECRET, { cookie: `codeman_session=${token}` }) },
+    });
+    expect(result.statusCode).toBe(200);
+    expect(result.headers['set-cookie']).toBeUndefined();
+    const { sessions } = result.json().data;
+    expect(sessions.length).toBeGreaterThan(0);
+    for (const session of sessions) expect(session).toMatchObject({ username: 'bob', current: false });
+    expect(result.body).not.toContain(token);
+  });
+
   it('does not open the hook endpoint: it still needs the hook secret', async () => {
     const res = await fetch(url('/api/hook-event'), {
       method: 'POST',

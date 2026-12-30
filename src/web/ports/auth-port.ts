@@ -24,6 +24,8 @@ export interface AuthSessionRecord {
   role?: 'admin' | 'user';
   /** Whether this user must change their password before other actions are allowed. */
   mustChangePassword?: boolean;
+  /** Digest of the multi-user account's password hash and salt at sign-in. */
+  passwordHashDigest?: string;
 }
 
 export interface AuthPort {

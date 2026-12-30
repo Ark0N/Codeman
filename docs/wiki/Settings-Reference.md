@@ -321,6 +321,17 @@ the newest backup in that folder recorded, and the default only when none did, p
 server-side settings, read fresh. Details, naming and restore behaviour are on
 [Config Backups](Config-Backups).
 
+**Browser sign-ins** under **System** lists active devices and lets you revoke
+one session, sign out other devices, or revoke all sessions you can manage. An
+admin can manage every account's browser sessions. Other users can manage their
+own. Revoking the current session opens the reload prompt. The Tunnel panel
+also lists browser sign-ins and their revoke actions.
+
+Active sign-ins survive web server restarts in `auth-sessions.json` (mode
+`0600`). On the host, use the experimental `codeman auth list` and
+`codeman auth revoke [id]` commands with the same instance data directory.
+[API reference](https://github.com/Ark0N/Codeman/blob/master/docs/api-reference.md#experimental-browser-session-management).
+
 ## Session Options
 
 Per session, from the tab.

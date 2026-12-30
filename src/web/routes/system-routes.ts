@@ -19,7 +19,8 @@ import { ApiErrorCode, createErrorResponse, getErrorMessage, type NiceConfig } f
 import { isExplicitlyEnabled, isUnauthenticatedTunnelAcknowledged } from '../network-auth-policy.js';
 import { isMultiUserMode } from '../../config/multiuser.js';
 import { findUser, canUsernameRunPrivilegedCommands } from '../../user-store.js';
-import { getAuthUser, isAdmin, requireAdmin, canAccessOwned, revokeUserSessions, ownerFor } from '../route-helpers.js';
+import { getAuthUser, isAdmin, requireAdmin, canAccessOwned, revokeAuthSessions, ownerFor } from '../route-helpers.js';
+import { authSessionId, computeUserPasswordDigest } from '../auth-session-store.js';
 import { leadsToServerLockFile } from '../../server-lock.js';
 import {
   ConfigUpdateSchema,
@@ -271,7 +272,7 @@ export function registerSystemRoutes(
     return {
       ...status,
       sseClients,
-      authEnabled: !!process.env.CODEMAN_PASSWORD,
+      authEnabled: isLoginConfigured(),
       authSessions: sessions,
     };
   });
@@ -340,14 +341,21 @@ export function registerSystemRoutes(
     // Resolve the role for the bound user (disabled/deleted users fail closed).
     // Carry the bound user's real mustChangePassword flag out of this block so the
     // minted cookie enforces the lockbox instead of hardcoding false.
-    let identity: { username: string; role: 'admin' | 'user'; mustChangePassword: boolean } | undefined;
+    let identity:
+      | { username: string; role: 'admin' | 'user'; mustChangePassword: boolean; passwordHashDigest: string }
+      | undefined;
     if (multiUser && consumed.username) {
       const user = await findUser(consumed.username);
       if (!user || user.disabled) {
         ctx.qrAuthFailures?.set(clientIp, qrFailures + 1);
         return reply.code(401).send('Invalid or expired QR code');
       }
-      identity = { username: user.username, role: user.role, mustChangePassword: !!user.mustChangePassword };
+      identity = {
+        username: user.username,
+        role: user.role,
+        mustChangePassword: !!user.mustChangePassword,
+        passwordHashDigest: computeUserPasswordDigest(user.password),
+      };
     }
 
     // Issue session cookie (same pattern as Basic Auth success path)
@@ -361,6 +369,7 @@ export function registerSystemRoutes(
       username: identity?.username,
       role: identity?.role,
       mustChangePassword: !!identity?.mustChangePassword,
+      passwordHashDigest: identity?.passwordHashDigest,
     });
     ctx.qrAuthFailures?.delete(clientIp);
 
@@ -404,29 +413,52 @@ export function registerSystemRoutes(
     return {};
   });
 
-  // ========== Auth Session Revocation ==========
+  // ========== Experimental Auth Session Management ==========
 
-  app.post('/api/auth/revoke', async (req) => {
-    const result = RevokeSessionSchema.safeParse(req.body);
-    // Multi-user mode: a NON-ADMIN revokes only their own login sessions. The bare form
-    // below clears every session on the server, so for them it used to sign out every
-    // user, admins included; a named token is revoked only when it is one of theirs.
-    if (isMultiUserMode() && !isAdmin(req)) {
-      const username = getAuthUser(req).username;
-      const token = result.success ? result.data.sessionToken : undefined;
-      if (token) {
-        if (ctx.authSessions?.peek(token)?.username === username) ctx.authSessions?.delete(token);
-      } else {
-        revokeUserSessions(ctx.authSessions, username);
+  app.get('/api/auth/sessions', async (req, reply) => {
+    reply.header('Cache-Control', 'no-store');
+    const onlyUser = isAdmin(req) ? undefined : getAuthUser(req).username;
+    const sessions = Array.from(ctx.authSessions ?? [])
+      .filter(([, record]) => onlyUser === undefined || record.username === onlyUser)
+      .map(([token, record]) => ({
+        id: authSessionId(token),
+        ip: record.ip,
+        ua: record.ua,
+        createdAt: record.createdAt,
+        remainingTtlMs: ctx.authSessions?.getRemainingTtl(token) ?? 0,
+        method: record.method,
+        ...(record.username ? { username: record.username } : {}),
+        current: token === req.authSessionToken,
+      }))
+      .filter((session) => session.remainingTtlMs > 0)
+      .sort((a, b) => b.createdAt - a.createdAt);
+    return { authEnabled: isLoginConfigured(), multiUser: isMultiUserMode(), sessions };
+  });
+
+  app.post('/api/auth/revoke', async (req, reply) => {
+    const result = RevokeSessionSchema.safeParse(req.body === undefined ? {} : req.body);
+    if (!result.success) {
+      return reply.code(400).send(createErrorResponse(ApiErrorCode.INVALID_INPUT, 'Invalid session selector'));
+    }
+    const onlyUser = isAdmin(req) ? undefined : getAuthUser(req).username;
+    const { sessionToken, sessionId, othersOnly } = result.data;
+    const id = sessionId?.toLowerCase();
+    const currentToken = req.authSessionToken;
+    let revokedCurrent = false;
+    const revoked = revokeAuthSessions(ctx.authSessions, (token, record) => {
+      if (onlyUser !== undefined && record.username !== onlyUser) return false;
+      if (sessionToken && token !== sessionToken) return false;
+      if (id && authSessionId(token) !== id) return false;
+      if (token === currentToken) {
+        if (othersOnly) return false;
+        revokedCurrent = true;
       }
-      return {};
+      return true;
+    });
+    if (id && revoked === 0) {
+      return reply.code(404).send(createErrorResponse(ApiErrorCode.NOT_FOUND, 'Auth session not found'));
     }
-    if (result.success && result.data.sessionToken) {
-      ctx.authSessions?.delete(result.data.sessionToken);
-    } else {
-      // Revoke all sessions (nuclear option)
-      ctx.authSessions?.clear();
-    }
+    if (revokedCurrent) reply.clearCookie(AUTH_COOKIE_NAME, { path: '/' });
     return {};
   });
 

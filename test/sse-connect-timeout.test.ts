@@ -44,6 +44,7 @@ class FakeEventSource {
 }
 
 const navigatorStub = { onLine: true };
+const fetchStub = vi.fn(async (_url: string, _opts?: RequestInit) => ({ status: 200 }));
 const windowStub: Record<string, unknown> = { addEventListener: vi.fn(), removeEventListener: vi.fn() };
 const read = (f: string) => readFileSync(resolve(import.meta.dirname, `../src/web/public/${f}`), 'utf8');
 const context = vm.createContext({
@@ -56,6 +57,8 @@ const context = vm.createContext({
   clearTimeout: (id: ReturnType<typeof setTimeout>) => globalThis.clearTimeout(id),
   HTMLCanvasElement: class {},
   EventSource: FakeEventSource,
+  fetch: fetchStub,
+  AbortController,
   URLSearchParams,
   navigator: navigatorStub,
   location: { protocol: 'http:', host: 'codeman.test', pathname: '/', search: '', hash: '' },
@@ -104,6 +107,7 @@ describe('SSE connect timeout', () => {
   beforeEach(() => {
     vi.useFakeTimers();
     FakeEventSource.all = [];
+    fetchStub.mockClear();
     navigatorStub.onLine = true;
   });
   afterEach(() => {
@@ -143,13 +147,14 @@ describe('SSE connect timeout', () => {
     expect(app.eventSource).toBe(FakeEventSource.all[1]);
   });
 
-  it('keeps retrying each hung attempt, with backoff growing', () => {
+  it('probes each hung attempt and keeps retrying with growing backoff after a non-401', async () => {
     const app = makeApp();
     app.connectSSE();
-    vi.advanceTimersByTime(TIMEOUT + 200); // attempt 1 times out, attempt 2 starts
-    vi.advanceTimersByTime(TIMEOUT + 500); // attempt 2 times out, attempt 3 starts
+    await vi.advanceTimersByTimeAsync(TIMEOUT + 200); // attempt 1 times out, attempt 2 starts
+    await vi.advanceTimersByTimeAsync(TIMEOUT + 500); // attempt 2 times out, attempt 3 starts
     expect(FakeEventSource.all).toHaveLength(3);
     expect(app.reconnectAttempts).toBe(2);
+    expect(fetchStub.mock.calls.map(([url]) => url)).toEqual(['/api/status', '/api/status']);
     expect(FakeEventSource.all.slice(0, 2).every((es) => es.closed)).toBe(true);
   });
 

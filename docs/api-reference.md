@@ -1933,7 +1933,7 @@ The same multi-user rule covers the operations that act on the whole server. For
 | `POST` | `/api/system/span-displays`   | `403 FORBIDDEN` (opens a window on the server's desktop) |
 | `POST` | `/api/tunnel/qr/regenerate`   | `403 FORBIDDEN` (it clears every user's outstanding QR login code) |
 | `POST` | `/api/cleanup-state`          | `403 FORBIDDEN` (drops every user's stale session records) |
-| `POST` | `/api/auth/revoke`            | Revokes only the caller's own login sessions: the bare form (`{}`) signs them out everywhere, and a `sessionToken` is revoked only when it is theirs. For an admin, and in single-user mode, the bare form still revokes every login session |
+| `GET` / `POST` | `/api/auth/sessions` / `/api/auth/revoke` | Experimental. A non-admin can list and revoke their own browser sign-ins. See [browser session management](#experimental-browser-session-management). |
 | `GET`  | `/api/tunnel/info`            | `authSessions` lists only the caller's own logins |
 
 ## CLI management
@@ -2209,6 +2209,32 @@ With the feature on, a path under `/webview/` or `/html-view/` without a live ca
 answered by the hook before any credential is looked at: plain-text `403` for a web tab,
 `404` for an HTML view, no challenge. See
 [`security-architecture.md` §10a](security-architecture.md).
+
+### Experimental browser session management
+
+`GET /api/auth/sessions`, `POST /api/auth/revoke`, their `/api/v1` aliases, and
+the `codeman auth list` and `codeman auth revoke [id]` CLI commands are
+**experimental**. Their shapes can change under item 3 of the
+[versioning policy](versioning-policy.md#what-semver-does-not-cover-internal-surfaces--may-change-in-any-release).
+
+- `GET /api/auth/sessions` returns `{ authEnabled, multiUser, sessions }` in
+  the standard success envelope. Each row
+  includes the opaque `id`, `method` (`basic` or `qr`), `ip`, `ua`, `createdAt`
+  (Unix milliseconds), `remainingTtlMs`, `current`, and `username` when applicable.
+  The response uses `Cache-Control: no-store`.
+- `POST /api/auth/revoke` accepts `{ "sessionId": "<id>" }` for a single sign-in,
+  `{ "othersOnly": true }` to keep the caller's current cookie, or `{}` to revoke
+  all sign-ins in scope. An empty body also revokes all in scope. Existing callers
+  may still pass a single `sessionToken` selector. A successful request returns
+  an empty data object and clears the browser cookie if it was revoked. Invalid selectors return
+  `400`. An unknown or out-of-scope session ID returns `404`. The usual Origin
+  guard applies, including on requests arriving over loopback.
+- A regular multi-user account can manage its own sessions. Admins and single-user
+  installations can manage all browser sessions. The local CLI uses the server's
+  data directory and can manage all sessions. Use `--json` for structured output,
+  `--all` for explicit bulk revocation, or `--user <name>` to revoke one account's
+  sessions. A revoke command with no selector revokes all. A running server
+  observes the CLI change on the next authenticated request.
 
 ## SSE event channel
 

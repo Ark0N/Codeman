@@ -145,18 +145,10 @@ loopback bind matters. The auth pipeline (`src/web/middleware/auth.ts`,
    `navigate`, `X-Requested-With` is non-empty, or `Accept` includes
    `text/event-stream`), **without counting it** and even while the IP is locked out (both
    modes; in multi-user mode this comes before the pre-verify gates and the
-   verify, which a missing header could never pass). On plain HTTP LAN origins
-   where browsers omit `Sec-Fetch-Mode`, `_api()`, top-level polling/boot
-   requests (`loadState()`, `fetchSystemStats()`, boot `/api/settings`, and the
-   SSE-failure `/api/status` probe), queued-input retries, the remote-host
-   poll and the crash-diagnostics heartbeat send
-   `X-Requested-With: fetch`; remaining direct raw `fetch()` calls do not. When an SSE failure probe gets
-   `401`, the UI stops reconnecting and prompts the user to reload to sign in.
-   Such a request is no guess
-   and runs no password check. Counting it let an open tab's background requests
-   after a restart (cookie sessions live in memory) fill the bucket in seconds,
-   and a `429` carries no challenge, so the browser never showed its login dialog
-   again.
+   verify, which a missing header could never pass). Browser API fetches carry
+   `X-Requested-With: fetch`, including on plain HTTP LAN origins. A `401` from
+   an API request or the SSE reconnect probe pauses background requests and opens
+   the reload prompt. A request without credentials runs no password check.
 5. **Rate‑limit gate** — if the credentials did not pass and the IP is locked
    out, return `429` with a `Retry-After` header.
 6. Otherwise (wrong credentials, or an `Authorization` header that is not valid
@@ -168,6 +160,19 @@ On successful Basic auth the server issues `codeman_session`, an opaque
 server‑side token (`randomBytes(32)`), valid 24h with auto‑extend and device
 context for the audit log. Tokens are **not** client‑signed — they're validated
 by presence in a server‑side map, so they cannot be forged offline.
+
+Active sign-ins are saved in the instance's `auth-sessions.json` (mode `0600`).
+They survive a restart with their saved idle expiry. A salted credential
+fingerprint binds single-user sessions to the configured username and password.
+Multi-user cookies are bound to their account's password hash and salt. The
+server verifies the live account and role when accepting a cookie, so password
+changes, disables, deletes, and demotions take effect without restarting.
+
+Manage sign-ins in App Settings > System > Browser sign-ins, in the Tunnel
+panel, or locally with the experimental commands `codeman auth list` and
+`codeman auth revoke [id]`. Lists expose an opaque ID. The private snapshot
+contains bearer cookies and must stay in the instance's data directory. See
+[the session management API](api-reference.md#experimental-browser-session-management).
 
 ### Rate limiting / lockout recovery
 

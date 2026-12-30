@@ -264,6 +264,18 @@ export class StaleExpirationMap<K, V> implements Disposable {
     }
   }
 
+  /** Snapshot active entries without refreshing their timestamps. */
+  protected *timedEntries(): IterableIterator<[K, TimedEntry<V>]> {
+    for (const [key, entry] of this.entries) {
+      if (!this.isExpired(entry)) yield [key, entry];
+    }
+  }
+
+  /** Restore timestamps from a snapshot without renewing the entry. */
+  protected restore(key: K, entry: TimedEntry<V>): void {
+    if (!this._isDisposed && !this.isExpired(entry)) this.entries.set(key, entry);
+  }
+
   /**
    * Run cleanup immediately, removing all expired entries.
    *
