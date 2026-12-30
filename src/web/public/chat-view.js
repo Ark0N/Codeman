@@ -704,12 +704,12 @@ Object.assign(CodemanApp.prototype, {
   // ─── Sync with the active session ────────────────────────────
 
   /** app.js selectSession(): the active session changed. */
-  onChatViewActiveSession(sessionId) {
+  onChatViewActiveSession(sessionId, focus = true) {
     const view = this._chatView;
     if (view && view.sessionId && view.sessionId !== sessionId) {
       this._chatViewDrafts().set(view.sessionId, view.input.value);
     }
-    this._chatViewSync({ focus: true });
+    this._chatViewSync({ focus });
   },
 
   /**
@@ -780,7 +780,11 @@ Object.assign(CodemanApp.prototype, {
     // keep reaching the pane behind the chat view. Move that focus to the conversation now,
     // whatever the tab-switch rule says: focusing the conversation opens no soft keyboard.
     if (this._chatViewFocusInTerminal()) view.scroller.focus({ preventScroll: true });
-    if (focus) requestAnimationFrame(() => view.input.focus({ preventScroll: true }));
+    if (!focus) return;
+    const startedInOtherPane = this._otherPaneHasKeyboard?.();
+    requestAnimationFrame(() => {
+      if (startedInOtherPane || !this._otherPaneHasKeyboard?.()) view.input.focus({ preventScroll: true });
+    });
   },
 
   /** Hide everything (home screen, session gone). */

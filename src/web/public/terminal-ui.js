@@ -5487,6 +5487,11 @@ Object.assign(CodemanApp.prototype, {
     return { terminal: tile.terminal, sessionId, isPrimary: false, tile };
   },
 
+  _otherPaneHasKeyboard() {
+    const field = this._focusedTile?.terminal?.textarea;
+    return !!field && field === document.activeElement;
+  },
+
   /** Record which second pane holds the keyboard (null: the primary terminal). */
   _noteFocusedTile(tile) {
     if ((tile || null) !== (this._focusedTile || null) && typeof CjkInput !== 'undefined') {
