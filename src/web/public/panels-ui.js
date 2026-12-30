@@ -4819,7 +4819,9 @@ Object.assign(CodemanApp.prototype, {
     if (
       !this.isFilePreviewPage &&
       previewLoad === this._filePreviewLoad &&
-      this.$('filePreviewOverlay')?.classList.contains('visible')
+      this.$('filePreviewOverlay')?.classList.contains('visible') &&
+      // The grid opens OVER a docked preview, so that one stays; it would hide behind a floating one.
+      !this.$('filePreviewOverlay').classList.contains('is-docked')
     )
       this.closeFilePreview();
     this.folderGrid = { sessionId, ...result.data, index: null };

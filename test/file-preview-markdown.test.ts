@@ -964,6 +964,14 @@ describe('Markdown preview :line suffixes and trailing-slash folder links', () =
     shipped.closeFolderGrid();
     await shipped.openFilePreview('docs/README.md', 's1');
 
+    // Docked preview: the grid opens over it, so the document stays.
+    previewOverlay.classList.add('is-docked');
+    byText('sub').dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true, cancelable: true }));
+    await vi.waitFor(() => expect(gridOverlay.classList.contains('visible')).toBe(true));
+    expect(previewOverlay.classList.contains('visible')).toBe(true);
+    previewOverlay.classList.remove('is-docked');
+    shipped.closeFolderGrid();
+
     // File preview tab: the preview stays open while the grid opens over it.
     shipped.isFilePreviewPage = true;
     byText('out').dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true, cancelable: true }));
@@ -972,7 +980,7 @@ describe('Markdown preview :line suffixes and trailing-slash folder links', () =
     expect(gridTitle.textContent).toBe('/tmp/out');
 
     const sub = '/home/alice/repo/docs/sub';
-    expect(folderCalls).toEqual([sub, sub, sub, '/tmp/out']);
+    expect(folderCalls).toEqual([sub, sub, sub, sub, '/tmp/out']);
 
     shipped.isFilePreviewPage = false;
     byText('note').dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true, cancelable: true }));
