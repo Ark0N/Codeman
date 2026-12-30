@@ -346,6 +346,227 @@ function loadModule(opts: { messages?: Msg[][]; realApp?: boolean } = {}) {
 
 const settle = () => new Promise((r) => setTimeout(r, 0));
 
+describe('inline Chat approvals', () => {
+  type Approval = {
+    id: string;
+    sessionId: string;
+    kind: 'permission' | 'question' | 'idle';
+    toolName?: string;
+    toolSummary?: string;
+    message?: string;
+    context?: string;
+    answerInTerminal?: boolean;
+    options?: { n: number; label: string }[];
+  };
+
+  const permission: Approval = {
+    id: 's1:2',
+    sessionId: 's1',
+    kind: 'permission',
+    toolName: 'Read',
+    toolSummary: 'Open project notes',
+    context: 'Read project notes?\n1. Allow this read only\n2. Deny',
+    options: [
+      { n: 1, label: 'Allow this read only' },
+      { n: 2, label: 'Deny' },
+    ],
+  };
+
+  function loadApprovalChat(approvalsInboxEnabled?: boolean) {
+    const { app, win } = loadModule();
+    win.eval(read('approvals-ui.js'));
+    win.eval(read('mobile-overview.js'));
+    const settings = { approvalsInboxEnabled };
+    const events = app as ChatApp & {
+      _onApprovalPending: (item: Approval) => void;
+      _onApprovalUpdated: (item: Approval) => void;
+      _onApprovalResolved: (item: Approval) => void;
+      answerApproval: (id: string, action: string, option: number) => Promise<void>;
+      renderApprovals: () => void;
+      seedApprovals: () => Promise<void>;
+    };
+    Object.assign(events, {
+      approvals: new Map(),
+      loadAppSettingsFromStorage: () => settings,
+      setPendingHook(sessionId: string, hook: string) {
+        const hooks = app.pendingHooks.get(sessionId) || new Set<string>();
+        hooks.add(hook);
+        app.pendingHooks.set(sessionId, hooks);
+        app.onChatViewHooksChanged(sessionId);
+      },
+      clearPendingHooks(sessionId: string, hook: string) {
+        app.pendingHooks.get(sessionId)?.delete(hook);
+        app.onChatViewHooksChanged(sessionId);
+      },
+    });
+    app.setChatViewMode('s1', 'chat');
+    return { app: events, win, settings };
+  }
+
+  it('keeps the hook fallback when the setting is absent or disabled, even with a cached approval', () => {
+    const { app, settings } = loadApprovalChat();
+    const { dialog } = app._chatView;
+    app.pendingHooks.set('s1', new Set(['permission_prompt']));
+    app._onApprovalPending(permission);
+    expect(dialog.hidden).toBe(false);
+    expect(dialog.querySelector('.chat-view-dialog-text')?.textContent).toBe(
+      'Claude is waiting for your answer in the terminal.'
+    );
+    expect(dialog.querySelector('.chat-view-approval-answers')).toBeNull();
+    expect(dialog.querySelector('details')?.hidden).toBe(true);
+
+    settings.approvalsInboxEnabled = true;
+    app.renderApprovals();
+    const oldChoice = dialog.querySelector<HTMLButtonElement>('.chat-view-approval-answers button')!;
+    expect(oldChoice.textContent).toBe('1. Allow this read only');
+    settings.approvalsInboxEnabled = false;
+    app.renderApprovals();
+    expect(dialog.querySelector('.chat-view-approval-answers')).toBeNull();
+    expect(dialog.querySelector('pre')?.textContent).toBe('');
+    app._apiJson.mockClear();
+    oldChoice.click();
+    expect(app._apiJson).not.toHaveBeenCalled();
+
+    const terminal = dialog.querySelector<HTMLButtonElement>('.chat-view-dialog-actions button')!;
+    expect(terminal.textContent).toBe('Open terminal');
+    terminal.click();
+    expect(app.chatViewModeFor('s1')).toBe('terminal');
+  });
+
+  it('shows only the active session dialog and retains the hook fallback until choices are parsed', async () => {
+    const { app } = loadApprovalChat(true);
+    const { dialog } = app._chatView;
+    await settle();
+    app._apiJson.mockResolvedValueOnce({ approvals: [{ ...permission, id: 'other:1', sessionId: 's5' }] });
+    await app.seedApprovals();
+    expect(dialog.hidden).toBe(true);
+    app._onApprovalPending({ ...permission, kind: 'idle' });
+    expect(dialog.hidden).toBe(true);
+
+    app.pendingHooks.set('s1', new Set(['permission_prompt']));
+    app._onApprovalPending({ ...permission, options: undefined });
+    expect(dialog.hidden).toBe(false);
+    expect(dialog.querySelector('.chat-view-dialog-text')?.textContent).toContain('waiting for your answer');
+    expect(dialog.querySelector('.chat-view-approval-answers')).toBeNull();
+    app._onApprovalUpdated(permission);
+    expect(dialog.querySelector('.chat-view-dialog-text')?.textContent).toBe('Read: Open project notes');
+    expect(dialog.querySelector('.chat-view-approval-answers button')?.textContent).toBe('1. Allow this read only');
+  });
+
+  it('loads existing choices when the inbox is enabled after a hook-only seed', async () => {
+    const { app, settings } = loadApprovalChat(false);
+    const { dialog } = app._chatView;
+    app._apiJson.mockResolvedValueOnce({ approvals: [permission] });
+    await app.seedApprovals();
+    expect(dialog.hidden).toBe(false);
+    expect(dialog.querySelector('.chat-view-approval-answers')).toBeNull();
+
+    app._apiJson.mockClear();
+    app._apiJson.mockResolvedValueOnce({ approvals: [permission] });
+    settings.approvalsInboxEnabled = true;
+    app.renderApprovals();
+    await settle();
+    expect(app._apiJson).toHaveBeenCalledExactlyOnceWith('/api/approvals');
+    expect(dialog.querySelectorAll('.chat-view-approval-answers button')).toHaveLength(2);
+  });
+
+  it('deduplicates answers and keeps Send locked when resolution arrives before the answer response', async () => {
+    const { app, win } = loadApprovalChat(true);
+    const { dialog, input, sendBtn } = app._chatView;
+    input.value = 'A draft for after the answer';
+    input.dispatchEvent(new win.Event('input'));
+    app._onApprovalPending(permission);
+    const button = dialog.querySelector<HTMLButtonElement>('.chat-view-approval-answers button')!;
+
+    let finish!: (value: unknown) => void;
+    app._apiJson.mockClear();
+    app._apiJson.mockImplementationOnce(() => new Promise((resolve) => (finish = resolve)));
+    button.click();
+    // The drawer or a notification can call this method while the Chat answer is pending.
+    void app.answerApproval(permission.id, 'option', 2);
+    expect(app._apiJson).toHaveBeenCalledExactlyOnceWith('/api/approvals/s1%3A2/answer', {
+      method: 'POST',
+      body: { action: 'option', option: 1 },
+    });
+    expect(dialog.querySelector('.chat-view-dialog-text')?.textContent).toBe('Sending answer...');
+    expect(dialog.querySelectorAll('.chat-view-approval-answers button:disabled')).toHaveLength(2);
+    app._onApprovalResolved(permission);
+    expect(sendBtn.disabled).toBe(true);
+    finish({ id: permission.id, sessionId: 's1', action: 'option' });
+    await settle();
+    expect(dialog.hidden).toBe(true);
+    expect(sendBtn.disabled).toBe(false);
+    expect(input.value).toBe('A draft for after the answer');
+  });
+
+  it('keeps choices locked during a failed answer refresh and lets the user retry the restored prompt', async () => {
+    const { app } = loadApprovalChat(true);
+    const { dialog } = app._chatView;
+    app._onApprovalPending(permission);
+    app._apiJson.mockResolvedValueOnce(null);
+    let finishRefresh!: (value: unknown) => void;
+    app._apiJson.mockImplementationOnce(() => new Promise((resolve) => (finishRefresh = resolve)));
+    const answer = app.answerApproval(permission.id, 'option', 1);
+    await settle();
+    expect(dialog.querySelector('.chat-view-dialog-text')?.textContent).toBe('Sending answer...');
+    finishRefresh({ approvals: [permission] });
+    await answer;
+    expect(dialog.querySelectorAll('.chat-view-approval-answers button:enabled')).toHaveLength(2);
+
+    app._apiJson.mockResolvedValueOnce({ id: permission.id, sessionId: 's1', action: 'option' });
+    await app.answerApproval(permission.id, 'option', 2);
+    expect(dialog.hidden).toBe(true);
+  });
+
+  it('renders captured text and choice labels literally in a collapsible prompt', () => {
+    const { app } = loadApprovalChat(true);
+    const { dialog } = app._chatView;
+    const markup = '<img src=x onerror="window.promptMarkupRan=true">';
+    const context = `Choose a build\n1. ${markup}`;
+    app._onApprovalPending({
+      id: 's1:4',
+      sessionId: 's1',
+      kind: 'question',
+      message: markup,
+      context,
+      options: [
+        { n: 1, label: markup },
+        { n: 2, label: 'Type something.' },
+        { n: 3, label: 'Chat about this' },
+      ],
+    });
+    const details = dialog.querySelector('details')!;
+    expect(details.hidden).toBe(false);
+    expect(details.open).toBe(false);
+    expect(details.querySelector('summary')?.textContent).toBe('Terminal prompt details');
+    details.querySelector('summary')!.click();
+    expect(details.open).toBe(true);
+    expect(details.querySelector('pre[data-i18n-skip]')?.textContent).toBe(context);
+    expect(dialog.querySelector('.chat-view-dialog-text')?.textContent).toBe(markup);
+    expect(Array.from(dialog.querySelectorAll('.chat-view-approval-answers button'), (b) => b.textContent)).toEqual([
+      `1. ${markup}`,
+    ]);
+    expect(dialog.querySelector('img, [onerror]')).toBeNull();
+    app._onApprovalPending(permission);
+    expect(details.open).toBe(false);
+  });
+
+  it.each([
+    { context: 'Space to toggle selections' },
+    { options: [{ n: 1, label: '[ ] Staging' }] },
+    { answerInTerminal: true },
+  ])('keeps unsupported question choices in the terminal (%j)', (terminalOnly) => {
+    const { app } = loadApprovalChat(true);
+    const { dialog } = app._chatView;
+    app._onApprovalPending({ ...permission, kind: 'question', ...terminalOnly });
+    expect(dialog.hidden).toBe(false);
+    expect(dialog.querySelector('.chat-view-approval-answers')).toBeNull();
+    expect(dialog.querySelector<HTMLButtonElement>('.chat-view-dialog-actions button')?.textContent).toBe(
+      'Open terminal'
+    );
+  });
+});
+
 describe('chat view module', () => {
   it('is offered only for sessions whose run mode has a Claude transcript, local or Docker', () => {
     const { app } = loadModule();
@@ -1202,7 +1423,7 @@ describe('chat view module', () => {
     expect(app._api).not.toHaveBeenCalled();
     expect(input.value).toBe('yes, do it');
     expect(app._chatView.thread.querySelector('.chat-view-msg-pending')).toBeNull();
-    expect(app.showToast).toHaveBeenCalledWith('Claude is waiting for your answer in the terminal.', 'warning');
+    expect(app.showToast).toHaveBeenCalledWith('Respond to the pending prompt before sending a message', 'warning');
 
     // The dialog was answered: Send works again.
     app.pendingHooks.delete('s1');

@@ -25,6 +25,7 @@ function fakeElement(): any {
     setAttribute(name: string, value: string) {
       el.attrs[name] = value;
     },
+    addEventListener() {},
     appendChild(child: any) {
       el.children.push(child);
       return child;
@@ -49,7 +50,7 @@ function loadOverviewApp(overrides: Record<string, any> = {}) {
   // constants.js first: it installs the row comparator (window.CodemanSessionOrder)
   // that buildMobileOverviewModel() sorts every section with, shared with the
   // desktop rail so the two home screens cannot order the same list differently.
-  for (const file of ['constants.js', 'mobile-overview.js']) {
+  for (const file of ['constants.js', 'approvals-ui.js', 'mobile-overview.js']) {
     vm.runInContext(readFileSync(resolve(PUBLIC, file), 'utf8'), context, { filename: file });
   }
 
@@ -66,6 +67,36 @@ const CASES = [
   { name: 'beta', path: '/home/arkon/codeman-cases/beta', location: 'local' },
   { name: 'boxed', path: '/srv/boxed', location: 'docker' },
 ];
+
+describe('mobile overview approval strip', () => {
+  it('keeps compact choices below the session button when the inbox is enabled', () => {
+    const approval = {
+      id: 'a:1',
+      sessionId: 'a',
+      kind: 'permission',
+      options: [{ n: 1, label: 'Allow this explicitly named operation' }],
+    };
+    const settings = { approvalsInboxEnabled: true };
+    const app = loadOverviewApp({
+      approvals: new Map([[approval.id, approval]]),
+      loadAppSettingsFromStorage: () => settings,
+    });
+    const { needsYou } = app.buildMobileOverviewModel({
+      sessions: [session({ id: 'a' })],
+      cases: CASES,
+      pendingHooks: new Map([['a', new Set(['permission_prompt'])]]),
+    });
+    const wrapper = app._buildMobileOverviewRow(needsYou[0]);
+    expect(wrapper.className).toBe('mobile-overview-row-wrap');
+    expect(wrapper.children[0].type).toBe('button');
+    const strip = wrapper.children[1];
+    expect(strip.className).toBe('mobile-overview-approval-strip');
+    expect(strip.children[0].textContent).toBe(`1. ${approval.options[0].label.slice(0, 24)}\u2026`);
+
+    settings.approvalsInboxEnabled = false;
+    expect(app._buildMobileOverviewRow(needsYou[0]).className).toBe('mobile-overview-row mobile-overview-row--needs');
+  });
+});
 
 function session(over: Record<string, any>) {
   return { id: 'x', status: 'idle', mode: 'claude', workingDir: '/home/arkon/default/claudeman', ...over };

@@ -1,9 +1,9 @@
 /**
  * @fileoverview Approvals Inbox UI: cross-session queue of prompts waiting on a human.
  *
- * Everything here is gated on the OPT-IN `approvalsInboxEnabled` setting
- * (synced, default OFF): with it off, no bell, no drawer, no overview strips,
- * no seeding. When on, the header bell renders only while items are pending
+ * The bell, drawer, overview strips and inline Chat answers use the opt-in
+ * `approvalsInboxEnabled` setting (synced, default OFF). Pending tab alerts
+ * are seeded regardless of the setting. When on, the bell renders while items are pending
  * (count badge), opening a right-side drawer of approval cards; pending items
  * are seeded from `GET /api/approvals` on init/reconnect (so tab alerts
  * survive a reload) and answered in place via `POST /api/approvals/:id/answer`. Cards render
@@ -29,6 +29,23 @@ Object.assign(CodemanApp.prototype, {
     return this.loadAppSettingsFromStorage().approvalsInboxEnabled === true;
   },
 
+  /** The session's dialog for approval surfaces. Idle prompts take ordinary input. */
+  _approvalDialogForSession(sessionId) {
+    if (!this.approvals?.size || !this.approvalsInboxEnabled()) return null;
+    for (const item of this.approvals.values()) {
+      if (item.sessionId === sessionId && (item.kind === 'permission' || item.kind === 'question')) return item;
+    }
+    return null;
+  },
+
+  _approvalAnswerInFlightForSession(sessionId) {
+    if (!this._approvalAnswersInFlight || !sessionId) return false;
+    for (const pendingSessionId of this._approvalAnswersInFlight.values()) {
+      if (pendingSessionId === sessionId) return true;
+    }
+    return false;
+  },
+
   /**
    * Seed pending approvals from the server. Called from handleInit, i.e. on
    * every page load AND SSE reconnect; this is what makes pending alerts
@@ -48,6 +65,7 @@ Object.assign(CodemanApp.prototype, {
     // behind the setting.
     const data = await this._apiJson('/api/approvals');
     const inboxOn = this.approvalsInboxEnabled();
+    this._approvalsSeededWhileDisabled = !inboxOn;
     for (const item of (data && data.approvals) || []) {
       if (inboxOn) this.approvals.set(item.id, item);
       // ⚠ Skip items a human already looked at (`acknowledgedAt`, set by
@@ -119,17 +137,27 @@ Object.assign(CodemanApp.prototype, {
   },
 
   async answerApproval(id, action, option) {
-    const body = option !== undefined ? { action, option } : { action };
-    const data = await this._apiJson(`/api/approvals/${encodeURIComponent(id)}/answer`, {
-      method: 'POST',
-      body,
-    });
-    if (data) {
-      this.showToast(action === 'deny' ? 'Denied' : 'Answer sent', 'success');
-    } else {
-      // 404/409 = resolved elsewhere or the dialog left the screen; refresh truth.
-      this.showToast('Could not answer, the prompt may already be resolved', 'warning');
-      this.seedApprovals();
+    const pending = (this._approvalAnswersInFlight ||= new Map());
+    if (pending.has(id)) return;
+    const sessionId = this.approvals?.get(id)?.sessionId;
+    pending.set(id, sessionId);
+    try {
+      this.onChatViewHooksChanged?.(sessionId);
+      const body = option !== undefined ? { action, option } : { action };
+      const data = await this._apiJson(`/api/approvals/${encodeURIComponent(id)}/answer`, { method: 'POST', body });
+      if (data) {
+        // The response may arrive before approval:resolved, especially after reconnect.
+        const item = this.approvals?.get(id);
+        if (item) this._onApprovalResolved(item);
+        this.showToast(action === 'deny' ? 'Denied' : 'Answer sent', 'success');
+      } else {
+        // Refresh the queue after a conflict or failed write before offering another answer.
+        this.showToast('Could not answer, the prompt may already be resolved', 'warning');
+        await this.seedApprovals();
+      }
+    } finally {
+      pending.delete(id);
+      this.onChatViewHooksChanged?.(sessionId);
     }
   },
 
@@ -208,17 +236,25 @@ Object.assign(CodemanApp.prototype, {
   },
 
   renderApprovals() {
+    const inboxOn = this.approvalsInboxEnabled();
+    if (inboxOn && this._approvalsSeededWhileDisabled) {
+      // Enabling the inbox after a hook-only seed must load the pending choices.
+      this._approvalsSeededWhileDisabled = false;
+      void this.seedApprovals();
+      return;
+    }
     const count = this.pendingApprovalsCount();
     const btn = document.querySelector('.btn-approvals');
     if (btn) {
       // Marker-class visibility (base header rules are display !important):
       // the bell exists only while something is pending, so the header stays
       // untouched for everyone else.
-      btn.classList.toggle('btn-approvals--hidden', count === 0 || !this.approvalsInboxEnabled());
+      btn.classList.toggle('btn-approvals--hidden', count === 0 || !inboxOn);
       const badge = document.getElementById('approvalsBadge');
       if (badge) badge.textContent = String(count);
     }
     this.renderApprovalsDrawer();
+    this.onChatViewHooksChanged?.(this.activeSessionId);
     // Phone overview NEEDS YOU rows re-render on the tab-render tail; nudge it
     // so inline approve/deny buttons appear without a state change elsewhere.
     this.renderSessionTabs?.();

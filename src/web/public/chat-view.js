@@ -27,8 +27,8 @@
  *   load and a sequence number make a retried request apply once.
  * - Slash commands: typing `/` opens a menu of the session's commands, `/clear` empties the thread
  *   at once, and a bare `/quit` or `/exit` closes the session.
- * - A dialog in the pane (permission, question, plan approval) shows as a notice with a button
- *   that switches to the terminal, where it is answered.
+ * - A dialog in the pane offers its parsed choices when the Approvals Inbox is enabled.
+ *   The notice also offers a way to open the terminal.
  *
  * Messages are model and user text: they go through the Response Viewer's sanitising markdown
  * pipeline (`_buildResponseViewerMessage`), and everything else is set with `textContent`.
@@ -38,6 +38,7 @@
  *   _bindResponseViewerInteractions, _getResponseViewerAgentLabel, _sendInputAsync, showToast, closeSession)
  * @dependency constants.js (CodemanChatView)
  * @dependency api-client.js at runtime (this._api, this._apiJson)
+ * @dependency approvals-ui.js and mobile-overview.js (dialog lookup and answer buttons)
  * @dependency image-input.js at runtime (_admitPromptAttachments, _uploadAndInsertImages)
  * @loadorder 12.595 of 16, after local-model-ui.js, before entrance-animations.js
  */
@@ -260,11 +261,13 @@ Object.assign(CodemanApp.prototype, {
 
     const dialog = document.createElement('div');
     dialog.className = 'chat-view-dialog';
-    dialog.setAttribute('role', 'status');
     dialog.hidden = true;
     const dialogText = document.createElement('span');
     dialogText.className = 'chat-view-dialog-text';
-    dialogText.textContent = 'Claude is waiting for your answer in the terminal.';
+    dialogText.setAttribute('role', 'status');
+    dialogText.setAttribute('data-i18n-skip', '');
+    const dialogActions = document.createElement('div');
+    dialogActions.className = 'chat-view-dialog-actions';
     const dialogBtn = document.createElement('button');
     dialogBtn.type = 'button';
     dialogBtn.className = 'chat-view-btn chat-view-btn-primary';
@@ -275,7 +278,16 @@ Object.assign(CodemanApp.prototype, {
       this.setChatViewMode(id, 'terminal');
       this.terminal?.focus?.();
     });
-    dialog.append(dialogText, dialogBtn);
+    const dialogDetails = document.createElement('details');
+    dialogDetails.className = 'chat-view-dialog-details';
+    dialogDetails.hidden = true;
+    const detailsSummary = document.createElement('summary');
+    detailsSummary.textContent = 'Terminal prompt details';
+    const dialogContext = document.createElement('pre');
+    dialogContext.setAttribute('data-i18n-skip', '');
+    dialogDetails.append(detailsSummary, dialogContext);
+    dialogActions.append(dialogBtn);
+    dialog.append(dialogText, dialogActions, dialogDetails);
 
     const status = document.createElement('div');
     status.className = 'chat-view-status';
@@ -481,6 +493,10 @@ Object.assign(CodemanApp.prototype, {
       thread,
       empty,
       dialog,
+      dialogText,
+      dialogBtn,
+      dialogDetails,
+      dialogContext,
       status,
       statusText,
       input,
@@ -770,8 +786,6 @@ Object.assign(CodemanApp.prototype, {
     view.input.placeholder = this._chatViewTouchPrimary()
       ? this._chatViewT('Message {agent}', { agent })
       : this._chatViewT('Message {agent} (Enter to send, Shift+Enter for a new line)', { agent });
-    view.root.querySelector('.chat-view-dialog-text').textContent =
-      `${agent} is waiting for your answer in the terminal.`;
     this._chatViewSyncDialog(id);
     this._chatViewRenderStatus();
     this._chatViewSyncComposer();
@@ -864,7 +878,7 @@ Object.assign(CodemanApp.prototype, {
     this._chatViewReload();
   },
 
-  /** app.js updateTabAlertFromHooks(): a dialog appeared or was answered. */
+  /** A hook alert or Approvals Inbox item changed for this session. */
   onChatViewHooksChanged(sessionId) {
     if (sessionId !== this._chatView?.sessionId || !this._chatViewShowing()) return;
     this._chatViewSyncDialog(sessionId);
@@ -878,7 +892,12 @@ Object.assign(CodemanApp.prototype, {
    */
   _chatViewDialogPending(sessionId) {
     const hooks = this.pendingHooks?.get(sessionId);
-    return !!hooks && (hooks.has('permission_prompt') || hooks.has('elicitation_dialog'));
+    return Boolean(
+      hooks?.has('permission_prompt') ||
+      hooks?.has('elicitation_dialog') ||
+      this._approvalDialogForSession?.(sessionId) ||
+      this._approvalAnswerInFlightForSession?.(sessionId)
+    );
   },
 
   /**
@@ -892,10 +911,52 @@ Object.assign(CodemanApp.prototype, {
     return !!paneExit && typeof paneExit === 'object';
   },
 
+  _chatViewAnswerOptions(approval) {
+    if (approval.answerInTerminal) return [];
+    if (approval.kind !== 'question' && approval.toolName !== 'AskUserQuestion') return approval.options;
+    if (
+      /space to (?:toggle|select)/i.test(approval.context || '') ||
+      approval.options.some((option) => /^\[[ x\u2713]\]/i.test(option.label))
+    ) {
+      return [];
+    }
+    // Keep choices that open an editor reachable through Open terminal.
+    return approval.options.filter(
+      (option) => !/^(?:type something|chat about this)[.!\u2026]*$/i.test(option.label.trim())
+    );
+  },
+
   _chatViewSyncDialog(sessionId) {
     const view = this._chatView;
     if (!view) return;
+    const item = this._approvalDialogForSession?.(sessionId);
+    const approval = item?.options?.length ? item : null;
+    const answering = this._approvalAnswerInFlightForSession?.(sessionId) === true;
     view.dialog.hidden = !this._chatViewDialogPending(sessionId);
+    const agent = this._getResponseViewerAgentLabel?.() || 'Claude';
+    const summary = approval?.toolName
+      ? [approval.toolName, approval.toolSummary].filter(Boolean).join(': ')
+      : approval?.message;
+    const fallback = approval
+      ? this._chatViewT(approval.kind === 'question' ? 'Question for you' : 'Approval needed')
+      : this._chatViewT('{agent} is waiting for your answer in the terminal.', { agent });
+    const message = answering ? this._chatViewT('Sending answer...') : summary || fallback;
+    if (view.dialogText.textContent !== message) view.dialogText.textContent = message;
+    view.dialogBtn.disabled = answering;
+
+    if (view.dialogApproval === approval && view.dialogAnswering === answering) return;
+    if (view.dialogApproval?.id !== approval?.id) view.dialogDetails.open = false;
+    view.dialogApproval = approval;
+    view.dialogAnswering = answering;
+    view.dialogDetails.hidden = !approval?.context;
+    view.dialogContext.textContent = approval?.context || '';
+    const options = approval ? this._chatViewAnswerOptions(approval) : [];
+    view.dialogAnswers?.remove();
+    view.dialogAnswers = options.length
+      ? this._buildSessionApprovalAnswers(approval, { chat: true, disabled: answering, options })
+      : null;
+    if (view.dialogAnswers) view.dialogBtn.before(view.dialogAnswers);
+    view.dialogBtn.classList.toggle('chat-view-btn-primary', !view.dialogAnswers);
   },
 
   /** Whether `sessionId` runs a turn the chat view shows: busy, and not Codeman's keep-alive turn. */
@@ -1410,8 +1471,7 @@ Object.assign(CodemanApp.prototype, {
     }
     // A dialog in the pane would take the text and the Enter. The box keeps the message.
     if (this._chatViewDialogPending(sessionId)) {
-      const agent = this._getResponseViewerAgentLabel?.() || 'Claude';
-      this.showToast?.(`${agent} is waiting for your answer in the terminal.`, 'warning');
+      this.showToast?.(this._chatViewT('Respond to the pending prompt before sending a message'), 'warning');
       return;
     }
     // An agent that exited would never read it. The box keeps the message.

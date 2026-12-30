@@ -105,6 +105,21 @@ describe('the chat view in zh-CN', () => {
     ).toBe('在 Claude 会话右上角显示聊天 / 终端开关。没有它时，Alt+Shift+C 也能切换视图。手机上不可用。');
   });
 
+  it('translates inline approval notices, actions and prompt details', () => {
+    expect(api.t('Approval needed')).toBe('需要批准');
+    expect(api.t('Question for you')).toBe('有问题需要回答');
+    expect(api.t('Terminal prompt details')).toBe('终端提示详情');
+    expect(api.t('Open terminal')).toBe('打开终端');
+    expect(api.t('Sending answer...')).toBe('正在发送回答…');
+    expect(api.t('Answer sent')).toBe('回答已发送');
+    expect(api.t('Denied')).toBe('已拒绝');
+    expect(api.t('Could not answer, the prompt may already be resolved')).toBe('无法回答，此提示可能已处理');
+    expect(api.t('Respond to the pending prompt before sending a message')).toBe('请先回答当前提示，再发送消息');
+    expect(api.t('{agent} is waiting for your answer in the terminal.', { agent: 'Claude' })).toBe(
+      'Claude 正在终端中等待你的回答。'
+    );
+  });
+
   it('translates the picker toast through its own entry and keeps the command', () => {
     expect(api.t('/{command} opens in the terminal. Press Alt+Shift+C to go back to Chat.', { command: 'model' })).toBe(
       '/model 在终端中打开。按 Alt+Shift+C 返回聊天。'

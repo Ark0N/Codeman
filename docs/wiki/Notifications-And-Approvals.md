@@ -134,6 +134,10 @@ Turn it on in **App Settings**. Surfaces:
   phones.
 - **A drawer** listing each waiting card.
 - **NEEDS YOU strips** at the top of the phone overview home screen.
+- **Inline choices in Chat** for supported Claude permission prompts and questions. Expand
+  **Terminal prompt details** to read the captured text. Use **Open terminal** for free-form
+  or multi-select answers, or when the prompt has no parsed choices. With the inbox off,
+  Chat still offers **Open terminal** when a permission or question hook is pending.
 
 Each card shows the session, the case, and the captured prompt with its options. Answering
 sends the keystroke into the session for you: a digit for a menu choice, Escape to decline,
