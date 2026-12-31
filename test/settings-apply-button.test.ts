@@ -122,7 +122,8 @@ describe('Settings Apply button', () => {
         ),
         window: {},
         location: { reload: vi.fn() },
-        VoiceInput: new Proxy({}, { get: () => vi.fn(() => ({})) }),
+        // The provider name is read as text when Apply repaints the voice status rows.
+        VoiceInput: new Proxy({}, { get: (_t, k) => vi.fn(() => (k === 'getActiveProviderName' ? 'None' : {})) }),
         KeyboardAccessoryBar: new Proxy({}, { get: () => vi.fn(() => ({})) }),
         MobileDetection: new Proxy({}, { get: () => vi.fn(() => false) }),
         setTimeout,
