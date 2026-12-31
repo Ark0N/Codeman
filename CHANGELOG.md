@@ -1,5 +1,36 @@
 # aicodeman
 
+## 1.55.1
+
+### Patch Changes
+
+- 0751736: ### Thanks
+
+  The last release of 2026, and of Codeman's first year. Since the first commit on 18 January, 48 of you landed 462 pull requests in it. Thank you, every one of you! Happy New Year!
+  - @aakhter for 131 pull requests: tab groups and the vertical rail, spreadsheet and Markdown previews, the Files panel, terminal links, and all of 1.55.0.
+  - @opticon454 for 70: the Discord bridge, custom model endpoints, config backups, webhooks, Git status and fetch, GitHub Copilot, and case rename.
+  - @JDProfresh for 46: settings that can no longer be torn or lost, custom CLIs, the MCP server, file watchers and the tunnel's login check.
+  - @TeigenZhang for 33: the mobile response viewer, CJK input, the effort setting and Resume Conversation.
+  - @timkjr for 29: split-pane sessions, the OMP backend, terminal history for shells and remote hosts, and the L-shaped tab strip.
+  - @irisitymichaelgrundberg for 28: the chat view, sessions that close when their agent exits, and following an agent into its worktree.
+  - @shenlvkang-collab for 24: auto-named sessions, the path picker, the light skins, and the Chinese interface.
+  - @Lint111 for 14: mobile keyboard and tap handling, and quieter, safer hooks.
+  - @Randalix for 13: `codeman agent`, the agent inbox, the Edit history panel and Wake-on-LAN.
+  - @christianhaberl, @dignfei and @kkalisz for six each: input delivery and the bounded process walk; adopting your own tmux sessions and containers; the terminal dashboard and tmux 3.8.
+  - @ludovicfourrage for five: voice pauses, touch scrolling and HTML uploads.
+  - @DodgyBadger and @Hugo-DDT for four each: the mobile prompt composer and on-demand folders; dead keys, tmux prefix keys and MCP sync.
+  - @johoja12 and @rounakdatta for three each: scrolling and Discord replies; tap-to-open links and terminal recovery.
+  - @ArizeSky, @HadrienKerlero, @arnlaugsson, @jordan8037310, @vrka and @zomby1 for two each: web tabs, iOS typing and Reload history, iPad Safari, worktree names on session rows, Docker reattach, and proxy sign-in with OSC 52 copy.
+  - @JackStuart, @Majow, @ToRvaLDz, @Typhon0, @bitfieldz, @chatgptkrylor, @comzine, @dennisentruencer, @douchekr, @eltociear, @fibr, @henriqueleite42, @ideaCompany, @julian3xl, @kdxcxs, @kolinabir, @kvncrw, @marcfargas, @mtiller, @noahwaldner, @ofri-peretz, @pirronewantlux529-coder, @samarthputhraya, @sunnyzhouy and @w3lld1 for one each. Cron jobs, the terminal WebSocket, WebGL, Nerd Fonts, HTML previews, the reverse-proxy base path and the Japanese README all started that way.
+  - @bearyjd, whose installer and docs work shipped in 1.52.0 without the merge badge.
+  - Everyone who reported a bug, asked a question or tested a fix. A lot of these changes started with you.
+
+  **Turn on Claude voice where you pick it (#964).** Pick Claude as the speech engine while the server's switch for it is off, and a Turn on button now appears right below. Before, you got a microphone that only answered "Claude voice is off".
+
+  **Fixes.**
+  - **Claude voice works right after you turn it on (#964).** The microphone could stay off for a moment after the save. It now also asks the server again before it refuses, so a switch turned on from another device or a renewed login works on the first press.
+  - **Clearer messages when Claude voice is not available (#964).** An unreadable login and a server that cannot be reached each say so.
+
 ## 1.55.0
 
 ### Minor Changes
