@@ -2688,7 +2688,9 @@ export class WebServer extends EventEmitter {
   // OFF by default because turning it on spends the operator's Claude subscription
   // on transcription for anyone who can reach the UI.
   private async getClaudeVoiceEnabled(): Promise<boolean> {
-    const settings = await this.readSettings();
+    // Fresh, not the 2 s cache: the page asks right after saving the switch, keeps the answer,
+    // and a pre-save `false` left the mic saying "Claude voice is off".
+    const settings = await this.readSettings(true);
     return settings.claudeVoiceEnabled === true;
   }
 

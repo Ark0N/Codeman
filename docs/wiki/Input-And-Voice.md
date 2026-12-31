@@ -116,7 +116,10 @@ the mic so another recording can start.
 
 ### Dictating through your Claude login
 
-Off by default; enable it in **App Settings → Voice**.
+Off by default. In **App Settings → Voice**, pick **Claude** as the speech engine, press
+**Turn on** in the row that appears below it, and save. The engine is chosen per device; the
+switch (**Transcribe with this server's Claude login**) counts for the whole server, because
+it uses that machine's Claude subscription.
 
 Claude Code has its own voice mode, but it opens the **host's** microphone, and in Codeman
 the CLI runs headless in a tmux pane while you are in a browser somewhere else entirely. So

@@ -3145,9 +3145,43 @@ Object.assign(CodemanApp.prototype, {
             ? 'No Claude Code login on the server'
             : status.reason === 'malformed'
               ? 'Claude credentials unreadable'
-              : 'Off - enable it above';
+              : status.reason === 'unreachable'
+                ? 'Could not ask the server'
+                : 'Off - enable it above';
     claudeEl.textContent = text;
     claudeEl.className = 'voice-provider-status' + (status?.available ? ' active' : '');
+    this._syncClaudeVoiceHint();
+  },
+
+  /**
+   * The row under Speech engine for a Claude pick the server is not allowed to serve. The pick
+   * is saved per device and the permission (`claudeVoiceEnabled`, which spends the server's
+   * Claude subscription) is a synced switch in another group, so picking Claude alone used to
+   * save fine and leave a mic that only answers "Claude voice is off". The pick never flips the
+   * switch by itself: the row says what it costs and Turn on ticks it, saved with the form.
+   */
+  _syncClaudeVoiceHint() {
+    const row = document.getElementById('voiceClaudeOffRow');
+    if (!row) return;
+    const picked = document.getElementById('voiceProvider').value === 'claude';
+    const allowed = document.getElementById('appSettingsClaudeVoice').checked;
+    // Ticked but not saved yet: the server still answers `disabled`.
+    const pending = allowed && VoiceInput._claudeStatus?.reason === 'disabled';
+    const readOnly = this._settingsReadOnly();
+    row.classList.toggle('set-field-hidden', !picked || (allowed && !pending));
+    document.getElementById('voiceClaudeOffLabel').textContent = pending
+      ? 'Claude voice turns on when you save'
+      : 'Claude voice is off on this server';
+    document.getElementById('voiceClaudeOffDesc').textContent = readOnly
+      ? 'Only an admin can turn it on. Pick another engine until then.'
+      : "Microphone audio goes to Anthropic and is billed to this machine's Claude subscription, for everyone who can reach this UI.";
+    document.getElementById('voiceClaudeTurnOnBtn').style.display = pending || readOnly ? 'none' : '';
+  },
+
+  /** Turn on in that row: tick the synced switch. Save or Apply sends it, like any other switch. */
+  turnOnClaudeVoice() {
+    document.getElementById('appSettingsClaudeVoice').checked = true;
+    this._syncClaudeVoiceHint();
   },
 
   /**
@@ -3712,7 +3746,8 @@ Object.assign(CodemanApp.prototype, {
 
     // Voice availability is a server-side answer, so re-probe after a save:
     // otherwise the mic keeps using the pre-save provider until the next reload.
-    VoiceInput.refreshClaudeStatus();
+    // Apply keeps the modal open, so its status rows are repainted with the answer.
+    Promise.resolve(VoiceInput.refreshClaudeStatus()).then(() => keepOpen && this._renderVoiceProviderStatus());
 
     // The gesture overlay is injected at page render (server reads
     // gestureControlEnabled from settings.json), so a change only takes effect on

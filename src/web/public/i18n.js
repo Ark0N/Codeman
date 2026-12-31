@@ -1152,6 +1152,15 @@
     'Cannot open this preview.': '无法打开此预览。',
     // Dictation whose session closed before the text was sent (voice-input.js).
     'That session has closed; dictation not sent': '该会话已关闭，语音输入未发送',
+    // Claude picked as the speech engine while the server may not use its login (settings-ui.js).
+    'Turn on': '开启',
+    'Claude voice is off on this server': '此服务器上的 Claude 语音已关闭',
+    'Claude voice turns on when you save': '保存后将开启 Claude 语音',
+    "Microphone audio goes to Anthropic and is billed to this machine's Claude subscription, for everyone who can reach this UI.":
+      '麦克风音频会发送到 Anthropic，并计入本机的 Claude 订阅，对所有能访问此界面的人都是如此。',
+    'Only an admin can turn it on. Pick another engine until then.': '只有管理员可以开启。在此之前请选择其他引擎。',
+    'Claude voice is off on this server. Turn it on in Settings > Voice, under Speech engine, then save.':
+      '此服务器上的 Claude 语音已关闭。请在“设置 > 语音”的语音引擎下开启并保存。',
     // Terminal touch-selection bar (long-press to select). The bar is a sibling of
     // `.xterm`, not a descendant, so SKIP_SELECTOR does not cover it and these apply.
     Copy: '复制',

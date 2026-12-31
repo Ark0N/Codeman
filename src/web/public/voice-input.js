@@ -396,11 +396,13 @@ const ClaudeVoiceProvider = {
     };
   },
 
-  /** Map the server's close reason onto something a user can act on. */
+  /** Map the server's unavailable reason (status answer or close reason) onto something a user can act on. */
   _unavailableMessage(reason) {
-    if (reason === 'expired') return 'Claude login expired. Run a Claude session to refresh it, then try again.';
-    if (reason === 'disabled') return 'Claude voice is off. Enable it in Settings > Voice.';
-    return 'No Claude Code login found on the server. Sign in with `claude` there, or use Deepgram.';
+    if (reason === 'expired') return 'Claude login expired on the server. Run a Claude session there to refresh it, then try again.';
+    if (reason === 'disabled') return 'Claude voice is off on this server. Turn it on in Settings > Voice, under Speech engine, then save.';
+    if (reason === 'malformed') return 'The Claude Code login on the server could not be read. Sign in there again with `claude`.';
+    if (reason === 'unreachable') return 'Could not ask the server whether Claude voice is ready. Try again.';
+    return 'No Claude Code login found on the server. Sign in with `claude` there, or pick another speech engine.';
   },
 
   /** Wire mic -> 16 kHz PCM16 frames -> WebSocket. */
@@ -618,18 +620,21 @@ const VoiceInput = {
   /** Last /api/voice/status answer, or null before the first probe resolves. */
   _claudeStatus: null,
 
+  /** True while a mic press waits for a fresh status answer (_startClaude). */
+  _claudeProbing: false,
+
   /**
    * Re-probe whether this server can transcribe with its Claude Code login.
-   * Called at init and whenever App Settings opens (the setting is server-side,
-   * so another device could have flipped it).
+   * Called at init, whenever App Settings opens or saves, and on a mic press while the
+   * cached answer is "unavailable". Bounded, so that press cannot open the mic long after it.
    */
   async refreshClaudeStatus() {
     try {
-      const res = await fetch('/api/voice/status');
+      const res = await fetch('/api/voice/status', { signal: AbortSignal.timeout?.(4000) });
       const json = await res.json();
-      this._claudeStatus = json?.success ? json.data : { available: false, reason: 'disabled' };
+      this._claudeStatus = json?.success ? json.data : { available: false, reason: 'unreachable' };
     } catch (_e) {
-      this._claudeStatus = { available: false, reason: 'disabled' };
+      this._claudeStatus = { available: false, reason: 'unreachable' };
     }
     return this._claudeStatus;
   },
@@ -684,7 +689,8 @@ const VoiceInput = {
   getActiveProviderName() {
     switch (this._resolveProvider()) {
       case 'claude':
-        return this._claudeAvailable() ? 'Claude (this server’s login)' : 'Claude (unavailable)';
+        if (this._claudeAvailable()) return 'Claude (this server’s login)';
+        return this._claudeStatus?.reason === 'disabled' ? 'Claude (turned off)' : 'Claude (unavailable)';
       case 'deepgram':
         return this._shouldUseDeepgram() ? 'Deepgram Nova-3' : 'Deepgram (no API key)';
       default:
@@ -750,20 +756,25 @@ const VoiceInput = {
     }
   },
 
-  _startClaude() {
+  /**
+   * Start a Claude dictation. A cached "unavailable" is asked again first: the switch may have
+   * been turned on from another device, and an expired login is refreshed by any Claude session,
+   * neither of which this page hears about.
+   */
+  async _startClaude() {
     if (!this._claudeAvailable()) {
-      const reason = this._claudeStatus?.reason;
-      app.showToast(
-        reason === 'expired'
-          ? 'Claude login expired on the server. Run a Claude session to refresh it.'
-          : reason === 'no-credentials'
-            ? 'No Claude Code login found on the server. Sign in there with `claude`.'
-            : 'Claude voice is off. Enable it in Settings > Voice.',
-        'warning'
-      );
-      // Re-probe so a setting flipped on another device is picked up by the next press.
-      this.refreshClaudeStatus();
-      return;
+      if (this._claudeProbing) return;
+      this._claudeProbing = true;
+      try {
+        await this.refreshClaudeStatus();
+      } finally {
+        this._claudeProbing = false;
+      }
+      if (this.isRecording) return;
+      if (!this._claudeAvailable()) {
+        app.showToast(ClaudeVoiceProvider._unavailableMessage(this._claudeStatus?.reason), 'warning');
+        return;
+      }
     }
 
     const cfg = this._getDeepgramConfig();

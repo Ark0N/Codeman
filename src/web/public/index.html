@@ -3512,12 +3512,21 @@
                       <span class="set-row-label">Speech engine</span>
                       <span class="set-row-desc">Auto prefers Claude when this server can transcribe, then Deepgram, then the browser.</span>
                     </div>
-                    <select id="voiceProvider" class="set-select">
+                    <select id="voiceProvider" class="set-select" onchange="app._syncClaudeVoiceHint()">
                       <option value="auto">Auto</option>
                       <option value="claude">Claude</option>
                       <option value="deepgram">Deepgram</option>
                       <option value="webspeech">Browser (Web Speech)</option>
                     </select>
+                  </div>
+                  <!-- The engine pick is per device, the permission to use the server's login is synced:
+                       shown by _syncClaudeVoiceHint() while Claude is picked and not ready to use. -->
+                  <div class="set-row set-field-hidden" id="voiceClaudeOffRow" role="status" data-search="voice claude turn on enable login">
+                    <div class="set-row-text">
+                      <span class="set-row-label" id="voiceClaudeOffLabel">Claude voice is off on this server</span>
+                      <span class="set-row-desc" id="voiceClaudeOffDesc"></span>
+                    </div>
+                    <button class="btn-toolbar btn-sm" id="voiceClaudeTurnOnBtn" type="button" onclick="app.turnOnClaudeVoice()">Turn on</button>
                   </div>
                   <div class="set-row has-field" data-search="voice insert mode compose">
                     <div class="set-row-text">
@@ -3576,7 +3585,7 @@
                       <span class="set-row-label">Transcribe with this server's Claude login</span>
                       <span class="set-row-desc">Dictation with no API key, through the same service Claude Code's own /voice mode uses. Microphone audio goes to Anthropic and is billed to this machine's Claude subscription, for everyone who can reach this UI.</span>
                     </div>
-                    <label class="switch switch-sm"><input type="checkbox" id="appSettingsClaudeVoice"><span class="slider"></span></label>
+                    <label class="switch switch-sm"><input type="checkbox" id="appSettingsClaudeVoice" onchange="app._syncClaudeVoiceHint()"><span class="slider"></span></label>
                   </div>
                   <div class="set-row" data-search="claude voice status credentials">
                     <div class="set-row-text"><span class="set-row-label">Server status</span></div>
