@@ -226,7 +226,7 @@ import { describeUnknownPath, probePathKind, type PathProbeOptions } from '../..
 import { claudeProjectsDir } from '../../utils/claude-transcript.js';
 import { findLatestOmpSessionId } from '../../utils/omp-session-resolver.js';
 import { scanOmpSessionsHistory } from '../../omp-transcript.js';
-import { scanCodexSessionsHistory, codexThreadBySessionId } from '../../codex-transcript.js';
+import { scanCodexSessionsHistory, codexThreadBySessionId, readCodexPaneConversation } from '../../codex-transcript.js';
 import {
   transcriptNeedsScreenCapture,
   getLastTranscriptResponse,
@@ -251,6 +251,7 @@ import {
   type RetitleOutcome,
   type RetitleSurfaceOutcome,
 } from '../../session-retitle.js';
+import { terminalExcerpt } from '../../terminal-title-excerpt.js';
 import { UPLOADS_DIR } from '../paste-image-gc.js';
 import { ClaudeTranscriptReader } from '../claude-response-transcript.js';
 
@@ -1827,28 +1828,54 @@ export function registerSessionRoutes(
         }
         title = normalized;
       } else {
-        if (getCli(session.mode)?.capabilities.transcript !== 'claude-jsonl' || session.remote || session.docker) {
+        if (session.remote || session.docker) {
           reply.code(400);
           return createErrorResponse(
             ApiErrorCode.INVALID_INPUT,
-            'Model-written retitle currently supports local Claude sessions; pass "title" to rename directly'
+            'Model-written retitle requires a local session; pass "title" to rename directly'
           );
         }
-        if (!transcript) {
-          reply.code(409);
-          return createErrorResponse(ApiErrorCode.CONFLICT, 'No conversation transcript found for this session yet');
+        const format = getCli(session.mode)?.capabilities.transcript;
+        const codexConversation =
+          format === 'codex-rollout'
+            ? await readCodexPaneConversation(
+                {
+                  sessionId: session.id,
+                  workingDir: session.workingDir,
+                  createdAt: session.createdAt,
+                  resumeId: session.codexConfig?.resumeSessionId,
+                  lastSubmitAt: session.lastSubmitAt,
+                },
+                session.getCodexHomeOverride?.()
+              )
+            : undefined;
+        const messages = transcript
+          ? (await claudeTranscripts.read(transcript.path).catch(() => null))?.messages
+          : codexConversation?.owned
+            ? codexConversation.messages
+            : undefined;
+        const excerpt = retitleExcerpt(messages ?? []);
+        const hasUserPrompt = excerpt.some((m) => m.role === 'user');
+        // Filtered transcript turns can have unsafe echoes in the pane. A known transcript needs a real prompt.
+        const canUseTerminal = format !== 'claude-jsonl' && !codexConversation?.owned;
+        let terminal: string[] | undefined;
+        if (canUseTerminal && session.muxName) {
+          const capture = await ctx.mux.captureTitleText?.(session.muxName);
+          if (capture) terminal = terminalExcerpt([capture.shellScreen, capture.text]);
         }
-        const parsedTranscript = await claudeTranscripts.read(transcript.path).catch(() => null);
-        const excerpt = retitleExcerpt(parsedTranscript?.messages ?? []);
-        if (!excerpt.some((m) => m.role === 'user')) {
+        if (!terminal?.length && !hasUserPrompt) {
           reply.code(409);
-          return createErrorResponse(ApiErrorCode.CONFLICT, 'Session has no user prompt yet');
+          return createErrorResponse(
+            ApiErrorCode.CONFLICT,
+            canUseTerminal ? 'Session has no usable terminal text yet' : 'Session has no usable user prompt yet'
+          );
         }
-        const rawNativeTitle = await readClaudeTranscriptTitle(transcript.path);
+        const rawNativeTitle = transcript ? await readClaudeTranscriptTitle(transcript.path) : undefined;
         const nativeTitle = rawNativeTitle ? splitTabName(rawNativeTitle).title || undefined : undefined;
         const currentTitle = splitTabName(session.name).title || undefined;
         const prompt = buildRetitlePrompt({
-          messages: excerpt,
+          messages: terminal ? [] : excerpt,
+          terminal,
           currentTitle,
           nativeTitle,
           caseName: basename(session.workingDir || '') || undefined,

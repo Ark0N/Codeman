@@ -1138,31 +1138,47 @@ the folder already exists, and `422` when the mount under `path` does not answer
 
 ## Retitling a session (`POST /api/sessions/:id/retitle`)
 
-Experimental and opt-in: answers `403 FORBIDDEN` until the synced `retitleSessionEnabled` setting is turned on (default OFF).
+Experimental and opt-in. The synced Settings option "Retitle session from conversation"
+(`retitleSessionEnabled`) defaults to OFF. The server returns `403 FORBIDDEN` until it is enabled.
 
-Writes a title from the conversation (or applies a typed one) to both the Codeman tab name and Claude Code's `custom-title` transcript row.
+With an empty or omitted body, a local, non-adopted session uses its Claude transcript or
+owned Codex rollout when a usable user prompt exists. These sessions return 409 until such
+a prompt exists. Codex panes without a provably owned rollout and other local modes without
+a retitle transcript reader use a bounded tmux excerpt with best-effort credential masking before
+it is sent to the model. All model-written titles use the server's Claude Code installation
+and Haiku in an isolated one-shot with a private `0700` working directory and
+`--safe-mode --tools "" --strict-mcp-config --no-session-persistence`.
+Claude Code 2.1.169+ keeps the user's `settings.json` environment block in safe mode,
+so custom gateways can still work.
 
-Body (optional, strict): `{ "title"?: string }`. With `title`, that title is normalized to a single plain line capped at 80 code points, a leading generated `w<n>-<case>: ` prefix is stripped (the tab keeps its own, so it is never doubled; quotes and punctuation stay), and the result is applied with no model call; works on any non-adopted session (API-only). Without it, a local Claude session runs Haiku in an isolated one-shot (`claudeIsolated: true`, `--safe-mode --tools "" --strict-mcp-config --no-session-persistence`, private `0700` cwd) over a fenced JSONL excerpt of the conversation. `--safe-mode` (Claude Code 2.1.169+) keeps the `env` block from the user's `settings.json` so custom gateways/endpoints still work, while disabling `CLAUDE.md`, hooks, skills, plugins, and MCP servers. `--no-session-persistence` avoids leaving a transcript directory behind.
+Body accepts only the optional field `{ "title"?: string }`. With `title`, the API
+applies the text without running a model. It keeps quotes and punctuation, collapses
+the title to one line, caps it at 80 code points and strips a generated `w<n>-<case>: `
+prefix so the tab can keep its own. This form works on any non-adopted session.
 
-Both `PUT /api/sessions/:id/name` and `POST /api/sessions/:id/retitle` write the bare title (with any generated `w<n>-<case>: ` prefix stripped) to Claude's `custom-title` transcript row. A rename to a name that is only such a prefix (`w2-review`) writes that name whole. Native titles read from the transcript are also stripped of any generated prefix before entering the prompt, and generated answers have any generated prefix stripped before being applied.
+Every retitle updates the Codeman tab. When a local Claude transcript exists,
+`POST /api/sessions/:id/retitle` also updates Claude's `custom-title` row with the
+bare title, as `PUT /api/sessions/:id/name` does. A rename to a name that consists
+only of its generated prefix (`w2-review`) writes that name whole. Codex retitles
+are tab-only, and Codex's native title stays as set in Codex.
 
-Surface outcomes (`surfaces.codeman` and `surfaces.native`):
+Surface outcomes for `surfaces.codeman` and `surfaces.native`:
 
-- `updated`: the surface was written with the new title;
-- `unchanged`: the surface already had that title, so nothing was written;
-- `unsupported`: no local Claude transcript exists for the session (non-Claude, remote, Docker, or transcript not yet created);
-- `failed`: writing the `custom-title` row returned false or threw.
+- `updated` means the title was written.
+- `unchanged` means the surface already had that title.
+- `unsupported` means there is no available local Claude transcript for the native write, including Codex.
+- `failed` means writing the Claude `custom-title` row failed.
 
-Note: a Claude session launched with `--name` writes its own title back after the next turn, so `native: "updated"` does not persist there.
+A Claude session launched with `--name` can write its pinned native title back on the next turn.
 
 | Status | Error code | When |
 | ------ | ---------- | ---- |
-| `200` | — | Returns `{ title, name, outcome: "updated" \| "unchanged", surfaces: { codeman, native } }` |
-| `400` | `INVALID_INPUT` | invalid body, empty/generic/prefix-only typed title, adopted session, or model-written retitle requested on a non-Claude/remote/Docker session |
+| `200` | | Returns `{ title, name, outcome: "updated" \| "unchanged", surfaces: { codeman, native } }` |
+| `400` | `INVALID_INPUT` | Invalid body, empty/generic/prefix-only typed title, adopted session, or a model-written retitle requested on a remote or Docker session |
 | `403` | `FORBIDDEN` | `retitleSessionEnabled` is off |
-| `404` | `NOT_FOUND` | session not found |
-| `409` | `CONFLICT` | a retitle is already running, no transcript/user prompt exists yet, the session closed mid-request, or the session was renamed while retitling |
-| `502` | `OPERATION_FAILED` | the title model failed, timed out (60 s), or returned no usable title |
+| `404` | `NOT_FOUND` | Session not found |
+| `409` | `CONFLICT` | A retitle is already running, there is no usable transcript prompt or terminal text, or the session closed or was renamed while retitling |
+| `502` | `OPERATION_FAILED` | The title model failed, timed out (60 s), or returned no usable title |
 
 ## Rendered HTML files
 

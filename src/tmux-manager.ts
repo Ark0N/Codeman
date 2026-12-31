@@ -34,6 +34,7 @@ import { execSync, exec, execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 
 const execAsync = promisify(exec);
+const execFileAsync = promisify(execFile);
 import { existsSync, readFileSync, mkdirSync, realpathSync } from 'node:fs';
 import { writeFile, rename } from 'node:fs/promises';
 import { dirname } from 'node:path';
@@ -73,6 +74,7 @@ import {
 } from './types.js';
 import { getCli } from './config/cli-registry/registry.js';
 import { missingCliMessage, resolveCliBinDir } from './utils/cli-resolver.js';
+import { dropUnanchoredRows } from './terminal-title-excerpt.js';
 import {
   buildSpawnCommandFromRegistry,
   configSetenvValues,
@@ -160,6 +162,8 @@ import { DEFAULT_TMUX_HISTORY_LIMIT, DEFAULT_TERMINAL_BUFFER_MAX_BYTES } from '.
  * capture must be allowed to exceed the final payload size.
  */
 const FULL_HISTORY_CAPTURE_SLACK_BYTES = 8 * 1024 * 1024;
+const TITLE_CAPTURE_LINES = 1_500;
+const TITLE_CAPTURE_MAX_BYTES = 4 * 1024 * 1024;
 
 /** Delay after tmux session creation — enough for detached tmux to be queryable */
 const TMUX_CREATION_WAIT_MS = 100;
@@ -4797,6 +4801,48 @@ export class TmuxManager extends EventEmitter implements TerminalMultiplexer {
       // on a timer; the caller treats null as "no evidence either way".
       return null;
     }
+  }
+
+  /** Capture joined rows for retitle using the same pane for both screens. */
+  async captureTitleText(muxName: string): Promise<{ text: string; shellScreen: string | null } | null> {
+    if (!isValidMuxName(muxName)) return null;
+    const run = this.titleCaptureRunner();
+    if (!run) return null;
+    try {
+      const details = await run([
+        'display-message',
+        '-p',
+        '-t',
+        muxName,
+        '#{pane_id} #{alternate_on} #{history_size} #{history_limit}',
+      ]);
+      const match = /^(%\d+) ([01]) (\d+) (\d+)\s*$/.exec(details);
+      if (!match) return null;
+      const [, pane, alternate, history, limit] = match;
+      const capture = await run(['capture-pane', '-p', '-J', '-S', `-${TITLE_CAPTURE_LINES}`, '-t', pane]);
+      const atLimit = Number(limit) > 0 && Number(history) >= Number(limit);
+      const text = atLimit || Number(history) > TITLE_CAPTURE_LINES ? dropUnanchoredRows(capture) : capture;
+      let shellScreen: string | null = null;
+      if (alternate === '1') {
+        shellScreen = await run(['capture-pane', '-a', '-p', '-J', '-t', pane]).catch(() => null);
+        if (shellScreen && Number(history) > 0) shellScreen = dropUnanchoredRows(shellScreen);
+      }
+      return { text, shellScreen };
+    } catch {
+      return null;
+    }
+  }
+
+  protected titleCaptureRunner(): ((args: string[]) => Promise<string>) | null {
+    if (IS_TEST_MODE) return null;
+    return async (args) => {
+      const { stdout } = await execFileAsync('tmux', ['-L', this.tmuxSocket, ...args], {
+        encoding: 'utf8',
+        timeout: EXEC_TIMEOUT_MS,
+        maxBuffer: TITLE_CAPTURE_MAX_BYTES,
+      });
+      return stdout;
+    };
   }
 
   capturePaneBuffer(muxName: string, paneTarget?: string, opts?: PaneCaptureOptions): string | null {

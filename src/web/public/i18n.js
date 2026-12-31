@@ -112,8 +112,8 @@
     'Retitle session': '重新命名会话标题',
     'Retitling session…': '正在重新生成会话标题…',
     'Retitle session from conversation': '根据对话重新生成会话标题',
-    "Adds a Retitle session action to a session's ⋯ menu that updates the tab name and Claude's own session title from the conversation using an isolated Haiku one-shot (local Claude sessions only; typed titles are API-only). The ⋯ menu is on the active tab of the tab strip (not on phones), in the vertical tab rail, the expanded left sidebar and each tile's header. Off by default; while off the route refuses every request.":
-      '在会话的 ⋯ 菜单中添加“重新命名会话标题”操作，使用隔离的 Haiku 单次调用根据对话更新标签页名称和 Claude 自身的会话标题（仅限本地 Claude 会话；手动指定标题仅支持 API）。⋯ 菜单位于标签栏的当前标签页上（手机除外）、垂直标签栏、展开的左侧边栏和每个窗格的标题栏中。默认关闭；关闭时该接口会拒绝所有请求。',
+    'Adds Retitle session to the actions menu on the active tab of the tab strip (not on phones), in the vertical tab rail, expanded left sidebar and tile headers. Uses isolated Haiku to name a local tab from a Claude or Codex conversation, or from masked terminal text. Claude can also update its own title. Off by default.':
+      '在标签栏的当前标签页（手机除外）、垂直标签栏、展开的左侧边栏和窗格标题栏的操作菜单中添加重新命名会话标题选项。使用隔离的 Haiku 根据 Claude 或 Codex 对话或经过脱敏的终端文本为本地标签页命名。Claude 也可以更新自己的标题。默认关闭。',
     'New session': '新建会话',
     // The Cmd+K palette's new-session agent switch (panels-ui.js, its title tooltip).
     'Agent for the new session (Left/Right to change)': '新会话使用的智能体（按左/右方向键切换）',

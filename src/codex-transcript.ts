@@ -62,6 +62,7 @@
 import { open, readdir, realpath, stat } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 
+import { resolveEffectiveCodexHome } from './agent-codex-identity.js';
 import {
   codexMessageFromLine,
   codexSessionsRoot,
@@ -591,46 +592,19 @@ async function sameDirectory(a: string, b: string): Promise<boolean> {
   return ra !== null && ra === rb;
 }
 
-/**
- * Which codex thread each dead pane was holding, for reboot restore. One walk of
- * the store answers every request.
- *
- * The answer is EXACT or it is `null`. Two kinds of evidence count, and nothing
- * else does (never the newest rollout in a directory, never cwd alone):
- *
- *  - a rollout whose `session_meta.originator` is this pane's `codeman_<id>`
- *    (codex stamps CODEX_INTERNAL_ORIGINATOR_OVERRIDE there), not older than the
- *    session, and not a sub-agent thread codex spawned for itself;
- *  - the rollout of the thread the pane was launched to resume, found by its
- *    file name, because a resumed rollout keeps its original `session_meta`.
- *
- * When both exist, or `/new` inside the TUI left several owned rollouts, the
- * pane was on the one written last, which is the rule `codexThreadBySessionId()`
- * applies. Two candidates written in the same millisecond, a candidate whose
- * `cwd` is another directory, a candidate last written before the pane's last
- * Enter (the pane moved to another thread with `/resume` inside the TUI, which
- * leaves no originator stamp; see {@link CodexPaneThreadRequest.lastSubmitAt}),
- * or a budget that ran out before the store was read far enough back all answer
- * `null`, and the session is not offered. An aborted `options.signal` answers
- * `null` for every pane and stops the walk at its next read.
- *
- * Bounded: the walk stops at the oldest session's creation time (minus clock
- * skew), owned rollouts are recognised from a {@link PREFIX_BYTES} prefix, and
- * only a prefix that names a pending pane, or does not show the key at all,
- * costs a full head read.
- */
-export async function resolveCodexPaneThreads(
+async function resolveCodexPaneRollouts(
   requests: readonly CodexPaneThreadRequest[],
   budget: CodexPaneThreadBudget = DEFAULT_CODEX_PANE_THREAD_BUDGET,
-  options: { signal?: AbortSignal } = {}
-): Promise<Map<string, string | null>> {
-  const allNull = () => new Map<string, string | null>(requests.map((r) => [r.sessionId, null]));
+  options: { signal?: AbortSignal; sessionsRoot?: string; allowStaleSubmit?: boolean } = {}
+) {
+  type Rollout = { path: string; size: number; threadId: string };
+  const allNull = () => new Map<string, Rollout | null>(requests.map((r) => [r.sessionId, null]));
   const out = allNull();
   if (requests.length === 0) return out;
   // A caller that gave up (the boot deadline) has answered null already; stop reading.
   const aborted = () => options.signal?.aborted === true;
 
-  const files = await listRollouts(codexSessionsRoot());
+  const files = await listRollouts(options.sessionsRoot ?? codexSessionsRoot());
   if (aborted()) return allNull();
   let prefixReads = 0;
   let headReads = 0;
@@ -730,7 +704,7 @@ export async function resolveCodexPaneThreads(
 
     // A pane that switched threads with `/resume` inside the TUI submitted after the
     // last write to the thread it left: that thread is not the one it was on.
-    const submitAt = p.req.lastSubmitAt ?? 0;
+    const submitAt = options.allowStaleSubmit ? 0 : (p.req.lastSubmitAt ?? 0);
     if (submitAt > chosen.mtimeMs + SUBMIT_WRITE_TOLERANCE_MS) continue;
 
     if (aborted()) return allNull();
@@ -739,10 +713,61 @@ export async function resolveCodexPaneThreads(
     if (!identity || identity.threadId !== chosen.threadId || isCodexSpawnedThread(identity)) continue;
     if (!CODEX_THREAD_ID.test(chosen.threadId)) continue;
     if (!identity.cwd || !(await sameDirectory(identity.cwd, p.req.workingDir))) continue;
-    out.set(p.req.sessionId, chosen.threadId);
+    out.set(p.req.sessionId, chosen);
   }
 
   return aborted() ? allNull() : out;
+}
+
+/**
+ * Resolve each pane's Codex thread ID for reboot restore in one bounded store walk.
+ * The pane's originator stamp or configured resume ID establishes ownership.
+ * Ambiguous, stale, unverified, or budget-exhausted lookups return `null`.
+ * Aborting the walk returns `null` for every pane.
+ */
+export async function resolveCodexPaneThreads(
+  requests: readonly CodexPaneThreadRequest[],
+  budget?: CodexPaneThreadBudget,
+  options?: { signal?: AbortSignal }
+): Promise<Map<string, string | null>> {
+  const rollouts = await resolveCodexPaneRollouts(requests, budget, options);
+  return new Map(Array.from(rollouts, ([sessionId, rollout]) => [sessionId, rollout?.threadId ?? null]));
+}
+
+/** A bounded sample from a verified rollout, even if the last Enter wrote nothing. */
+export async function readCodexPaneConversation(
+  request: CodexPaneThreadRequest,
+  codexHome?: string
+): Promise<{ owned: true; messages: Array<{ role: 'user' | 'assistant'; text: string }> } | { owned: false }> {
+  const sessionsRoot = join(resolveEffectiveCodexHome(codexHome, request.workingDir), 'sessions');
+  const rollouts = await resolveCodexPaneRollouts([request], undefined, { sessionsRoot, allowStaleSubmit: true }).catch(
+    () => null
+  );
+  const rollout = rollouts?.get(request.sessionId);
+  if (!rollout) return { owned: false };
+  const whole = rollout.size <= HEAD_BYTES + TAIL_BYTES;
+  const head = await readHead(rollout.path, whole ? rollout.size : HEAD_BYTES);
+  const windows = whole
+    ? [head]
+    : [head.slice(0, head.lastIndexOf('\n') + 1), await readTail(rollout.path, rollout.size, TAIL_BYTES)];
+  const conversation = windows.flatMap((window) => {
+    const messages = window.split('\n').flatMap((line) => {
+      try {
+        const message = codexMessageFromLine(JSON.parse(line));
+        if (message && (!message.injectionProne || !isInjectedContext(message.text))) return [message];
+      } catch {
+        // A partial or malformed rollout row.
+      }
+      return [];
+    });
+    // Codex mirrors messages into several row types. Prefer the event or item
+    // representation for matching response rows, keeping legacy-only turns.
+    const mirrors = new Set(messages.filter((m) => m.shape !== 'response').map((m) => `${m.role}:${m.text.trim()}`));
+    return messages
+      .filter((m) => m.shape !== 'response' || !mirrors.has(`${m.role}:${m.text.trim()}`))
+      .map(({ role, text }) => ({ role, text }));
+  });
+  return { owned: true, messages: conversation };
 }
 
 /** Test seam: drop the per-path identity cache. */
