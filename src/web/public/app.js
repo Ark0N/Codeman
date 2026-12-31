@@ -10824,7 +10824,9 @@ class CodemanApp {
     // ignored, leaving the keyboard unable to send input to the terminal.
     // Desktop always focuses; touch focuses only while the on-screen keyboard
     // is already open (so a tab switch doesn't pop the keyboard).
-    const shouldFocusTerminal = this._shouldFocusTerminalForTabSwitch();
+    const mayFocusTerminal = this._shouldFocusTerminalForTabSwitch();
+    const paneKeepsKeyboard = options?.resizeRetry === true && this._otherPaneHasKeyboard?.();
+    const shouldFocusTerminal = mayFocusTerminal && !paneKeepsKeyboard;
     if (shouldFocusTerminal && this.terminal) this.terminal.focus();
 
     const _selStart = performance.now();
@@ -10897,7 +10899,7 @@ class CodemanApp {
     // An open Edit history panel follows the active session (edit-history-ui.js; no poll).
     this.onEditHistoryActiveSession?.(sessionId);
     // The chat view follows the active session too, showing it or the terminal (chat-view.js).
-    this.onChatViewActiveSession?.(sessionId);
+    this.onChatViewActiveSession?.(sessionId, !paneKeepsKeyboard);
 
     // Restore flushed offset AND text IMMEDIATELY so backspace/typing work during
     // the async buffer load.  Without this, the offset is 0 during the
@@ -11434,7 +11436,7 @@ class CodemanApp {
       this._connectWs(sessionId);
 
       _crashDiag.log('FOCUS');
-      if (shouldFocusTerminal && this.terminal) this.terminal.focus();
+      if (mayFocusTerminal && this.terminal && !this._otherPaneHasKeyboard?.()) this.terminal.focus();
       this.scrollToLastNonEmptyLine();
       // If we switched INTO this tab while the soft keyboard is already up, no
       // viewport-resize transition fires (handleViewportResize only runs

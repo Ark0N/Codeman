@@ -45,6 +45,7 @@ export const BROWSER_TEST_GLOBS = [
   'test/history-gap-repair.browser.test.ts',
   'test/capture-geometry-retry.browser.test.ts',
   'test/codex-predictive-echo.test.ts', // also needs a real codex binary
+  'test/split-keyboard.browser.test.ts',
   'test/split-pane-terminal.browser.test.ts',
   'test/terminal-tile-scroll.browser.test.ts',
   'test/codex-wheel-routing.browser.test.ts',
