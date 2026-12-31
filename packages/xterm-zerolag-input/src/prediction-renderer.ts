@@ -23,7 +23,7 @@ export interface PredictionSpanParams {
 }
 
 export function addPredictionSpan(
-  container: HTMLElement,
+  container: HTMLElement | DocumentFragment,
   map: Map<number, HTMLSpanElement>,
   p: PredictionSpanParams
 ): void {

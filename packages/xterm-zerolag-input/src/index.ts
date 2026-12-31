@@ -11,4 +11,4 @@ export type {
   InputEndAnchor,
   CellDimensions,
 } from './types.js';
-export type { PredictiveEchoOptions, PredictionState } from './predictive-echo-addon.js';
+export type { PredictiveEchoOptions, PredictionState, PredictRightEdge } from './predictive-echo-addon.js';

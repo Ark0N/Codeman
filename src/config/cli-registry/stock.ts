@@ -562,7 +562,7 @@ const OPENCODE: CliEntry = {
     ...agentDefaults(),
     ...AGENTS_DIR_SKILL,
     altScreen: 'strip-mux-and-mouse',
-    echo: { policy: 'buffer', anchor: { kind: 'cursor' }, predictProfile: undefined },
+    echo: { policy: 'predict', anchor: { kind: 'cursor' }, predictProfile: 'opencode' },
     // Pages its own transcript on PageUp/PageDown (`messages_page_up/down`) and ignores
     // SGR wheel reports, and its TUI runs on the alternate screen (1.18.31: tmux
     // `alternate_on=1`, `history_size=0`), so a pane keeps no local history and the

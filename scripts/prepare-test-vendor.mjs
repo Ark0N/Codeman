@@ -79,6 +79,13 @@ const ASSETS = [
     // write from an older version of this script, whatever its mtime says.
     mustContain: 'window.LocalEchoOverlay',
   },
+  {
+    src: join(ROOT, 'packages/xterm-zerolag-input/src/predictive-echo-addon.ts'),
+    out: 'xterm-predictive-echo.js',
+    mode: 'bundle',
+    globalName: 'XtermPredictiveEcho',
+    mustContain: 'window.PredictiveEchoOverlay',
+  },
 ];
 
 /**
@@ -232,6 +239,20 @@ for (const asset of ASSETS) {
           'window.LocalEchoOverlay=class extends XtermZerolagInput.ZerolagInputAddon{' +
           'constructor(terminal){' +
           'super({prompt:{type:"character",char:"\\u276f",offset:2}});' +
+          'this.activate(terminal);' +
+          '}' +
+          '};' +
+          '}\n'
+      );
+    } else if (asset.out === 'xterm-predictive-echo.js') {
+      appendFileSync(
+        tmp,
+        '\n// Global aliases for browser usage\n' +
+          'if(typeof window!=="undefined"){' +
+          'window.PredictiveEchoAddon=XtermPredictiveEcho.PredictiveEchoAddon;' +
+          'window.PredictiveEchoOverlay=class extends XtermPredictiveEcho.PredictiveEchoAddon{' +
+          'constructor(terminal){' +
+          'super({});' +
           'this.activate(terminal);' +
           '}' +
           '};' +
