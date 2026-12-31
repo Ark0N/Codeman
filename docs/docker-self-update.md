@@ -184,10 +184,11 @@ in `.env.example`, or the reverse.
 2. **Start** - `POST /api/system/update` re-evaluates the gate, stages
    `self-update.sh` outside the repo, writes `queued` to `update-status.json`,
    and runs the script.
-3. **Apply** - stash if dirty, fetch and check out the release tag, install
-   dependencies with `npm install --include=dev`, and run `npm run build`.
-   An install or build failure triggers a rollback. The status reports whether
-   the previous commit, dependencies, and build were restored.
+3. **Apply** - On Compose, stash only tracked changes. Untracked files stay in
+   place. Fetch and check out the release tag, install dependencies with
+   `npm install --include=dev`, and run `npm run build`. An install or build
+   failure triggers a rollback. The status reports whether the previous
+   commit, dependencies, and build were restored.
 4. **Restart** - when restart by exit is enabled, write the `restarting` marker
    before signalling the server. Docker restarts the container after it exits.
    With an unknown policy and no Compose declaration, report that a manual

@@ -163,6 +163,7 @@ rollback_and_fail() {
   local msg="$1"
   local rollback_stash="codeman-failed-update-$UPDATE_ID"
   local stash_before stash_after stash_details="" stash_result=0
+  local install_failed=0 build_failed=0
   echo "[self-update] $msg - rolling back to $PREV_SHA"
   # The install and the build can change tracked files (the lockfile). Set those
   # changes aside rather than discard them: some may be an edit made meanwhile.
@@ -183,10 +184,18 @@ rollback_and_fail() {
       || fail "$msg - rollback failed" "Could not check out the previous commit$stash_details"
   fi
   run_step "installing" "Restoring previous dependencies" npm install --no-fund --no-audit --include=dev \
-    || fail "$msg - rollback failed" "Previous dependency install failed$stash_details"
-  run_step "building" "Rebuilding previous version" npm run build \
-    || fail "$msg - rollback failed" "Previous build failed$stash_details"
-  fail "$msg - rolled back to the previous version" "$msg$stash_details"
+    || install_failed=1
+  # A failed install can leave enough dependencies to rebuild a damaged dist/.
+  run_step "building" "Rebuilding previous version" npm run build || build_failed=1
+  if [[ "$install_failed" == 1 && "$build_failed" == 1 ]]; then
+    fail "$msg - rollback failed" "Previous dependency install and build failed$stash_details"
+  elif [[ "$install_failed" == 1 ]]; then
+    fail "$msg - rollback failed" "Previous dependency install failed$stash_details"
+  elif [[ "$build_failed" == 1 ]]; then
+    fail "$msg - rollback failed" "Previous build failed$stash_details"
+  else
+    fail "$msg - rolled back to the previous version" "$msg$stash_details"
+  fi
 }
 
 if [[ ! "$TAG" =~ ^(codeman|aicodeman)@[0-9]+\.[0-9]+\.[0-9]+$ ]]; then

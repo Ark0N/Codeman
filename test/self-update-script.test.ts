@@ -171,6 +171,8 @@ case "$*" in
       exit 1
     fi
     printf '%s\\n' "$release" > node_modules/release
+    # npm can fail after writing usable dependencies.
+    if [[ "$FAIL_AT" == build-restore-install && "$release" == "$OLD_VERSION" ]]; then exit 1; fi
     # A real install can rewrite the tracked lockfile.
     if [[ "$FAIL_AT" == build-dirty && "$release" == "$NEW_VERSION" ]]; then printf 'rewritten' > package-lock.json; fi
     ;;
@@ -449,19 +451,38 @@ it.each([false, true])('reports the rollback stash after a failed build (pre-upd
   }
 });
 
-it.each(['restore-checkout', 'restore-install', 'restore-build'])(
-  'reports an incomplete rollback when %s fails',
-  (step) => {
-    expect(run({ failAt: step })).toBe(1);
-    expect(application().status).toBe(1);
-    expect(currentStatus()).toMatchObject({
-      phase: 'failed',
-      message: expect.stringMatching(/rollback failed/i),
-      error: expect.stringMatching(/check out|dependency install|build/i),
-    });
-    expect(readTrace()).not.toContain('status:restarting');
-  }
-);
+it('rebuilds the previous version even when its dependency install fails', () => {
+  expect(run({ failAt: 'build-restore-install' })).toBe(1);
+  expect(git(fixture.repo, 'rev-parse', 'HEAD')).toBe(fixture.previousSha);
+  expect(readTrace().filter((entry) => entry.startsWith('npm:'))).toEqual([
+    `npm:install:${newVersion}`,
+    `npm:build:${newVersion}`,
+    `npm:install:${oldVersion}`,
+    `npm:build:${oldVersion}`,
+  ]);
+  expectApplication(oldVersion);
+  expect(currentStatus()).toMatchObject({
+    phase: 'failed',
+    message: 'Build failed - rollback failed',
+    error: 'Previous dependency install failed',
+  });
+  expect(readTrace()).not.toContain('status:restarting');
+});
+
+it.each([
+  ['restore-checkout', 'Could not check out the previous commit'],
+  ['restore-install', 'Previous dependency install and build failed'],
+  ['restore-build', 'Previous build failed'],
+])('reports an incomplete rollback when %s fails', (step, error) => {
+  expect(run({ failAt: step })).toBe(1);
+  expect(application().status).toBe(1);
+  expect(currentStatus()).toMatchObject({
+    phase: 'failed',
+    message: 'Build failed - rollback failed',
+    error,
+  });
+  expect(readTrace()).not.toContain('status:restarting');
+});
 
 it('leaves the verified build staged and reports restart failure', () => {
   expect(run({ failAt: 'restart' })).toBe(1);
