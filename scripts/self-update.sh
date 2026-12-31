@@ -46,7 +46,6 @@ FROM_VERSION=""
 NODE="node"
 LOG="/dev/null"
 PREV_SHA=""
-DO_STASH=0
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -61,7 +60,7 @@ while [[ $# -gt 0 ]]; do
     --prev-sha) PREV_SHA="$2"; shift 2 ;;
     --server-pid) SERVER_PID="$2"; shift 2 ;;
     --restart-by-exit) RESTART_BY_EXIT="$2"; shift 2 ;;
-    --stash) DO_STASH=1; shift ;;
+    --stash) shift ;; # Older callers pass this; the runner checks the live tree.
     *) shift ;;
   esac
 done
@@ -116,7 +115,10 @@ write_status() {
     const tmp = f + ".tmp-" + process.pid;
     fs.writeFileSync(tmp, JSON.stringify(s, null, 2));
     fs.renameSync(tmp, f);
-  ' || echo "[self-update] WARN: status write failed ($phase)"
+  ' || {
+    echo "[self-update] WARN: status write failed ($phase)"
+    return 1
+  }
 }
 
 # Run a slow step with a heartbeat so the status file (and the UI polling it) keeps
@@ -159,28 +161,36 @@ fail() {
 # serving good code. We do NOT restart on failure.
 rollback_and_fail() {
   local msg="$1"
-  echo "[self-update] $msg — rolling back to ${PREV_SHA:-<none>}"
-  if [[ -n "$PREV_SHA" ]]; then
-    git checkout --force "$PREV_SHA" >/dev/null 2>&1 || true
-    npm install --no-fund --no-audit --include=dev >/dev/null 2>&1 || true
-    npm run build >/dev/null 2>&1 || true
-  fi
+  echo "[self-update] $msg - rolling back to $PREV_SHA"
+  # The install and the build can change tracked files (the lockfile). Set those
+  # changes aside rather than discard them: some may be an edit made meanwhile.
+  git checkout --detach "$PREV_SHA" \
+    || { git stash push -m "codeman-failed-update-$UPDATE_ID" && git checkout --detach "$PREV_SHA"; } \
+    || fail "$msg - rollback failed" "Could not check out the previous commit"
+  run_step "installing" "Restoring previous dependencies" npm install --no-fund --no-audit --include=dev \
+    || fail "$msg - rollback failed" "Previous dependency install failed"
+  run_step "building" "Rebuilding previous version" npm run build \
+    || fail "$msg - rollback failed" "Previous build failed"
   fail "$msg — rolled back to the previous version" "$msg"
 }
 
-cd "$REPO" || fail "Install directory not found" "cd $REPO"
-git rev-parse --git-dir >/dev/null 2>&1 || fail "Not a git repository" "$REPO"
+if [[ ! "$TAG" =~ ^(codeman|aicodeman)@[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+  fail "Refusing an unrecognized release tag" "$TAG"
+fi
 
-write_status "preparing" "Preparing update to v$TO_VERSION…"
+cd -- "$REPO" || fail "Install directory not found" "cd $REPO"
+PREV_SHA=$(git rev-parse --verify HEAD) || fail "Could not identify the installed commit" "$REPO"
+
+write_status "preparing" "Preparing update to v$TO_VERSION..." || fail "Could not record update status" "preparing"
 
 # 1) Stash local changes (left for the user to pop — never auto-popped).
-if [[ "$DO_STASH" == "1" ]]; then
+DIRTY=$(git status --porcelain --untracked-files=normal) || fail "Could not inspect local changes" "git status"
+if [[ -n "$DIRTY" ]]; then
   write_status "stashing" "Stashing local changes…"
   STASH_MSG="codeman-pre-update-$UPDATE_ID"
-  if git stash push -u -m "$STASH_MSG" >/dev/null 2>&1; then
-    STASH_REF="$STASH_MSG"
-    echo "[self-update] stashed local changes as $STASH_MSG"
-  fi
+  git stash push -u -m "$STASH_MSG" || fail "Could not save local changes" "git stash"
+  STASH_REF="$STASH_MSG"
+  echo "[self-update] stashed local changes as $STASH_MSG"
 fi
 
 # 2) Fetch the target tag.
@@ -191,7 +201,8 @@ git fetch --tags --force origin "refs/tags/$TAG:refs/tags/$TAG" 2>/dev/null \
 
 # 3) Check out the release tag (detached HEAD at the release).
 write_status "checkout" "Checking out $TAG…"
-git -c advice.detachedHead=false checkout --force "$TAG" || rollback_and_fail "Could not check out $TAG"
+CHECKOUT_OUTPUT=$(git checkout --detach --no-overwrite-ignore "refs/tags/$TAG" 2>&1) \
+  || fail "Could not check out $TAG" "git checkout: ${CHECKOUT_OUTPUT:0:500}"
 
 # 4) Install dependencies (heartbeat keeps the UI live during this slow step).
 # --include=dev: tsc and esbuild are devDependencies, and the Compose image sets
@@ -227,8 +238,10 @@ fi
 
 # 6) Restart the service so the new code loads. Write the terminal pre-restart
 #    marker FIRST so the freshly-booted server can reconcile it deterministically.
-write_status "restarting" "Restarting Codeman…"
 echo "[self-update] build OK, restarting via $SUPERVISOR"
+if [[ "$SUPERVISOR" != "docker-compose" || "$RESTART_BY_EXIT" == "1" ]]; then
+  write_status "restarting" "Restarting Codeman..." || fail "Build succeeded but could not record restart status" "restarting"
+fi
 
 case "$SUPERVISOR" in
   systemd)
@@ -272,7 +285,7 @@ case "$SUPERVISOR" in
       exit 0
     fi
     if [[ -n "$SERVER_PID" ]] && kill "$SERVER_PID" 2>/dev/null; then
-      : # container exit + restart policy take it from here
+      exit 0
     else
       MANUAL_CMD="docker restart \$(hostname)  # from the Docker host"
       write_status "completed-needs-manual-restart" "Update staged — restart the Codeman container to apply v$TO_VERSION."

@@ -63,6 +63,8 @@ const { version: APP_VERSION } = require('../../package.json') as { version: str
 const STATUS_FILE = dataPath('update-status.json');
 /** Network/git timeout for the "check" path (longer than EXEC_TIMEOUT_MS — ls-remote hits the network). */
 const CHECK_TIMEOUT_MS = 12_000;
+const MAX_RELEASE_BYTES = 1024 * 1024;
+const MAX_RELEASE_TAG_LENGTH = 255;
 /** How long after `startedAt` a non-terminal status is treated as abandoned on boot. */
 const RECONCILE_STALE_MS = 15 * 60 * 1000;
 
@@ -287,9 +289,7 @@ export function diffRequiredEnvKeys(targetExample: string, userEnv: string): str
 }
 
 /**
- * True when the container's restart policy relaunches it after the server exits.
- * `no` and an empty policy mean an in-place update would take Codeman DOWN
- * rather than restart it, so the update is refused instead.
+ * True for Docker policies that can relaunch a container after it exits.
  */
 export function isAutoRestartPolicy(name: string | null | undefined): boolean {
   return name === 'always' || name === 'unless-stopped' || name === 'on-failure';
@@ -306,7 +306,8 @@ export function isAutoRestartPolicy(name: string | null | undefined): boolean {
  * bring back goes down with no UI left to recover it from.
  */
 export function shouldRestartByExit(declared: boolean, restartPolicy: string | null): boolean {
-  return declared || isAutoRestartPolicy(restartPolicy);
+  // The server exits successfully after SIGTERM, so on-failure cannot restart it.
+  return declared || (restartPolicy !== 'on-failure' && isAutoRestartPolicy(restartPolicy));
 }
 
 /** The Compose file's declaration that exiting relaunches this container. */
@@ -373,7 +374,7 @@ export function computeEnvironmentBlockers(input: EnvironmentGateInput): Environ
     });
   }
 
-  if (input.restartPolicy !== null && !isAutoRestartPolicy(input.restartPolicy)) {
+  if (input.restartPolicy !== null && !shouldRestartByExit(false, input.restartPolicy)) {
     blockers.push({
       kind: 'no-auto-restart',
       message: `This container's restart policy is "${input.restartPolicy}", so it would not come back after the update.`,
@@ -391,7 +392,23 @@ export function computeEnvironmentBlockers(input: EnvironmentGateInput): Environ
 export function readUpdateStatus(): UpdateStatus | null {
   try {
     if (!existsSync(STATUS_FILE)) return null;
-    return JSON.parse(readFileSync(STATUS_FILE, 'utf-8')) as UpdateStatus;
+    const status = JSON.parse(readFileSync(STATUS_FILE, 'utf-8')) as UpdateStatus | null;
+    if (
+      !status ||
+      !(
+        IN_FLIGHT_PHASES.has(status.phase) ||
+        status.phase === 'idle' ||
+        status.phase === 'completed' ||
+        status.phase === 'completed-needs-manual-restart' ||
+        status.phase === 'failed'
+      ) ||
+      typeof status.message !== 'string' ||
+      !Number.isFinite(status.startedAt) ||
+      (status.updatedAt !== undefined && !Number.isFinite(status.updatedAt))
+    ) {
+      return null;
+    }
+    return { ...status, updatedAt: status.updatedAt ?? status.startedAt };
   } catch {
     return null;
   }
@@ -421,7 +438,12 @@ function readCurrentUpdateStatus(now = Date.now()): UpdateStatus | null {
 export function reconcileUpdateOnBoot(now = Date.now()): void {
   const status = readUpdateStatus();
   const next = reconcileStatusDecision(status, APP_VERSION, now);
-  if (next) writeUpdateStatusAtomic(next);
+  if (!next) return;
+  try {
+    writeUpdateStatusAtomic(next);
+  } catch {
+    // A status file that cannot be written must not prevent the service from starting.
+  }
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -429,11 +451,12 @@ export function reconcileUpdateOnBoot(now = Date.now()): void {
 // ─────────────────────────────────────────────────────────────────────────────
 
 /** Run a command, returning trimmed stdout, or null on any error. */
-function tryExec(cmd: string, args: string[], cwd?: string, timeout = EXEC_TIMEOUT_MS): string | null {
+function tryExec(cmd: string, args: string[], cwd?: string, timeout = EXEC_TIMEOUT_MS, trim = true): string | null {
   // Never Apple's placeholder git on a Mac without developer tools (utils/git-availability.ts).
   if (cmd === 'git' && !gitSpawnAllowed()) return null;
   try {
-    return execFileSync(cmd, args, { cwd, encoding: 'utf-8', timeout, stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+    const out = execFileSync(cmd, args, { cwd, encoding: 'utf-8', timeout, stdio: ['ignore', 'pipe', 'ignore'] });
+    return trim ? out.trim() : out;
   } catch {
     return null;
   }
@@ -510,7 +533,8 @@ function sha256(text: string): string {
 
 /** Read a file at a git TAG without checking it out (`git show tag:path`). */
 function gitShowAtTag(repo: string, tag: string, relPath: string): string | null {
-  return tryExec('git', ['show', `${tag}:${relPath}`], repo);
+  // The host hashes the whole file, including trailing newlines.
+  return tryExec('git', ['show', `refs/tags/${tag}:${relPath}`], repo, EXEC_TIMEOUT_MS, false);
 }
 
 function readFileOrNull(path: string): string | null {
@@ -566,7 +590,7 @@ export function evaluateEnvironmentGate(installDir: string, tag: string): Enviro
   // this tag would read nothing and report a falsely clean gate. Fetch the one
   // ref first (cheap: it deltas against what the clone already has) and only
   // then read. The updater fetches the same ref again; both are idempotent.
-  if (tryExec('git', ['rev-parse', '--verify', '--quiet', `${tag}^{commit}`], installDir) === null) {
+  if (tryExec('git', ['rev-parse', '--verify', '--quiet', `refs/tags/${tag}^{commit}`], installDir) === null) {
     tryExec(
       'git',
       ['fetch', '--tags', '--force', 'origin', `refs/tags/${tag}:refs/tags/${tag}`],
@@ -678,16 +702,34 @@ async function fetchLatestReleaseFromGitHub(
       headers: { 'User-Agent': 'codeman-self-update', Accept: 'application/vnd.github+json' },
       signal: controller.signal,
     });
-    if (!res.ok) return null;
-    const data = (await res.json()) as { tag_name?: string; body?: string; html_url?: string };
-    if (!data.tag_name) return null;
+    if (!res.ok || !res.body) {
+      controller.abort();
+      return null;
+    }
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let bytes = 0;
+    let json = '';
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      bytes += value.byteLength;
+      if (bytes > MAX_RELEASE_BYTES) {
+        controller.abort();
+        void reader.cancel().catch(() => {});
+        return null;
+      }
+      json += decoder.decode(value, { stream: true });
+    }
+    const data = JSON.parse(json + decoder.decode()) as { tag_name?: unknown; body?: unknown; html_url?: unknown };
+    if (typeof data?.tag_name !== 'string' || data.tag_name.length > MAX_RELEASE_TAG_LENGTH) return null;
     const parsed = parseVersionFromTag(data.tag_name);
     if (!parsed || parsed.prerelease) return null;
     return {
       tag: data.tag_name,
       version: `${parsed.major}.${parsed.minor}.${parsed.patch}`,
-      notes: data.body ?? null,
-      htmlUrl: data.html_url ?? null,
+      notes: typeof data.body === 'string' ? data.body : null,
+      htmlUrl: typeof data.html_url === 'string' ? data.html_url : null,
     };
   } catch {
     return null;
@@ -802,7 +844,7 @@ function stageRunner(installDir: string): string | null {
  * - Everything else: `setsid` into a new session (escapes launchd's process-group
  *   kill); plain detached spawn as the last resort.
  */
-function launchDetached(runner: string, args: string[]): void {
+function launchDetached(runner: string, args: string[], updateId: string): void {
   const useScope = process.platform === 'linux' && !!process.env.XDG_RUNTIME_DIR && commandExists('systemd-run');
   let cmd: string;
   let cmdArgs: string[];
@@ -820,14 +862,18 @@ function launchDetached(runner: string, args: string[]): void {
   child.on('error', () => {
     // Surface the failure in the status file so the UI doesn't hang on "queued".
     const status = readUpdateStatus();
-    if (status && isInFlight(status)) {
-      writeUpdateStatusAtomic({
-        ...status,
-        phase: 'failed',
-        message: 'Could not launch the updater process',
-        error: `spawn ${cmd} failed`,
-        updatedAt: Date.now(),
-      });
+    if (status?.updateId === updateId && isInFlight(status)) {
+      try {
+        writeUpdateStatusAtomic({
+          ...status,
+          phase: 'failed',
+          message: 'Could not launch the updater process',
+          error: `spawn ${cmd} failed`,
+          updatedAt: Date.now(),
+        });
+      } catch {
+        // Polling can still expire the queued status if the file remains unwritable.
+      }
     }
   });
   child.unref();
@@ -859,6 +905,11 @@ export async function startUpdate(): Promise<StartUpdateResult> {
   }
 
   const check = await checkForUpdate();
+  // Another request can queue its updater while this one is awaiting GitHub.
+  if (isInFlight(readCurrentUpdateStatus())) {
+    return { ok: false, code: 'in-flight', message: 'An update is already in progress.' };
+  }
+  if (check.error) return { ok: false, code: 'error', message: check.error };
   if (!check.latestTag || !check.updateAvailable) {
     return { ok: false, code: 'up-to-date', message: 'Already up to date.' };
   }
@@ -881,11 +932,6 @@ export async function startUpdate(): Promise<StartUpdateResult> {
   }
 
   const prevSha = tryExec('git', ['rev-parse', 'HEAD'], info.installDir);
-  const runner = stageRunner(info.installDir);
-  if (!runner) {
-    return { ok: false, code: 'error', message: 'scripts/self-update.sh not found in the install.' };
-  }
-
   const updateId = randomUUID();
   const now = Date.now();
   const status: UpdateStatus = {
@@ -901,7 +947,14 @@ export async function startUpdate(): Promise<StartUpdateResult> {
     startedAt: now,
     updatedAt: now,
   };
-  writeUpdateStatusAtomic(status);
+  let runner: string | null;
+  try {
+    runner = stageRunner(info.installDir);
+    if (!runner) return { ok: false, code: 'error', message: 'scripts/self-update.sh not found in the install.' };
+    writeUpdateStatusAtomic(status);
+  } catch {
+    return { ok: false, code: 'error', message: 'Could not stage the updater or write its status.' };
+  }
 
   const logFile = join(tmpdir(), `codeman-update-${updateId}.log`);
   const args = [
@@ -936,7 +989,7 @@ export async function startUpdate(): Promise<StartUpdateResult> {
   if (prevSha) args.push('--prev-sha', prevSha);
   if (info.dirty) args.push('--stash');
 
-  launchDetached(runner, args);
+  launchDetached(runner, args, updateId);
   return { ok: true, updateId, toTag: check.latestTag, toVersion: check.latestVersion };
 }
 
