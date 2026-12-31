@@ -651,6 +651,17 @@ describe("codex's work-detection descriptor", () => {
     expect(CODEX_COMPOSER_REPAINT).toContain(codex!.promptGlyph);
     expect(CODEX_WORKING).toContain(codex!.promptGlyph);
   });
+
+  it('matches narrow-pane ellipsized active headers and Waiting for background rows', () => {
+    const re = new RegExp(codex!.workingLine);
+    expect(re.test('Waiting for background terminal (2h 08m 11s •…')).toBe(true);
+    expect(re.test('Waiting for background terminal (40m 13s • es…')).toBe(true);
+    expect(re.test('Waiting for background terminal (2h 08m…')).toBe(true);
+    expect(re.test('Staging JSON generation (48m 01s • esc to int…')).toBe(true);
+    expect(re.test('Planning automation (2h 43m 02s • esc to inte…')).toBe(true);
+    expect(re.test('  Worked for 4s • 3:15 AM')).toBe(false);
+    expect(re.test('• Waited for background terminal: cmd')).toBe(false);
+  });
 });
 
 describe("pi's work-detection descriptor", () => {
