@@ -3750,6 +3750,24 @@
                 </div>
               </div>
 
+              <div class="set-group" id="authSessionsGroup">
+                <div class="set-group-head"><h4>Browser sign-ins</h4></div>
+                <div class="set-group-body">
+                  <div class="set-row" data-search="authentication browser sessions sign out revoke devices">
+                    <div class="set-row-text">
+                      <span class="set-row-desc">Browser sign-ins stay active across server restarts until they expire or are revoked.</span>
+                      <span class="set-row-desc">A browser signed in with the HTTP Basic password dialog signs back in automatically until you close the browser or change the password.</span>
+                    </div>
+                    <div class="auth-session-actions">
+                      <button type="button" class="btn-toolbar btn-sm" onclick="app.loadAuthSessions()">Refresh</button>
+                      <button type="button" class="btn-toolbar btn-sm" id="authSessionsOthers" onclick="app.revokeOtherAuthSessions()" disabled>Sign out other devices</button>
+                      <button type="button" class="btn-toolbar btn-sm" id="authSessionsAll" onclick="app.revokeAllAuthSessions()" disabled>Revoke all sessions</button>
+                    </div>
+                  </div>
+                  <div class="set-note" id="authSessionsList" aria-live="polite" data-i18n-skip></div>
+                </div>
+              </div>
+
               <div class="set-group">
                 <div class="set-group-head"><h4>Remote access</h4><span class="set-scope">synced</span></div>
                 <div class="set-group-body">

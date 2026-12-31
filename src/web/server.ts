@@ -124,6 +124,7 @@ import {
 import { PushSubscriptionStore } from '../push-store.js';
 import webpush from 'web-push';
 import { SseStreamManager } from './sse-stream-manager.js';
+import type { PersistentAuthSessionStore } from './auth-session-store.js';
 import { deriveTabLayoutSseHint } from './tab-layout-sse.js';
 import { deriveWebviewSseHint } from './webview-sse.js';
 import {
@@ -613,7 +614,7 @@ export class WebServer extends EventEmitter {
     removed: (data: { runId: string }) => void;
   } | null = null;
   private tunnelManager: TunnelManager = new TunnelManager();
-  private authSessions: StaleExpirationMap<string, import('./ports/auth-port.js').AuthSessionRecord> | null = null;
+  private authSessions: PersistentAuthSessionStore | null = null;
   private authFailures: StaleExpirationMap<string, number> | null = null;
   private qrAuthFailures: StaleExpirationMap<string, number> | null = null;
   private hookSecretFailures: StaleExpirationMap<string, number> | null = null;
@@ -1322,6 +1323,21 @@ export class WebServer extends EventEmitter {
       const clientId =
         typeof query.clientId === 'string' && SSE_CLIENT_ID_RE.test(query.clientId) ? query.clientId : undefined;
 
+      let revoked = false;
+      const untrack =
+        req.authSessionToken &&
+        this.authSessions?.trackConnection(req.authSessionToken, () => {
+          revoked = true;
+          if (reply.raw.headersSent) {
+            this.sse.removeClient(reply);
+            reply.raw.end();
+          }
+        });
+      if (revoked) {
+        reply.code(401).send('Unauthorized');
+        return;
+      }
+
       // Carry over the headers the security hook already set on this reply.
       //
       // writeHead goes straight to the Node response and bypasses Fastify's header
@@ -1359,7 +1375,8 @@ export class WebServer extends EventEmitter {
       // (and any immediately following events) are delivered without proxy delay.
       this.sse.sendPadding(reply);
 
-      req.raw.on('close', () => {
+      reply.raw.on('close', () => {
+        if (untrack) untrack();
         this.sse.removeClient(reply);
       });
     });
@@ -1544,7 +1561,7 @@ export class WebServer extends EventEmitter {
     // pre-listen 0 of an ephemeral bind) into an object nothing keeps in sync.
     registerCronRoutes(this.app, { cron: this.cronService });
 
-    registerWsRoutes(this.app, ctx, () => this.getHostPolicy());
+    registerWsRoutes(this.app, ctx, () => this.getHostPolicy(), this.authSessions);
     registerVoiceRoutes(this.app, ctx, () => this.getHostPolicy());
   }
 

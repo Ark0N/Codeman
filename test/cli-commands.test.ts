@@ -45,6 +45,7 @@ const TOP_LEVEL: Record<string, string[]> = {
   web: [],
   service: [],
   users: [],
+  auth: [],
   doctor: ['check-deps'],
 };
 
@@ -57,6 +58,7 @@ const SUBCOMMANDS: Record<string, Record<string, string[]>> = {
   agent: { ls: ['list'], spawn: [], send: [], wait: [], read: [], interrupt: [], rm: [] },
   service: { install: [], uninstall: [], status: [] },
   users: { add: [], passwd: [], list: ['ls'], rm: [] },
+  auth: { list: [], revoke: [] },
 };
 
 describe('registered commands', () => {

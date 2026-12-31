@@ -129,6 +129,14 @@ trusted-proxy setting that cannot be used stops the start. The other fields
 of `GET /api/v1/me` keep their existing guarantees. Promotion to stable requires an
 explicit documented decision.
 
+### Experimental browser session management
+
+Item 3 applies to `GET /api/v1/auth/sessions` (also `GET /api/auth/sessions`),
+the `sessionId` selector for a listed `id` and the `othersOnly` selector on
+`POST /api/v1/auth/revoke` (also `POST /api/auth/revoke`), and the CLI commands
+`codeman auth list` and `codeman auth revoke`. The POST route, its legacy
+`sessionToken` selector, and its empty-selector behavior are stable.
+
 ## Deprecation policy
 
 When we need to change a covered surface:

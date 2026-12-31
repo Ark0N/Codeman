@@ -1490,6 +1490,27 @@ Tests: `test/mobile-prompt-composer.test.ts` (in the CI gate, deliberately not u
 | **Validation**    | Zod schemas, Unicode-aware path allowlist regex, env prefix allowlist (`CLAUDE_CODE_*`/`OPENCODE_*`/`CODEX_*`/`GEMINI_*`/`GOOGLE_*`/`ANTIGRAVITY_*`/`PI_*`)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | **Headers**       | CORS localhost-only, CSP, X-Frame-Options, HSTS if HTTPS                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 
+### Persistent browser sessions
+
+`PersistentAuthSessionStore` writes SHA-256 token digests to
+`dataPath('auth-sessions.json')` through a mode `0600` temporary file and an
+atomic rename. The server and `codeman auth revoke` hold an exclusive lock
+around read-modify-write. A lock whose owner process has exited is recovered
+automatically. A legacy regular lockfile is recovered after 30 seconds.
+Each cookie lookup checks the file identity and timestamps. A touch flush or
+shutdown reloads the snapshot under the lock before writing, so it preserves
+external revocations. Access timestamps are batched once a minute and flushed
+during normal shutdown.
+
+A single-user credential change replaces the saved snapshot. Multi-user
+validation compares the saved password digest and reads the account's current
+role on every authenticated request. Self-service password changes register
+the new digest for the caller's cookie before writing the user store. Live
+cookie-authenticated terminal sockets and event streams close when their digest
+is removed or its account password changes. File routes block the session
+snapshot and temporary files. The session list API and `codeman auth list`
+show allowlisted metadata and opaque session IDs.
+
 ## Performance and limits
 
 ### Buffers, uploads, and terminal history

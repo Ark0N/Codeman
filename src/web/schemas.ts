@@ -8,6 +8,7 @@
  */
 
 import { z } from 'zod';
+import { AuthSessionIdSchema } from './auth-session-store.js';
 import { SAFE_PATH_PATTERN, isSafePushEndpoint } from '../utils/index.js';
 import { isValidWebviewUrl } from './webview-proxy.js';
 import { isBlockedWebviewUrl } from './webview-egress-policy.js';
@@ -2326,9 +2327,13 @@ export const SessionOrderUpdateSchema = z.object({
 });
 
 /** POST /api/auth/revoke */
-export const RevokeSessionSchema = z.object({
-  sessionToken: z.string().min(1).max(200).optional(),
-});
+export const RevokeSessionSchema = z
+  .object({
+    sessionToken: z.string().min(1).max(200).optional(),
+    sessionId: AuthSessionIdSchema.optional(),
+    othersOnly: z.boolean().optional(),
+  })
+  .refine((body) => Number(!!body.sessionToken) + Number(!!body.sessionId) + Number(!!body.othersOnly) <= 1);
 
 /** POST /api/generate-plan */
 export const GeneratePlanSchema = z.object({

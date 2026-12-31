@@ -131,6 +131,31 @@ describe('Auth Security', () => {
   });
 
   describe('Session Cookies', () => {
+    it('requires login and applies the Origin guard to revocation over loopback', async () => {
+      const loopback = `http://127.0.0.1:${server.boundPort}`;
+      const origin = 'https://auth-test.trycloudflare.com';
+      const post = (cookie?: string, requestOrigin = origin) =>
+        fetch(`${loopback}/api/auth/revoke`, {
+          method: 'POST',
+          headers: {
+            Origin: requestOrigin,
+            'Content-Type': 'application/json',
+            ...(cookie ? { Cookie: cookie } : {}),
+          },
+          body: '{}',
+        });
+      expect((await fetch(`${loopback}/api/auth/sessions`)).status).toBe(401);
+      expect((await post()).status).toBe(401);
+      const cookie = await getSessionCookie(loopback);
+      expect((await post(cookie, 'https://untrusted.example')).status).toBe(403);
+      expect((await post(cookie, 'null')).status).toBe(403);
+      expect(
+        (await fetch(`${loopback}/api/auth/sessions`, { headers: { Cookie: cookie, Origin: origin } })).status
+      ).toBe(200);
+      expect((await post(cookie)).status).toBe(200);
+      expect((await fetch(`${loopback}/api/auth/sessions`, { headers: { Cookie: cookie } })).status).toBe(401);
+    });
+
     it('should issue session cookie on successful auth', async () => {
       const res = await fetch(`${baseUrl}/api/status`, {
         headers: { Authorization: basicAuthHeader(TEST_USER, TEST_PASS) },

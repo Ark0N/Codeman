@@ -145,18 +145,10 @@ loopback bind matters. The auth pipeline (`src/web/middleware/auth.ts`,
    `navigate`, `X-Requested-With` is non-empty, or `Accept` includes
    `text/event-stream`), **without counting it** and even while the IP is locked out (both
    modes; in multi-user mode this comes before the pre-verify gates and the
-   verify, which a missing header could never pass). On plain HTTP LAN origins
-   where browsers omit `Sec-Fetch-Mode`, `_api()`, top-level polling/boot
-   requests (`loadState()`, `fetchSystemStats()`, boot `/api/settings`, and the
-   SSE-failure `/api/status` probe), queued-input retries, the remote-host
-   poll and the crash-diagnostics heartbeat send
-   `X-Requested-With: fetch`; remaining direct raw `fetch()` calls do not. When an SSE failure probe gets
-   `401`, the UI stops reconnecting and prompts the user to reload to sign in.
-   Such a request is no guess
-   and runs no password check. Counting it let an open tab's background requests
-   after a restart (cookie sessions live in memory) fill the bucket in seconds,
-   and a `429` carries no challenge, so the browser never showed its login dialog
-   again.
+   verify, which a missing header could never pass). Browser API fetches carry
+   `X-Requested-With: fetch`, including on plain HTTP LAN origins. A `401` from
+   an API request or the SSE reconnect probe pauses background requests and opens
+   the reload prompt. A request without credentials runs no password check.
 5. **Rate‑limit gate** — if the credentials did not pass and the IP is locked
    out, return `429` with a `Retry-After` header.
 6. Otherwise (wrong credentials, or an `Authorization` header that is not valid
@@ -168,6 +160,31 @@ On successful Basic auth the server issues `codeman_session`, an opaque
 server‑side token (`randomBytes(32)`), valid 24h with auto‑extend and device
 context for the audit log. Tokens are **not** client‑signed — they're validated
 by presence in a server‑side map, so they cannot be forged offline.
+
+Active sign-ins are saved in the instance's `auth-sessions.json` (mode `0600`).
+They survive a restart with their saved idle expiry. Open terminal WebSockets
+and event streams renew the server-side idle timeout and protect their sign-in
+from eviction at the 100-session cap. A salted credential
+fingerprint binds single-user sessions to the configured username and password.
+Multi-user cookies are bound to their account's password hash and salt. The
+server verifies the live account and role when accepting a cookie, so password
+changes, disables, deletes, and demotions take effect without restarting.
+
+Manage sign-ins in App Settings > System > Browser sign-ins, in the Tunnel
+panel, or locally with the experimental commands `codeman auth list` and
+`codeman auth revoke`. Revocation requires a listed ID, `--user <name>`, or
+`--all` and closes the affected terminal and event streams. A browser signed in with the HTTP Basic password dialog signs back in automatically until you close the browser or change the password.
+The private snapshot stores SHA-256 token digests and invalidates legacy
+snapshots that contained raw tokens.
+
+If a write fails, the server logs a warning and keeps sign-ins and logout
+changes in memory. On later writes it merges those changes with the current
+snapshot. An externally removed saved session stays removed. A sign-in
+created while the disk is unavailable is local to the running server until a
+save succeeds, so the CLI cannot revoke it during that window. A logout that
+cannot be saved may still be present on disk if the server exits before it can
+retry. Explicit revocation reports save failures. See
+[the session management API](api-reference.md#experimental-browser-session-management).
 
 ### Rate limiting / lockout recovery
 
@@ -194,9 +211,8 @@ stale count; a correct password then clears its slot with the rest, and a
 failure is not counted a second time. A verify still in flight therefore holds a
 slot, even one carrying the right password, but identical credentials from the
 same IP that arrive during it share that verify, its slot and its outcome, and
-skip both gates: they add no guess and no scrypt work. So a browser replaying its
-cached login on many parallel requests after a restart (cookie sessions live in
-memory) is not refused by the slots its own password filled.
+skip both gates because they add no guess and no scrypt work. Saved browser
+sessions can authenticate after a restart without re-verifying the password.
 
 ---
 

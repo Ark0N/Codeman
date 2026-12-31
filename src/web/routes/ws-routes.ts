@@ -40,6 +40,7 @@
 import { FastifyInstance } from 'fastify';
 import type { WebSocket } from 'ws';
 import type { SessionPort } from '../ports/session-port.js';
+import type { PersistentAuthSessionStore } from '../auth-session-store.js';
 import { MAX_INPUT_LENGTH } from '../../config/terminal-limits.js';
 import { isAllowedRequestHost, isAllowedRequestOrigin, type HostPolicy } from '../network-auth-policy.js';
 import { WsConnectionRegistry } from '../ws-connection-registry.js';
@@ -78,7 +79,12 @@ const MAX_WS_PER_SESSION = 5;
  */
 const sessionWsRegistry = new WsConnectionRegistry<WebSocket>(MAX_WS_PER_SESSION);
 
-export function registerWsRoutes(app: FastifyInstance, ctx: SessionPort, getHostPolicy: () => HostPolicy): void {
+export function registerWsRoutes(
+  app: FastifyInstance,
+  ctx: SessionPort,
+  getHostPolicy: () => HostPolicy,
+  authSessions?: PersistentAuthSessionStore | null
+): void {
   app.get<{ Params: { id: string }; Querystring: { cid?: string } }>(
     '/ws/sessions/:id/terminal',
     { websocket: true },
@@ -113,6 +119,22 @@ export function registerWsRoutes(app: FastifyInstance, ctx: SessionPort, getHost
         return;
       }
 
+      const authToken = req.authSessionToken;
+      let revoked = false;
+      const closeRevoked = () => {
+        revoked = true;
+        socket.close(4001, 'Authentication session ended');
+      };
+      const isAuthorized = () => {
+        if (revoked) return false;
+        if (authToken && authSessions && !authSessions.has(authToken)) {
+          if (!revoked) closeRevoked();
+          return false;
+        }
+        return true;
+      };
+      if (!isAuthorized()) return;
+
       // Structured transport logging — surfaces WS open/close/timeout churn so the
       // tunnel-flap behavior (COD-134) is observable in the server logs. Fastify is
       // configured logger:false, so we log via console (→ journald under systemd).
@@ -139,6 +161,9 @@ export function registerWsRoutes(app: FastifyInstance, ctx: SessionPort, getHost
         } catch {
           /* socket may already be closing */
         }
+      }
+      if (authToken && authSessions) {
+        socket.once('close', authSessions.trackConnection(authToken, closeRevoked));
       }
       console.info('[ws] terminal open', { sessionId: id, wsCount: sessionWsRegistry.liveCount(id) });
 
@@ -196,6 +221,7 @@ export function registerWsRoutes(app: FastifyInstance, ctx: SessionPort, getHost
           if (holdsDesktopClaim) session.noteDesktopActivity();
           // Browser keystrokes are the user's own, so they may name the tab.
           delivered = session.write(msg.d, { fromUser: true });
+          if (delivered && authToken) authSessions?.touch(authToken);
           // A session whose PTY is gone swallows the write. ACKing anyway told
           // the client to drop the frame from its durable queue and left the seq
           // burnt, so the retry that reliable delivery exists for was rejected as
@@ -233,6 +259,7 @@ export function registerWsRoutes(app: FastifyInstance, ctx: SessionPort, getHost
       // Attach message handler synchronously BEFORE any async work
       // (@fastify/websocket requirement to avoid dropped messages).
       socket.on('message', (raw) => {
+        if (!isAuthorized()) return;
         try {
           const msg = JSON.parse(String(raw));
           if (msg.t === 'i' && typeof msg.d === 'string') {
@@ -258,7 +285,13 @@ export function registerWsRoutes(app: FastifyInstance, ctx: SessionPort, getHost
             // (a throw here would drop the frame unACKed).
             const held =
               typeof session.holdForGuardedLease === 'function'
-                ? session.holdForGuardedLease(() => applyInputFrame(msg), msg.d.length, msg.d)
+                ? session.holdForGuardedLease(
+                    () => {
+                      if (isAuthorized()) applyInputFrame(msg);
+                    },
+                    msg.d.length,
+                    msg.d
+                  )
                 : 'free';
             if (held === 'free') {
               applyInputFrame(msg);

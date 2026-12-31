@@ -17,6 +17,7 @@ import { MAX_CONCURRENT_SESSIONS } from '../config/map-limits.js';
 import { parseRalphLoopConfig, extractCompletionPhrase } from '../ralph-config.js';
 import { SseEvent } from './sse-events.js';
 import { isSensitivePath } from './sensitive-path.js';
+import { authSessionKey, isAuthSessionFile, PersistentAuthSessionStore } from './auth-session-store.js';
 import { isServerLockFile } from '../server-lock.js';
 import type { SessionPort } from './ports/session-port.js';
 import type { EventPort } from './ports/event-port.js';
@@ -105,7 +106,7 @@ export function validateSessionFilePath(
     return null;
   }
   // Reading it would drop this server's lock on its data folder.
-  if (isServerLockFile(resolvedPath)) return null;
+  if (isServerLockFile(resolvedPath) || isAuthSessionFile(resolvedPath)) return null;
   const confined = confineToRoot(resolvedWorkingDir, resolvedPath);
   if (confined || !isWslDriveCaseVariant(resolvedWorkingDir, resolvedPath)) return confined;
   return confineToCaseAlias(resolvedWorkingDir, resolvedPath);
@@ -400,16 +401,24 @@ export function sessionCapacityMessage(sessions: ReadonlyMap<string, Session>, o
 export function revokeUserSessions(
   authSessions: StaleExpirationMap<string, AuthSessionRecord> | null,
   username: string,
-  exceptToken?: string
+  exceptToken?: string,
+  strict = true
+): number {
+  const norm = username.trim().toLowerCase();
+  const exceptKey = exceptToken === undefined ? undefined : authSessionKey(authSessions, exceptToken);
+  return revokeAuthSessions(authSessions, (key, record) => record.username === norm && key !== exceptKey, strict);
+}
+
+export function revokeAuthSessions(
+  authSessions: StaleExpirationMap<string, AuthSessionRecord> | null,
+  matches: (key: string, record: AuthSessionRecord) => boolean,
+  strict = true
 ): number {
   if (!authSessions) return 0;
-  const norm = username.trim().toLowerCase();
+  if (authSessions instanceof PersistentAuthSessionStore) return authSessions.revoke(matches, strict);
   let removed = 0;
   for (const [token, record] of authSessions) {
-    if (record.username === norm && token !== exceptToken) {
-      authSessions.delete(token);
-      removed++;
-    }
+    if (matches(token, record) && authSessions.delete(token)) removed++;
   }
   return removed;
 }

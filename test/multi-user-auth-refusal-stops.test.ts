@@ -134,6 +134,8 @@ describe('multi-user auth refusal stops before route handlers', () => {
     ['GET', '/webview/x'],
     ['DELETE', '/api/sessions/x'],
     ['POST', '/api/sessions/x/interactive'],
+    ['GET', '/api/auth/sessions'],
+    ['POST', '/api/auth/revoke'],
   ] as const)('with no credentials: %s %s runs no route', async (method, url) => {
     const res = await ask(app, reached, method, url);
     expect(reached).toEqual([]);

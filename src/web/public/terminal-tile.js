@@ -462,7 +462,7 @@
     // makes the server supersede the old one with a 4010, and that late close
     // must not stop a pane that is already running on its successor.
     _openSocket() {
-      if (this._destroyed || !this._socketUrl) return;
+      if (this._destroyed || !this._socketUrl || global.app?._signedOut) return;
       this._detachSocket();
       const ws = new WebSocket(this._socketUrl);
       this.ws = ws;
@@ -577,6 +577,12 @@
       clearTimeout(this._reconnectTimer);
       this._reconnectTimer = null;
       this._openSocket();
+    }
+
+    pauseForSignOut() {
+      clearTimeout(this._reconnectTimer);
+      this._reconnectTimer = null;
+      this._detachSocket();
     }
 
     // The socket's close, split out of connect() so the tests can drive it.

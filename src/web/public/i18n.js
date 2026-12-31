@@ -633,6 +633,22 @@
     'Connection tile: offline': '离线',
     'Connection tile: queued': '已排队',
     'Connection tile: retry': '重连中',
+    'Browser sign-ins': '浏览器登录',
+    'Browser sign-ins stay active across server restarts until they expire or are revoked.':
+      '浏览器登录在服务器重启后仍然有效，直到过期或被撤销。',
+    'A browser signed in with the HTTP Basic password dialog signs back in automatically until you close the browser or change the password.':
+      '通过 HTTP Basic 密码对话框登录的浏览器会自动重新登录，直到关闭浏览器或更改密码。',
+    'Sign out other devices': '退出其他设备',
+    'Revoke all sessions': '撤销所有登录会话',
+    Revoke: '撤销',
+    'This browser': '此浏览器',
+    'QR code': '二维码',
+    'Loading browser sessions...': '正在加载浏览器会话...',
+    'No active browser sessions.': '没有活动的浏览器会话。',
+    'Authentication is disabled.': '身份验证已禁用。',
+    'Could not load browser sessions.': '无法加载浏览器会话。',
+    'Browser sessions revoked': '已撤销浏览器会话',
+    'Failed to revoke sessions': '无法撤销会话',
     // Reboot-restore banner (reboot-restore-ui.js); its counted line and its rows are patterns below.
     'Some sessions could not be restored': '部分会话无法恢复',
     'Conversations return; terminal history does not.': '对话会恢复，终端历史记录不会恢复。',
