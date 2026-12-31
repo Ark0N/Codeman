@@ -8,8 +8,19 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import vm from 'node:vm';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { STOCK_CLIS } from '../src/config/cli-registry/stock.js';
+import { parseDialogOptions } from '../src/web/approval-inbox.js';
+import {
+  ASK_USER_EDITING_FRAME,
+  ASK_USER_MULTI_SELECT_FRAME,
+  ASK_USER_QUESTION_FRAME,
+  ASK_USER_SINGLE_FRAME,
+  ASK_USER_WIZARD_FRAME,
+  LIVE_DIALOG_FRAME,
+  PLAN_APPROVAL_EDITING_FRAME,
+  PLAN_APPROVAL_FRAME,
+} from './fixtures/claude-approval-frames.js';
 
 const PUBLIC = resolve(import.meta.dirname, '../src/web/public');
 
@@ -25,6 +36,10 @@ function fakeElement(): any {
     setAttribute(name: string, value: string) {
       el.attrs[name] = value;
     },
+    addEventListener(name: string, listener: () => void) {
+      el.listeners[name] = listener;
+    },
+    listeners: {},
     appendChild(child: any) {
       el.children.push(child);
       return child;
@@ -49,7 +64,7 @@ function loadOverviewApp(overrides: Record<string, any> = {}) {
   // constants.js first: it installs the row comparator (window.CodemanSessionOrder)
   // that buildMobileOverviewModel() sorts every section with, shared with the
   // desktop rail so the two home screens cannot order the same list differently.
-  for (const file of ['constants.js', 'mobile-overview.js']) {
+  for (const file of ['constants.js', 'approvals-ui.js', 'mobile-overview.js']) {
     vm.runInContext(readFileSync(resolve(PUBLIC, file), 'utf8'), context, { filename: file });
   }
 
@@ -66,6 +81,114 @@ const CASES = [
   { name: 'beta', path: '/home/arkon/codeman-cases/beta', location: 'local' },
   { name: 'boxed', path: '/srv/boxed', location: 'docker' },
 ];
+
+describe('mobile overview approval strip', () => {
+  it('keeps compact choices below the session button when the inbox is enabled', () => {
+    const approval = {
+      id: 'a:1',
+      sessionId: 'a',
+      kind: 'permission',
+      options: [{ n: 1, label: 'Allow this explicitly named operation' }],
+    };
+    const settings = { approvalsInboxEnabled: true };
+    const app = loadOverviewApp({
+      approvals: new Map([[approval.id, approval]]),
+      loadAppSettingsFromStorage: () => settings,
+    });
+    const { needsYou } = app.buildMobileOverviewModel({
+      sessions: [session({ id: 'a' })],
+      cases: CASES,
+      pendingHooks: new Map([['a', new Set(['permission_prompt'])]]),
+    });
+    const wrapper = app._buildMobileOverviewRow(needsYou[0]);
+    expect(wrapper.className).toBe('mobile-overview-row-wrap');
+    expect(wrapper.children[0].type).toBe('button');
+    const strip = wrapper.children[1];
+    expect(strip.className).toBe('mobile-overview-approval-strip');
+    expect(strip.children[0].textContent).toBe(`1. ${approval.options[0].label.slice(0, 24)}\u2026`);
+
+    settings.approvalsInboxEnabled = false;
+    expect(app._buildMobileOverviewRow(needsYou[0]).className).toBe('mobile-overview-row mobile-overview-row--needs');
+  });
+
+  it.each([
+    ['the measured color question', ASK_USER_QUESTION_FRAME, ['1. Red', '2. Blue', '3. Green']],
+    ['the measured Yes/No question', LIVE_DIALOG_FRAME, ['1. Yes', '2. No']],
+    ['the newer measured question', ASK_USER_SINGLE_FRAME, ['1. Red', '2. Blue']],
+    ['plan approval', PLAN_APPROVAL_FRAME, ['1. Yes, and use auto mode', '2. Yes, manually approve ed\u2026']],
+  ])('renders only selectable choices for %s in NEEDS YOU', (_name, context, expected) => {
+    const approval = {
+      id: 'a:1',
+      sessionId: 'a',
+      kind: 'permission',
+      message: 'Claude needs your permission',
+      context,
+      options: parseDialogOptions(context),
+    };
+    const app = loadOverviewApp({
+      approvals: new Map([[approval.id, approval]]),
+      loadAppSettingsFromStorage: () => ({ approvalsInboxEnabled: true }),
+      answerApproval: vi.fn(),
+    });
+    const { needsYou } = app.buildMobileOverviewModel({
+      sessions: [session({ id: 'a' })],
+      cases: CASES,
+      pendingHooks: new Map([['a', new Set(['permission_prompt'])]]),
+    });
+    const { children } = app._buildMobileOverviewRow(needsYou[0]).children[1];
+    expect(children.map((button: any) => button.textContent)).toEqual(expected);
+    children.at(-1).listeners.click({ stopPropagation: vi.fn() });
+    expect(app.answerApproval).toHaveBeenCalledExactlyOnceWith(approval.id, 'option', Number(expected.at(-1)![0]));
+  });
+
+  it.each([
+    ['multi-select', 'Pick environments', ['[ ] Staging', '[x] Production']],
+    ['editor-only', 'Environment', ['Enter your own answer', 'Type something.']],
+    ['multiple questions', 'Enter to select \u00b7 Tab/Arrow keys to navigate', ['Staging', 'Production']],
+    [
+      'measured multi-select',
+      ASK_USER_MULTI_SELECT_FRAME,
+      parseDialogOptions(ASK_USER_MULTI_SELECT_FRAME)!.map((o) => o.label),
+    ],
+    ['measured wizard', ASK_USER_WIZARD_FRAME, parseDialogOptions(ASK_USER_WIZARD_FRAME)!.map((o) => o.label)],
+    [
+      'focused question editor',
+      ASK_USER_EDITING_FRAME,
+      parseDialogOptions(ASK_USER_EDITING_FRAME)!.map((o) => o.label),
+    ],
+    [
+      'focused plan editor',
+      PLAN_APPROVAL_EDITING_FRAME,
+      parseDialogOptions(PLAN_APPROVAL_EDITING_FRAME)!.map((o) => o.label),
+    ],
+    ['uncaptured notification', '', []],
+  ])('offers only the terminal action for a %s Notification', (_name, context, labels) => {
+    const approval = {
+      id: 'a:1',
+      sessionId: 'a',
+      kind: 'permission',
+      message: 'Claude needs your permission',
+      context,
+      options: labels.map((label, i) => ({ n: i + 1, label })),
+    };
+    const app = loadOverviewApp({
+      approvals: new Map([[approval.id, approval]]),
+      loadAppSettingsFromStorage: () => ({ approvalsInboxEnabled: true }),
+      selectSession: vi.fn(),
+      answerApproval: vi.fn(),
+    });
+    const { needsYou } = app.buildMobileOverviewModel({
+      sessions: [session({ id: 'a' })],
+      cases: CASES,
+      pendingHooks: new Map([['a', new Set(['permission_prompt'])]]),
+    });
+    const { children } = app._buildMobileOverviewRow(needsYou[0]).children[1];
+    expect(children.map((button: any) => button.textContent)).toEqual(['Answer in terminal']);
+    children[0].listeners.click({ stopPropagation: vi.fn() });
+    expect(app.selectSession).toHaveBeenCalledExactlyOnceWith('a');
+    expect(app.answerApproval).not.toHaveBeenCalled();
+  });
+});
 
 function session(over: Record<string, any>) {
   return { id: 'x', status: 'idle', mode: 'claude', workingDir: '/home/arkon/default/claudeman', ...over };

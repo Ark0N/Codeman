@@ -172,7 +172,7 @@ describe('the phone overview', () => {
       sessions: sessions([{ id: 'gone', status: 'busy', paneExit: { at: EXIT_AT } }]),
       cases: [],
     });
-    app._pendingApprovalForSession = () => null;
+    app._approvalDialogForSession = () => null;
 
     const classes = classNames(app._buildMobileOverviewRow(model.current[0]));
     expect(classes).toEqual(

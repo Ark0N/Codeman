@@ -24608,8 +24608,52 @@ body.keyboard-visible .terminal-container .xterm-screen {
   font-size: 14px;
 }
 
+.chat-view-dialog {
+  flex: none;
+  flex-wrap: wrap;
+  gap: 8px;
+  max-height: 42%;
+  overflow-y: auto;
+}
+
 .chat-view-dialog-text {
-  flex: 1;
+  flex: 1 1 100%;
+  overflow-wrap: anywhere;
+}
+
+.chat-view-dialog-actions,
+.chat-view-approval-answers {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.chat-view-dialog-actions .chat-view-btn {
+  height: auto;
+  min-height: 44px;
+  max-width: 100%;
+  padding-block: 7px;
+  line-height: 1.25;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.chat-view-dialog-details {
+  width: 100%;
+  min-width: 0;
+  color: var(--text-muted);
+}
+
+.chat-view-dialog-details summary {
+  cursor: pointer;
+}
+
+.chat-view-dialog-details pre {
+  margin: 6px 0 0;
+  max-height: 8rem;
+  overflow: auto;
 }
 
 /* Sits in the message list, right under the last message. */
