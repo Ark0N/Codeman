@@ -566,8 +566,10 @@ export interface CliCapabilities {
    * appends ONE FRAME PER WRITE, so it needs a reader that walks frame headers itself
    * rather than the stock decoder. It exists because the pane segmenter served dsh's
    * ASCII-art splash as the worker's first answer.
+   * `antigravity-jsonl` reads Antigravity CLI's structured `transcript_full.jsonl`
+   * (with `transcript.jsonl` fallback) under `<appDataDir>/brain/<conversation_id>/`.
    */
-  transcript: 'claude-jsonl' | 'codex-rollout' | 'deepseek-zstd' | 'omp-jsonl' | 'none';
+  transcript: 'claude-jsonl' | 'codex-rollout' | 'deepseek-zstd' | 'antigravity-jsonl' | 'omp-jsonl' | 'none';
   /**
    * What the server strips from this CLI's output stream before the browser sees it.
    * The value encodes three independent choices (predicates in session.ts):

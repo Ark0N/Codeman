@@ -70,9 +70,12 @@ describe('configDir real-home linking (linkFromRealHome / realHomeFallback)', ()
     // and bare `.` IS that home: linking through it would expose the whole tree
     // unshielded instead of just the declared segments.
     for (const bad of ['../x', '.dsh/evil', '/.dsh', '..', '.']) {
-      expectRejectedOnDeepSeek((r) => {
-        r.realHomeFallback = bad;
-      }, `realHomeFallback ${JSON.stringify(bad)}`);
+      expectRejectedOnDeepSeek(
+        (r) => {
+          r.realHomeFallback = bad;
+        },
+        `realHomeFallback ${JSON.stringify(bad)}`
+      );
     }
   });
 
@@ -618,7 +621,7 @@ describe('capability shapes', () => {
 
   it('accepts only known transcript readers', () => {
     const entry = baseEntry() as unknown as CliEntry;
-    for (const value of ['claude-jsonl', 'codex-rollout', 'deepseek-zstd', 'none']) {
+    for (const value of ['claude-jsonl', 'codex-rollout', 'deepseek-zstd', 'antigravity-jsonl', 'omp-jsonl', 'none']) {
       const candidate = baseEntry();
       (candidate.capabilities as Record<string, unknown>).transcript = value;
       expect(CliEntrySchema.safeParse(candidate).success, `transcript=${value}`).toBe(true);

@@ -1503,6 +1503,31 @@ export class Session extends EventEmitter {
     return this._muxSession?.muxName ?? null;
   }
 
+  /** The Antigravity launch config, when this session runs in antigravity mode. */
+  get antigravityConfig(): AntigravityConfig | undefined {
+    return this._antigravityConfig;
+  }
+
+  /**
+   * The CLI-native conversation/session/thread ID passed at launch for `--resume` /
+   * `--conversation` (e.g. `antigravityConfig.resumeConversationId`,
+   * `deepSeekConfig.resumeSessionId`, `codexConfig.resumeSessionId`).
+   */
+  get launchResumeId(): string | undefined {
+    const id =
+      this._antigravityConfig?.resumeConversationId ??
+      this._deepSeekConfig?.resumeSessionId ??
+      this._codexConfig?.resumeSessionId ??
+      this._ompConfig?.resumeSessionId ??
+      this._geminiConfig?.resumeSession ??
+      this._piConfig?.resumeSessionId ??
+      this._grokConfig?.resumeSessionId ??
+      this._copilotConfig?.resumeSessionId ??
+      this._jcodeConfig?.resumeSessionId;
+    const trimmed = typeof id === 'string' ? id.trim() : '';
+    return trimmed || undefined;
+  }
+
   /**
    * True when a tmux pane's death would mean THIS session's agent has exited.
    *
