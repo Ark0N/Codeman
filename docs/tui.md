@@ -7,8 +7,9 @@ tmux pane with one keystroke.
 
 It is **additional, not a replacement**: the web UI stays the primary surface and
 gets every feature first. The TUI exists for the terminal workflow (SSH, Termius,
-a tmux window you keep open all day), and it is a *client* of the running server,
-so the two surfaces can never disagree about what a session is doing. It is also
+a tmux window you keep open all day), and it is a *client* of the running server.
+During a disconnect it keeps the last server rows for a 10-second grace period,
+then switches to attach-only mode until the server returns. It is also
 not a multiplexer: tmux still owns every pane, and attaching hands the terminal to
 tmux rather than proxying bytes.
 
