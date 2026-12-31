@@ -1,13 +1,4 @@
 {
-  "version": "1.55.0",
-  "highlights": [
-    "Retitle a session from the tab strip",
-    "An on/off setting for rename and new folder in the Files panel",
-    "Open desktop app links from the terminal and chat (#952)",
-    "Click underlined links in Codex answers (#942)",
-    "Jump to latest in Chat view (#947)",
-    "Codeman doctor finds more (#948, #949)",
-    "One server per data folder (#937)",
-    "A session that ran out no longer triggers password prompts (#938)"
-  ]
+  "version": "1.55.1",
+  "highlights": ["Turn on Claude voice where you pick it"]
 }
