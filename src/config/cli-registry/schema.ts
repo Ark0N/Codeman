@@ -345,6 +345,7 @@ const capabilitiesSchema = z
     keyboardHold: z.literal('inline').optional(),
     // Spare the CLI's own detached daemon (another process group) when a pane is killed.
     sharedDaemon: z.boolean().optional(),
+    localTmuxMouse: z.boolean().optional(),
     keyboardAccessory: z.enum(['agent', 'shell']),
     privilegedCommandGate: z.boolean(),
     startMode: z.enum(['interactive', 'shell']),

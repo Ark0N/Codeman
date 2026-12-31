@@ -125,6 +125,7 @@ import type {
   CreateSessionOptions,
   RespawnPaneOptions,
   PaneCaptureOptions,
+  PaneMouseState,
 } from './mux-interface.js';
 import {
   decideReconnect,
@@ -144,6 +145,7 @@ import { NESTED_TMUX_PREFIX, nestedPrefixTableResetCommands, restrictTmuxPrefixT
 
 /** How long a cached process snapshot stays usable. */
 const PROC_SNAPSHOT_TTL_MS = 2000;
+const LOCAL_TMUX_MOUSE_STARTUP_GRACE_MS = 10_000;
 
 /**
  * How long the kill path waits for a fresh snapshot before giving up on it.
@@ -1153,6 +1155,25 @@ const UNSAFE_PATH_CHARS = /[;&|$`(){}<>'"\n\r]/;
  */
 function isValidMuxName(name: string): boolean {
   return SAFE_MUX_NAME_PATTERN.test(name) || LEGACY_MUX_NAME_PATTERN.test(name);
+}
+
+function wantsLocalTmuxMouse(session: Pick<MuxSession, 'mode' | 'remote' | 'docker' | 'adopt'>): boolean {
+  return (
+    !session.remote && !session.docker && !session.adopt && getCli(session.mode)?.capabilities.localTmuxMouse === true
+  );
+}
+
+export function buildPaneMouseStateCommand(tmux: string, muxName: string): string {
+  return `${tmux} display-message -p -t ${shellescape('=' + muxName + ':0.0')} '#{mouse} #{mouse_any_flag}'`;
+}
+
+export function parsePaneMouseState(stdout: string): PaneMouseState | null {
+  const tokens = stdout.trim().split(/\s+/);
+  if (tokens.length !== 2) return null;
+  const [mouse, flag] = tokens;
+  if (mouse !== '1' && mouse !== 'on' && mouse !== '0' && mouse !== 'off') return null;
+  if (flag !== '1' && flag !== '0') return null;
+  return { tmuxMouse: mouse === '1' || mouse === 'on', paneTracking: flag === '1' };
 }
 
 function isValidTerminalDimension(value: number): boolean {
@@ -2248,6 +2269,8 @@ export class TmuxManager extends EventEmitter implements TerminalMultiplexer {
   private mouseSyncInterval: NodeJS.Timeout | null = null;
   /** Track last-known pane count per session to avoid unnecessary tmux set-option calls */
   private lastPaneCount: Map<string, number> = new Map();
+  private localMouseGraceUntil: Map<string, number> = new Map();
+  private lastTmuxMouse: Map<string, boolean> = new Map();
   /**
    * muxName → the exited agent the pane-exit watcher last observed
    * (Ark0N/Codeman#446). Absence is the UNKNOWN arm of the tri-state, so an
@@ -2679,6 +2702,20 @@ export class TmuxManager extends EventEmitter implements TerminalMultiplexer {
     }
   }
 
+  /** Set mouse mode before launching a CLI that reads the option at startup. */
+  private enableLocalMouseForLaunch(muxName: string): void {
+    try {
+      execSync(`${this.tmux()} set-option -t "${muxName}" mouse on`, {
+        timeout: EXEC_TIMEOUT_MS,
+        stdio: 'ignore',
+      });
+      this.localMouseGraceUntil.set(muxName, Date.now() + LOCAL_TMUX_MOUSE_STARTUP_GRACE_MS);
+      this.lastTmuxMouse.set(muxName, true);
+    } catch {
+      /* Non-critical */
+    }
+  }
+
   /**
    * Creates a new tmux session wrapping Claude CLI or a shell.
    * In test mode: creates an in-memory session only (no real tmux session).
@@ -2876,6 +2913,8 @@ export class TmuxManager extends EventEmitter implements TerminalMultiplexer {
         /* Non-critical */
       }
 
+      if (wantsLocalTmuxMouse({ mode, remote, docker, adopt })) this.enableLocalMouseForLaunch(muxName);
+
       // Browser keystrokes reach the attach client, so tmux's stock prefix table would
       // let Ctrl+B ( or s move a tab onto another session. Before the agent starts.
       restrictTmuxPrefixTable(this.tmux());
@@ -2911,9 +2950,6 @@ export class TmuxManager extends EventEmitter implements TerminalMultiplexer {
       await new Promise((resolve) => setTimeout(resolve, TMUX_CREATION_WAIT_MS));
 
       // Non-critical tmux config — run in parallel to avoid blocking event loop.
-      // These configure UX niceties (no status bar, true color).
-      // Mouse mode is OFF by default so xterm.js handles text selection natively.
-      // It gets enabled dynamically when panes are split (agent teams).
       const configPromises: Promise<void>[] = [
         // Disable tmux status bar — Codeman's web UI provides session info
         execAsync(`${this.tmux()} set-option -t "${muxName}" status off`, { timeout: EXEC_TIMEOUT_MS })
@@ -3055,6 +3091,19 @@ export class TmuxManager extends EventEmitter implements TerminalMultiplexer {
     }
   }
 
+  async getPaneMouseState(muxName: string): Promise<PaneMouseState | null> {
+    if (IS_TEST_MODE || !isValidMuxName(muxName)) return null;
+    try {
+      const { stdout } = await execAsync(buildPaneMouseStateCommand(this.tmux(), muxName), {
+        encoding: 'utf-8',
+        timeout: EXEC_TIMEOUT_MS,
+      });
+      return parsePaneMouseState(stdout);
+    } catch {
+      return null;
+    }
+  }
+
   /**
    * Respawn a dead pane in an existing tmux session.
    * Uses `tmux respawn-pane -k` to restart the command in the same pane,
@@ -3165,6 +3214,10 @@ export class TmuxManager extends EventEmitter implements TerminalMultiplexer {
       // Re-apply user env overrides before respawn so the new shell inherits them,
       // dropping the ones the caller retired first (see applyEnvOverrides).
       this.applyEnvOverrides(muxName, envOverrides, unsetEnvKeys);
+
+      if (wantsLocalTmuxMouse({ mode, remote: remote ?? session.remote, docker: docker ?? session.docker, adopt })) {
+        this.enableLocalMouseForLaunch(muxName);
+      }
 
       // -c /tmp + cd bounce — see createSession() for rationale (stale FUSE state).
       // ⚠️ An adopted pane is never `cd`'d: it only attaches, and its `workingDir`
@@ -3460,6 +3513,7 @@ export class TmuxManager extends EventEmitter implements TerminalMultiplexer {
 
     // TEST MODE: Remove from memory only — NEVER touch real tmux sessions
     if (IS_TEST_MODE) {
+      this.clearMouseModeState(session.muxName);
       this.sessions.delete(sessionId);
       this.clearRemoteReconnectState(sessionId);
       this.emit('sessionKilled', { sessionId });
@@ -3531,7 +3585,7 @@ export class TmuxManager extends EventEmitter implements TerminalMultiplexer {
           // Wrapper may already be gone.
         }
       }
-      this.lastPaneCount.delete(session.muxName);
+      this.clearMouseModeState(session.muxName);
       this.clearPaneExit(session.muxName);
       this.sessions.delete(sessionId);
       this.clearRemoteReconnectState(sessionId);
@@ -3552,7 +3606,7 @@ export class TmuxManager extends EventEmitter implements TerminalMultiplexer {
           // Local pane may already be gone.
         }
       }
-      this.lastPaneCount.delete(session.muxName);
+      this.clearMouseModeState(session.muxName);
       this.clearPaneExit(session.muxName);
       this.sessions.delete(sessionId);
       this.clearRemoteReconnectState(sessionId);
@@ -3644,7 +3698,7 @@ export class TmuxManager extends EventEmitter implements TerminalMultiplexer {
       console.error(`[TmuxManager] Warning: Some processes may still be alive for session ${session.muxName}`);
     }
 
-    this.lastPaneCount.delete(session.muxName);
+    this.clearMouseModeState(session.muxName);
     this.clearPaneExit(session.muxName);
     this.sessions.delete(sessionId);
     this.clearRemoteReconnectState(sessionId);
@@ -3754,6 +3808,7 @@ export class TmuxManager extends EventEmitter implements TerminalMultiplexer {
       } else {
         dead.push(sessionId);
         this.sessions.delete(sessionId);
+        this.clearMouseModeState(session.muxName);
         this.clearPaneExit(session.muxName);
         this.clearRemoteReconnectState(sessionId);
         this.emit('sessionDied', { sessionId });
@@ -4188,9 +4243,8 @@ export class TmuxManager extends EventEmitter implements TerminalMultiplexer {
 
   /**
    * Start periodic mouse mode sync for all tracked sessions.
-   * Polls pane counts every 5s and toggles mouse on/off as needed.
-   * Polls every 5s. On pane count change, toggles mouse on (>1 pane) or off (1 pane).
-   * If enableMouseMode/disableMouseMode fails, lastPaneCount is NOT updated so it retries next poll.
+   * Polls every 5s by default. Split panes use mouse mode, as do eligible
+   * local CLI panes during startup grace or while the CLI tracks the mouse.
    */
   startMouseModeSync(intervalMs: number = 5000): void {
     if (this.mouseSyncInterval) {
@@ -4199,28 +4253,69 @@ export class TmuxManager extends EventEmitter implements TerminalMultiplexer {
 
     this.mouseSyncInterval = setInterval(async () => {
       if (IS_TEST_MODE) return;
-
-      for (const session of this.sessions.values()) {
-        const panes = await this.listPanes(session.muxName);
-        const count = panes.length;
-        if (count === 0) continue;
-
-        const prev = this.lastPaneCount.get(session.muxName);
-        if (prev === count) continue;
-
-        // Pane count changed — toggle mouse mode
-        if (count > 1) {
-          if (await this.enableMouseMode(session.muxName)) {
-            this.lastPaneCount.set(session.muxName, count);
-          }
-          // If enableMouseMode fails, DON'T update lastPaneCount — retry next poll
-        } else {
-          if (await this.disableMouseMode(session.muxName)) {
-            this.lastPaneCount.set(session.muxName, count);
-          }
-        }
-      }
+      await this.runMouseModeSyncTick();
     }, intervalMs);
+  }
+
+  async runMouseModeSyncTick(): Promise<void> {
+    for (const session of this.sessions.values()) {
+      const { muxName, sessionId } = session;
+      const count = (await this.listPanes(muxName)).length;
+      if (count === 0) continue;
+
+      if (count > 1) {
+        if (this.lastPaneCount.get(muxName) !== count && (await this.enableMouseMode(muxName))) {
+          this.lastPaneCount.set(muxName, count);
+        }
+        const state = await this.getPaneMouseState(muxName);
+        if (state) {
+          this.emit('paneMouseStateUpdated', { sessionId, ...state });
+          this.lastTmuxMouse.set(muxName, state.tmuxMouse);
+        }
+        continue;
+      }
+
+      if (!wantsLocalTmuxMouse(session)) {
+        if (this.lastPaneCount.get(muxName) !== count && (await this.disableMouseMode(muxName))) {
+          this.lastPaneCount.set(muxName, count);
+        }
+        if (this.lastTmuxMouse.get(muxName) === true) {
+          const state = (await this.getPaneMouseState(muxName)) ?? { tmuxMouse: false, paneTracking: false };
+          this.emit('paneMouseStateUpdated', { sessionId, ...state });
+          this.lastTmuxMouse.set(muxName, state.tmuxMouse);
+        }
+        continue;
+      }
+
+      const state = await this.getPaneMouseState(muxName);
+      if (!state) continue;
+
+      let { tmuxMouse } = state;
+      const { paneTracking } = state;
+      if (paneTracking) {
+        if (!tmuxMouse && (await this.enableMouseMode(muxName))) tmuxMouse = true;
+        this.lastPaneCount.set(muxName, count);
+      } else if (!tmuxMouse) {
+        this.lastPaneCount.set(muxName, count);
+      } else if (
+        (this.localMouseGraceUntil.get(muxName) ?? 0) <= Date.now() &&
+        (await this.disableMouseMode(muxName))
+      ) {
+        tmuxMouse = false;
+        this.lastPaneCount.set(muxName, count);
+      }
+
+      if (tmuxMouse || this.lastTmuxMouse.get(muxName) === true) {
+        this.emit('paneMouseStateUpdated', { sessionId, tmuxMouse, paneTracking });
+      }
+      this.lastTmuxMouse.set(muxName, tmuxMouse);
+    }
+  }
+
+  private clearMouseModeState(muxName: string): void {
+    this.lastPaneCount.delete(muxName);
+    this.localMouseGraceUntil.delete(muxName);
+    this.lastTmuxMouse.delete(muxName);
   }
 
   stopMouseModeSync(): void {
@@ -4229,6 +4324,8 @@ export class TmuxManager extends EventEmitter implements TerminalMultiplexer {
       this.mouseSyncInterval = null;
     }
     this.lastPaneCount.clear();
+    this.localMouseGraceUntil.clear();
+    this.lastTmuxMouse.clear();
   }
 
   // ── COD-108 remote-session auto-reconnect watcher ─────────────────────────

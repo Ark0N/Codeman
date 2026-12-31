@@ -771,6 +771,14 @@ export class WebServer extends EventEmitter {
     this.mux.on('paneExitsUpdated', () => {
       this.applyPaneExits();
     });
+    this.mux.on('paneMouseStateUpdated', (data) => {
+      const { sessionId, tmuxMouse, paneTracking } = data as {
+        sessionId: string;
+        tmuxMouse: boolean;
+        paneTracking: boolean;
+      };
+      this.sessions.get(sessionId)?.setMuxMouseState({ tmuxMouse, paneTracking });
+    });
 
     // COD-108 — remote-session auto-reconnect. The TmuxManager watcher detects a
     // dead remote pane and emits `remoteSessionDropped`; the session owner (here)
