@@ -14,7 +14,6 @@ import { execFile } from 'node:child_process';
 import fs from 'node:fs/promises';
 import { finished } from 'node:stream/promises';
 import { randomBytes, randomUUID } from 'node:crypto';
-import { isUtf8 } from 'node:buffer';
 import { performance } from 'node:perf_hooks';
 import { CLAUDE_BUILTIN_COMMANDS, mergeSlashCommands } from '../../claude-slash-commands.js';
 import { readSlashCommandFiles, type SlashCommandRoot } from '../../claude-slash-command-files.js';
@@ -253,6 +252,8 @@ import {
 } from '../../session-retitle.js';
 import { UPLOADS_DIR } from '../paste-image-gc.js';
 import { ClaudeTranscriptReader } from '../claude-response-transcript.js';
+import { SentFilePublisher } from '../sent-files.js';
+import { imageMagicMatchesExt, TEXT_UPLOAD_EXTS } from '../../utils/file-magic.js';
 
 // Path to linked-cases registry (same file used by case-routes resolveCasePath)
 const LINKED_CASES_FILE = dataPath('linked-cases.json');
@@ -458,30 +459,6 @@ export function stripInkRedrawBloat(buffer: string): string {
 }
 
 /**
- * The text half of the document allowlist: these are judged on their encoding
- * (valid UTF-8, no NUL byte) rather than on a signature, since plain text has none.
- *
- * HTML belongs here beside Markdown: AI tools write specifications, reports and
- * plans as either, and handing one to a session as context is the same job as a
- * .md. It is stored to be read, never rendered on Codeman's origin: file-raw
- * serves .html/.htm as octet-stream with nosniff (a download), and html-view
- * refuses a page in a hidden directory such as `.codeman-uploads`.
- */
-const TEXT_UPLOAD_EXTS = new Set([
-  '.txt',
-  '.md',
-  '.csv',
-  '.tsv',
-  '.json',
-  '.log',
-  '.yaml',
-  '.yml',
-  '.xml',
-  '.html',
-  '.htm',
-]);
-
-/**
  * The image types an upload takes: paste-image's image path and the Files panel upload
  * (`FILE_UPLOAD_EXTS` in file-routes.ts) read this one list, so the two uploads stay in step.
  * Each is judged on its bytes by imageMagicMatchesExt.
@@ -514,76 +491,7 @@ export const ALLOWED_DOCUMENT_EXTS: ReadonlySet<string> = new Set([
   ...TEXT_UPLOAD_EXTS,
 ]);
 
-/**
- * Validate upload bytes against a declared extension. Sniffs the first ~12 bytes
- * for a known magic-number signature (a text file is instead required to be
- * UTF-8 without a NUL byte, the one check plain text allows). Defends against
- * polyglots (e.g. HTML or SVG disguised under a `Content-Type: image/png`
- * header) and against simple extension-only spoofing — both the multipart
- * filename and the Content-Type are attacker-controlled, the raw bytes are not.
- * Fail-closed: an extension this function does not know is never a match.
- *
- * Signatures: https://en.wikipedia.org/wiki/List_of_file_signatures
- */
-export function imageMagicMatchesExt(data: Buffer, ext: string): boolean {
-  if (TEXT_UPLOAD_EXTS.has(ext)) return data.length > 0 && !data.includes(0) && isUtf8(data);
-  if (data.length < 12) return false;
-  const u32be = (off: number): number => data.readUInt32BE(off);
-  switch (ext) {
-    case '.pdf':
-      // "%PDF-"
-      return u32be(0) === 0x25504446 && data[4] === 0x2d;
-    case '.docx':
-    case '.pptx':
-    case '.xlsx':
-    case '.zip':
-      // PK\x03\x04, the local-file header every non-empty zip (OOXML included) opens with
-      return u32be(0) === 0x504b0304;
-    case '.png':
-      return u32be(0) === 0x89504e47 && u32be(4) === 0x0d0a1a0a;
-    case '.jpg':
-    case '.jpeg':
-      return data[0] === 0xff && data[1] === 0xd8 && data[2] === 0xff;
-    case '.gif':
-      return (
-        data[0] === 0x47 &&
-        data[1] === 0x49 &&
-        data[2] === 0x46 &&
-        data[3] === 0x38 &&
-        (data[4] === 0x37 || data[4] === 0x39) &&
-        data[5] === 0x61
-      );
-    case '.webp':
-      // RIFF....WEBP
-      return u32be(0) === 0x52494646 && u32be(8) === 0x57454250;
-    case '.bmp':
-      return data[0] === 0x42 && data[1] === 0x4d;
-    case '.heic':
-    case '.heif': {
-      // ISO Base Media File Format: size + "ftyp" + major brand. The brand
-      // list matches heic-decode's own isHeic() — accepting more brands here
-      // would only route bytes into a conversion that always throws.
-      if (u32be(4) !== 0x66747970) return false;
-      const brand = data.subarray(8, 12).toString('ascii');
-      return ['heic', 'heix', 'hevc', 'hevx', 'mif1', 'msf1'].includes(brand);
-    }
-    case '.mp4':
-    case '.m4v':
-    case '.mov':
-      // ISO Base Media File Format / QuickTime: size + a top-level atom type. Brands
-      // vary too widely to enumerate (qt, isom, mp42, avc1, hev1, ...), and an older
-      // QuickTime file can open on an atom other than ftyp.
-      return ['ftyp', 'moov', 'mdat', 'wide', 'free', 'skip'].includes(data.subarray(4, 8).toString('ascii'));
-    case '.webm':
-      // EBML header (Matroska's WebM subset)
-      return u32be(0) === 0x1a45dfa3;
-    case '.ogv':
-      // Ogg container ("OggS")
-      return u32be(0) === 0x4f676753;
-    default:
-      return false;
-  }
-}
+export { imageMagicMatchesExt };
 
 /**
  * Create or re-verify `{workingDir}/.codeman-uploads` for a prompt upload, or
@@ -3190,6 +3098,7 @@ export function registerSessionRoutes(
   // Each transcript's parse so far, so a read parses only what was appended since the last one
   // (claude-response-transcript.ts). The chat view reads on every `transcript:update`.
   const claudeTranscripts = new ClaudeTranscriptReader();
+  const sentFilePublisher = new SentFilePublisher((session) => ctx.persistSessionState(session));
 
   /**
    * Where THIS session's claude keeps its conversations: `<config dir>/projects` and
@@ -3337,7 +3246,7 @@ export function registerSessionRoutes(
 
   // The body of GET /api/sessions/:id/last-response, so the Discord bridge reads the same transcript
   // the response viewer does (per-CLI reader, pane fallback) without a second copy of this logic.
-  const lastResponseFor = async (session: Session, context?: string) => {
+  const lastResponseFor = async (session: Session, context?: string, includeSentFiles = false) => {
     // ⚠️ An adopted session has no transcript Codeman can name. Every reader below pairs one by
     // the id Codeman launched the CLI with or by the session's folder, and neither means anything
     // here: the CLI chose its own id, and the folder is the neutral `/tmp`, so the newest file for
@@ -3501,14 +3410,23 @@ export function registerSessionRoutes(
           messages: selectLastAnsweredTurn(parsed.messages.filter((message) => !message.shellOutput)),
         };
       }
-      return wantsMessages
-        ? { text: parsed.text, timestamp: parsed.timestamp, messages: parsed.messages }
-        : { text: parsed.text, timestamp: parsed.timestamp };
+      if (!wantsMessages) return { text: parsed.text, timestamp: parsed.timestamp };
+      const answer = { text: parsed.text, timestamp: parsed.timestamp, messages: parsed.messages };
+      if (!includeSentFiles || !parsed.sentFiles || ctx.sessions.get(session.id) !== session) return answer;
+      return { ...answer, sentFiles: await sentFilePublisher.publish(session, parsed.sentFiles) };
     } catch {
       return wantsMessages ? { text: '', timestamp: '', messages: [] } : { text: '', timestamp: '' };
     }
   };
   ctx.lastResponseFor = lastResponseFor;
+  ctx.syncSentFiles = async (session) => {
+    if (getCli(session.mode)?.capabilities.transcript !== 'claude-jsonl') return;
+    try {
+      await lastResponseFor(session, 'full', true);
+    } catch {
+      // The stored attachment list is still available when the transcript cannot be read.
+    }
+  };
   // Read My Mind reads a Codex session's rollout through the same lookup, owned rollouts only.
   ctx.codexRolloutPathFor = (session, sinceMs) =>
     findActiveCodexFile(session, { ownedOnly: true, minMtimeMs: sinceMs });
@@ -3516,7 +3434,8 @@ export function registerSessionRoutes(
   app.get('/api/sessions/:id/last-response', async (req) => {
     const { id } = req.params as { id: string };
     const session = findSessionOrFail(ctx, id, req);
-    return lastResponseFor(session, (req.query as { context?: string }).context);
+    const { context } = req.query as { context?: string };
+    return lastResponseFor(session, context, context === 'full');
   });
 
   async function transcriptSkills(path: string): Promise<SlashCommand[]> {

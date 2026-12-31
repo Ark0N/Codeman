@@ -989,8 +989,10 @@ Object.assign(CodemanApp.prototype, {
       const data = await this._apiJson(`/api/sessions/${encodeURIComponent(sessionId)}/last-response?context=full`);
       // A read that finished after the user moved on is dropped.
       if (view.sessionId !== sessionId || !this._chatViewShowing()) return;
-      if (data && Array.isArray(data.messages))
-        this._chatViewRender(this._chatViewAfterClear(sessionId, data.messages));
+      if (data && Array.isArray(data.messages)) {
+        const messages = window.CodemanChatView?.withFiles?.(data.messages, data.sentFiles) ?? data.messages;
+        this._chatViewRender(this._chatViewAfterClear(sessionId, messages));
+      }
     } finally {
       view.loading = false;
       if (view.reloadAgain) {
@@ -1048,6 +1050,11 @@ Object.assign(CodemanApp.prototype, {
   /** One drawn message. A long prompt folds to its first lines. */
   _chatViewBuildMessage(msg, agentLabel, continuation) {
     const meta = { ...msg, continuation };
+    if (msg.kind === 'files') {
+      const el = this._buildResponseViewerMessage('', 'assistant', agentLabel, meta);
+      this._chatViewAppendFiles(el, msg);
+      return el;
+    }
     // The output of a `!` command belongs to the command above it: Claude wrote none of it, so
     // it gets no badge of Claude's.
     if (msg.shellOutput) {
@@ -1075,6 +1082,65 @@ Object.assign(CodemanApp.prototype, {
     });
     el.appendChild(more);
     return el;
+  },
+
+  /** The files Claude sent: pictures in place, anything else as a card. All names are text. */
+  _chatViewAppendFiles(el, msg) {
+    const caption = el.querySelector('.rv-text');
+    if (caption && msg.text) {
+      caption.textContent = msg.text;
+      caption.classList.add('chat-file-caption');
+      caption.dir = 'auto';
+    } else {
+      caption?.remove();
+    }
+    const sessionId = this._chatView.sessionId;
+    const box = document.createElement('div');
+    box.className = 'chat-files';
+    for (const file of msg.files) box.appendChild(this._chatViewFile(file, sessionId, msg.timestamp));
+    el.appendChild(box);
+  },
+
+  _chatViewFile(file, sessionId, sentAt) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.disabled = !file.attachmentId;
+    if (!button.disabled) {
+      button.addEventListener('click', () => this.openFilePreview(file.name, sessionId, file.attachmentId));
+    }
+    const asCard = () => {
+      button.className = 'chat-file-card';
+      const name = document.createElement('span');
+      name.className = 'chat-file-name';
+      name.textContent = file.name;
+      const note = document.createElement('span');
+      note.className = 'chat-file-note';
+      note.textContent = button.disabled
+        ? this._chatViewT('Not available any more')
+        : file.size
+          ? this.formatFileSize(file.size)
+          : '';
+      button.replaceChildren(name, note);
+    };
+    if (button.disabled || !file.image || !file.url) {
+      asCard();
+      return button;
+    }
+    button.className = 'chat-file-image';
+    const img = document.createElement('img');
+    img.alt = file.name;
+    img.loading = 'lazy';
+    // The size it was sent with keeps its place, so the conversation does not jump when it loads.
+    if (file.width && file.height) {
+      img.width = file.width;
+      img.height = file.height;
+    }
+    img.addEventListener('error', asCard, { once: true });
+    // A file sent again under the same name is another picture.
+    const url = `${file.url}?_t=${encodeURIComponent(sentAt || '')}`;
+    img.src = window.CodemanBase?.url(url) ?? url;
+    button.appendChild(img);
+    return button;
   },
 
   // ─── Pending prompts ─────────────────────────────────────────

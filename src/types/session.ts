@@ -777,6 +777,8 @@ export interface SessionAttachmentHistoryItem {
   relativePath?: string;
   /** Server-private absolute path for explicitly published external files */
   externalPath?: string;
+  /** Server-private policy marker for workspace-confined transcript attachments. */
+  sentFile?: true;
 }
 
 /**

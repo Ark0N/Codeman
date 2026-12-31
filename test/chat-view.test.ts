@@ -29,9 +29,18 @@ import { CLAUDE_BUILTIN_COMMANDS } from '../src/claude-slash-commands.js';
 
 const read = (name: string) => readFileSync(resolve(import.meta.dirname, '../src/web/public', name), 'utf8');
 
-type Msg = { role: string; text: string; turn?: number; keepAlive?: boolean; queued?: boolean; kind?: string };
+type Msg = {
+  role: string;
+  text: string;
+  turn?: number;
+  keepAlive?: boolean;
+  queued?: boolean;
+  kind?: string;
+  files?: { name: string }[];
+};
 
 interface ChatHelpers {
+  withFiles: (m: unknown, f: unknown) => Msg[];
   visibleMessages: (m: unknown) => Msg[];
   messageKey: (m: Msg) => string;
   renderPlan: (a: string[], b: string[]) => { mode: string; from?: number };
@@ -69,6 +78,26 @@ describe('CodemanChatView helpers', () => {
     ]);
     expect(shown.map((m) => m.text)).toEqual(['Fix it', 'Done.']);
     expect(h.visibleMessages(undefined)).toEqual([]);
+  });
+
+  it('puts sent files where they were sent, and redraws one that can no longer be opened', () => {
+    const messages = [
+      { role: 'user', text: 'a', turn: 1 },
+      { role: 'assistant', text: 'b', turn: 1 },
+    ];
+    const sent = (after: number, name: string, attachmentId?: string) => ({
+      after,
+      turn: 1,
+      caption: '',
+      files: [{ name, attachmentId }],
+    });
+    const merged = h.withFiles(messages, [sent(1, 'one.png', 'x'), sent(1, 'two.png'), sent(9, 'late.png')]);
+    expect(merged.map((m) => m.text || m.files?.[0].name)).toEqual(['a', 'one.png', 'two.png', 'b', 'late.png']);
+    expect(h.visibleMessages(merged)).toHaveLength(5);
+    expect(h.withFiles(messages, undefined)).toBe(messages);
+    const [here] = h.withFiles([], [sent(0, 'one.png', 'x')]);
+    const [gone] = h.withFiles([], [sent(0, 'one.png')]);
+    expect(h.messageKey(here)).not.toBe(h.messageKey(gone));
   });
 
   it('appends when the thread only grew, and redraws when it changed', () => {
@@ -345,6 +374,63 @@ function loadModule(opts: { messages?: Msg[][]; realApp?: boolean } = {}) {
 }
 
 const settle = () => new Promise((r) => setTimeout(r, 0));
+
+describe('sent files in Chat', () => {
+  it('shows images and file cards, with literal captions and filenames', async () => {
+    const { app, win } = loadModule();
+    const openFilePreview = vi.fn();
+    const buildMessage = app._buildResponseViewerMessage.bind(app);
+    app._buildResponseViewerMessage = (text: string, role: string, label: string, meta: unknown) => {
+      const message = buildMessage(text, role, label, meta);
+      message.querySelector('.rv-text').innerHTML = text;
+      return message;
+    };
+    Object.assign(app, { openFilePreview, formatFileSize: (n: number) => `${n} B` });
+    app._apiJson.mockResolvedValue({
+      messages: [{ role: 'user', text: 'show me', turn: 1 }],
+      sentFiles: [
+        {
+          after: 1,
+          turn: 1,
+          caption: '<img src=x onerror=alert(1)>',
+          files: [
+            {
+              name: '<img src=x onerror=alert(1)>.png',
+              image: true,
+              attachmentId: 'p',
+              url: '/api/x/raw',
+              width: 40,
+              height: 30,
+            },
+            { name: 'report.pdf', attachmentId: 'd', url: '/api/y/raw', size: 12 },
+            { name: 'gone.png' },
+          ],
+        },
+      ],
+    });
+    app.setChatViewMode('s1', 'chat');
+    await app._chatViewFetch();
+
+    const thread = app._chatView.thread;
+    expect(thread.querySelector('.rv-msg-assistant .rv-text')?.textContent).toBe('<img src=x onerror=alert(1)>');
+    expect(thread.querySelector('.rv-text img')).toBeNull();
+    const [picture, card, gone] = thread.querySelectorAll<HTMLButtonElement>('.chat-files > button');
+    const img = picture.querySelector('img')!;
+    expect(img.getAttribute('src')).toMatch(/^\/api\/x\/raw\?/);
+    expect([img.width, img.height, img.alt]).toEqual([40, 30, '<img src=x onerror=alert(1)>.png']);
+    picture.click();
+    expect(openFilePreview).toHaveBeenLastCalledWith('<img src=x onerror=alert(1)>.png', 's1', 'p');
+    expect(card.textContent).toBe('report.pdf12 B');
+    card.click();
+    expect(openFilePreview).toHaveBeenLastCalledWith('report.pdf', 's1', 'd');
+    expect(gone.disabled).toBe(true);
+    expect(gone.textContent).toContain('Not available any more');
+
+    img.dispatchEvent(new win.Event('error'));
+    expect(picture.textContent).toBe('<img src=x onerror=alert(1)>.png');
+    expect(picture.querySelector('img')).toBeNull();
+  });
+});
 
 describe('chat view module', () => {
   it('is offered only for sessions whose run mode has a Claude transcript, local or Docker', () => {

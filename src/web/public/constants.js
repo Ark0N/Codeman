@@ -1546,7 +1546,25 @@ const CHAT_PROMPT_HEAD_LINES = 6;
 const CHAT_PROMPT_HEAD_CHARS = 800;
 
 /**
- * The messages the chat view draws, in order: prompts and answers with text, without
+ * The conversation with the files Claude sent put where it sent them. Each `sentFiles` entry says
+ * how many messages come before it (`after`).
+ */
+function chatViewWithFiles(messages, sentFiles) {
+  if (!Array.isArray(messages) || !Array.isArray(sentFiles) || sentFiles.length === 0) return messages;
+  const merged = [];
+  let next = 0;
+  for (let i = 0; i <= messages.length; i++) {
+    while (next < sentFiles.length && (sentFiles[next].after <= i || i === messages.length)) {
+      const { turn, timestamp, caption, files } = sentFiles[next++];
+      merged.push({ kind: 'files', role: 'assistant', text: caption || '', turn, timestamp, files });
+    }
+    if (i < messages.length) merged.push(messages[i]);
+  }
+  return merged;
+}
+
+/**
+ * The messages the chat view draws, in order: prompts and answers with text or files, without
  * the keep-warm turns Codeman sends on its own (`keepAlive`, set by the transcript reader).
  */
 function chatViewVisibleMessages(messages) {
@@ -1556,14 +1574,16 @@ function chatViewVisibleMessages(messages) {
       !!m &&
       (m.role === 'user' || m.role === 'assistant') &&
       typeof m.text === 'string' &&
-      m.text.trim() !== '' &&
+      (m.text.trim() !== '' || (Array.isArray(m.files) && m.files.length > 0)) &&
       m.keepAlive !== true
   );
 }
 
-/** Identity of a drawn message: a transcript row never changes once written. */
+/** Identity of a drawn message: a transcript row never changes once written, but a file can go. */
 function chatViewMessageKey(m) {
-  return `${m.role}\u0000${typeof m.turn === 'number' ? m.turn : ''}\u0000${m.queued ? 'q' : ''}\u0000${m.text}`;
+  const key = `${m.role}\u0000${typeof m.turn === 'number' ? m.turn : ''}\u0000${m.queued ? 'q' : ''}\u0000${m.text}`;
+  if (!Array.isArray(m.files)) return key;
+  return `${key}\u0000${JSON.stringify([m.timestamp, m.files])}`;
 }
 
 /**
@@ -1855,6 +1875,7 @@ if (typeof window !== 'undefined') {
     filter: filterTabSearchRows,
   };
   window.CodemanChatView = {
+    withFiles: chatViewWithFiles,
     visibleMessages: chatViewVisibleMessages,
     messageKey: chatViewMessageKey,
     renderPlan: chatViewRenderPlan,

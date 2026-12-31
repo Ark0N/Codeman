@@ -16,7 +16,7 @@
  *
  * The parser consumes whole lines only. A last line without its newline is parsed on a copy of
  * the state for that one answer, and parsed for good once its newline arrives, so the answer
- * always equals a parse of the whole file.
+ * includes messages already written without a final newline. A row over 16 MiB is skipped.
  *
  * The file keeps every branch of the conversation, and the parser answers the branch the newest
  * prompt continues. See {@link ClaudeResponseParser} for how a rewind shows up in the file.
@@ -27,6 +27,7 @@
 
 import { constants as fsConstants } from 'node:fs';
 import fs from 'node:fs/promises';
+import { isAbsolute } from 'node:path';
 import { KEEP_WARM_NUDGE } from '../prompt-cache-keepwarm.js';
 import {
   noteSkillListing,
@@ -54,6 +55,31 @@ export interface ClaudeResponseMessage {
   shellOutput?: boolean;
 }
 
+/** A file named in the transcript. Its path stays on the server. */
+interface ClaudeSentFile {
+  path: string;
+  size?: number;
+  width?: number;
+  height?: number;
+}
+
+/** The result of one SendUserFile call, positioned alongside the text messages. */
+export interface ClaudeSentFiles {
+  after: number;
+  turn: number;
+  timestamp?: string;
+  caption: string;
+  files: ClaudeSentFile[];
+}
+
+// Rows can contain embedded uploads. A malformed or oversized row must not grow the read buffer forever.
+const MAX_TRANSCRIPT_LINE_BYTES = 16 * 1024 * 1024;
+const SENT_GROUP_LIMIT = 200;
+const SENT_CALL_LIMIT = 256;
+const SENT_FILES_PER_CALL_LIMIT = 20;
+const SENT_PATH_LIMIT = 4096;
+const SENT_CAPTION_LIMIT = 4096;
+
 /**
  * The last assistant text of a transcript and every message, as the route answers them, and the
  * skills its `skill_listing` rows name, which the chat view's `/` menu offers.
@@ -63,6 +89,7 @@ export interface ClaudeResponseTranscript {
   timestamp: string;
   messages: ClaudeResponseMessage[];
   skills: SlashCommand[];
+  sentFiles?: ClaudeSentFiles[];
 }
 
 interface ClaudeTranscriptEntry {
@@ -77,6 +104,8 @@ interface ClaudeTranscriptEntry {
   isSidechain?: boolean;
   isCompactSummary?: boolean;
   message?: { content?: unknown };
+  // What a tool answered, in the tool's own shape (sentFilesOf).
+  toolUseResult?: unknown;
   // A prompt typed while Claude is working is absorbed mid-turn and recorded
   // ONLY here — the CLI never re-emits it as a `user` row. Every field stays
   // optional and unvalidated: `queued_command` is not a documented CLI
@@ -107,6 +136,38 @@ function extractClaudeText(content: unknown, separator: string): string {
     .join(separator);
 }
 
+/** The ids of tool blocks in one transcript row. */
+function toolIds(content: unknown, type: 'tool_use' | 'tool_result'): string[] {
+  if (!Array.isArray(content)) return [];
+  return (content as Array<Record<string, unknown> | null>).flatMap((block) => {
+    if (block?.type !== type || (type === 'tool_use' && block.name !== 'SendUserFile')) return [];
+    const id = type === 'tool_use' ? block.id : block.tool_use_id;
+    return typeof id === 'string' && id.length <= 256 ? [id] : [];
+  });
+}
+
+/** The files in a SendUserFile result. */
+function sentFilesOf(result: unknown): Pick<ClaudeSentFiles, 'caption' | 'files'> | null {
+  if (!result || typeof result !== 'object') return null;
+  const { caption, attachments } = result as { caption?: unknown; attachments?: unknown };
+  if (!Array.isArray(attachments)) return null;
+  const count = (value: unknown, max = Number.MAX_SAFE_INTEGER) =>
+    typeof value === 'number' && Number.isSafeInteger(value) && value > 0 && value <= max ? value : undefined;
+  const files: ClaudeSentFile[] = [];
+  for (const item of attachments.slice(0, SENT_FILES_PER_CALL_LIMIT) as Array<Record<string, unknown> | null>) {
+    if (typeof item?.path !== 'string' || item.path.length > SENT_PATH_LIMIT || !isAbsolute(item.path)) continue;
+    files.push({
+      path: item.path,
+      size: count(item.size),
+      width: count(item.image_width, 65535),
+      height: count(item.image_height, 65535),
+    });
+  }
+  return files.length
+    ? { caption: typeof caption === 'string' ? caption.trim().slice(0, SENT_CAPTION_LIMIT) : '', files }
+    : null;
+}
+
 function isClaudeSyntheticUserMessage(entry: ClaudeTranscriptEntry, text: string): boolean {
   if (entry.isMeta || entry.isCompactSummary) return true;
   return /^(?:<local-command|<command-name>|<task-notification>|<system-reminder>|<teammate-message\b|Another Claude session sent a message:|Base directory for this skill:)/i.test(
@@ -130,6 +191,7 @@ function isPromptWithoutText(entry: ClaudeTranscriptEntry): boolean {
 /** The parser's state just before a prompt, kept to go back to when the user rewinds past it. */
 interface BranchPoint {
   count: number;
+  sentThrough: number;
   turn: number;
   keepAliveTurn: boolean;
   lastText: string;
@@ -169,6 +231,10 @@ export class ClaudeResponseParser {
   private lastText = '';
   private lastTimestamp = '';
   private messages: ClaudeResponseMessage[] = [];
+  private sentFiles: Array<{ sequence: number; group: ClaudeSentFiles }> = [];
+  private sentSequence = 0;
+  // Keep recent answered ids too, so a replay of both rows cannot add a second card.
+  private sendCalls = new LRUMap<string, boolean>({ maxSize: SENT_CALL_LIMIT });
   // #169's replay guards, kept: they now SKIP a duplicated row instead of
   // concatenating it into the previous card.
   private currentUserFragments = new Set<string>();
@@ -192,6 +258,9 @@ export class ClaudeResponseParser {
     copy.lastText = this.lastText;
     copy.lastTimestamp = this.lastTimestamp;
     copy.messages = this.messages.slice();
+    copy.sentFiles = this.sentFiles.slice();
+    copy.sentSequence = this.sentSequence;
+    for (const [id, answered] of this.sendCalls) copy.sendCalls.set(id, answered);
     copy.currentUserFragments = new Set(this.currentUserFragments);
     copy.currentAssistantFragments = new Set(this.currentAssistantFragments);
     copy.turn = this.turn;
@@ -210,6 +279,7 @@ export class ClaudeResponseParser {
       timestamp: this.lastTimestamp,
       messages: this.messages.slice(),
       skills: [...this.skills.values()],
+      ...(this.sentFiles.length && { sentFiles: this.sentFiles.map(({ group }) => group) }),
     };
   }
 
@@ -226,7 +296,8 @@ export class ClaudeResponseParser {
     // anything, or a turn of tool calls only), and its reply belongs to the
     // keep-alive turn, not to the user's prompt.
     const isNudge = text === KEEP_WARM_NUDGE;
-    if (isNudge || this.messages.at(-1)?.role !== 'user') {
+    const filesAfterLastMessage = this.sentFiles.at(-1)?.group.after === this.messages.length;
+    if (isNudge || filesAfterLastMessage || this.messages.at(-1)?.role !== 'user') {
       this.turn += 1;
       this.keepAliveTurn = isNudge;
     } else if (!isNudge) {
@@ -268,6 +339,7 @@ export class ClaudeResponseParser {
     if (!point) {
       this.branchPoints.set(parent, {
         count: this.messages.length,
+        sentThrough: this.sentSequence,
         turn: this.turn,
         keepAliveTurn: this.keepAliveTurn,
         lastText: this.lastText,
@@ -280,6 +352,10 @@ export class ClaudeResponseParser {
     if (parent === this.lastRowUuid) return;
     // `result()` and `clone()` copy the array, so no earlier answer sees it shrink.
     this.messages.length = point.count;
+    this.sentFiles = this.sentFiles.filter(({ sequence }) => sequence <= point.sentThrough);
+    for (const [id, answered] of this.sendCalls) {
+      if (!answered) this.sendCalls.delete(id);
+    }
     this.turn = point.turn;
     this.keepAliveTurn = point.keepAliveTurn;
     this.lastText = point.lastText;
@@ -288,8 +364,29 @@ export class ClaudeResponseParser {
     this.currentAssistantFragments = new Set(point.assistantFragments);
     // Points inside the left branch name rows no prompt can follow any more.
     for (const [key, later] of this.branchPoints) {
-      if (later.count > point.count) this.branchPoints.delete(key);
+      if (later.count > point.count || later.sentThrough > point.sentThrough) this.branchPoints.delete(key);
     }
+  }
+
+  /** Consume matching results once, including rows with more than one result block. */
+  private takeSentFiles(entry: ClaudeTranscriptEntry): void {
+    if (entry.isMeta || !entry.toolUseResult) return;
+    let matched = false;
+    for (const id of toolIds(entry.message?.content, 'tool_result')) {
+      if (this.sendCalls.peek(id) !== false) continue;
+      this.sendCalls.set(id, true);
+      matched = true;
+    }
+    const sent = matched && !this.keepAliveTurn ? sentFilesOf(entry.toolUseResult) : null;
+    if (!sent) return;
+    const timestamp =
+      typeof entry.timestamp === 'string' && Number.isFinite(Date.parse(entry.timestamp)) ? entry.timestamp : undefined;
+    this.sentFiles.push({
+      sequence: ++this.sentSequence,
+      group: { after: this.messages.length, turn: this.turn, timestamp, ...sent },
+    });
+    if (this.sentFiles.length > SENT_GROUP_LIMIT) this.sentFiles.shift();
+    this.currentUserFragments.clear();
   }
 
   /** Whether the last message is a queued copy of `text`, which this row confirms. */
@@ -345,6 +442,7 @@ export class ClaudeResponseParser {
     }
 
     if (entry.type === 'user') {
+      this.takeSentFiles(entry);
       const text = extractClaudeText(entry.message?.content, '\n').trim();
       // A slash command the user typed is drawn as typed (`/dual-review`), not as its tags.
       // `/clear` is left out, with a name after it too: it opens the new, empty conversation it
@@ -403,6 +501,9 @@ export class ClaudeResponseParser {
     }
 
     if (entry.type !== 'assistant') return;
+    for (const id of toolIds(entry.message?.content, 'tool_use')) {
+      if (!this.sendCalls.has(id)) this.sendCalls.set(id, false);
+    }
     const text = extractClaudeText(entry.message?.content, '\n\n').trim();
     if (!text) return;
     this.lastText = text;
@@ -439,8 +540,9 @@ interface CachedTranscript {
   parser: ClaudeResponseParser | null;
   dev: number;
   ino: number;
-  /** The byte just after the last newline the parser consumed. */
+  /** Byte after the last completed row or the discarded part of an oversized row. */
   offset: number;
+  skippingLongLine: boolean;
   /** The bytes that ended at `offset` when the parser reached it. */
   check: Buffer;
   running: Promise<ClaudeResponseTranscript> | null;
@@ -461,7 +563,7 @@ export class ClaudeTranscriptReader {
 
   constructor(options: ClaudeTranscriptReaderOptions = {}) {
     this.cache = new LRUMap({ maxSize: options.maxEntries ?? 16 });
-    this.chunkBytes = options.chunkBytes ?? 1024 * 1024;
+    this.chunkBytes = Math.min(options.chunkBytes ?? 1024 * 1024, MAX_TRANSCRIPT_LINE_BYTES);
   }
 
   /**
@@ -474,7 +576,16 @@ export class ClaudeTranscriptReader {
   read(path: string): Promise<ClaudeResponseTranscript> {
     let entry = this.cache.get(path);
     if (!entry) {
-      entry = { parser: null, dev: 0, ino: 0, offset: 0, check: Buffer.alloc(0), running: null, queued: null };
+      entry = {
+        parser: null,
+        dev: 0,
+        ino: 0,
+        offset: 0,
+        skippingLongLine: false,
+        check: Buffer.alloc(0),
+        running: null,
+        queued: null,
+      };
       this.cache.set(path, entry);
     }
     const cached = entry;
@@ -517,6 +628,7 @@ export class ClaudeTranscriptReader {
         entry.dev = stat.dev;
         entry.ino = stat.ino;
         entry.offset = 0;
+        entry.skippingLongLine = false;
         entry.check = Buffer.alloc(0);
       }
       const parser = entry.parser;
@@ -529,8 +641,21 @@ export class ClaudeTranscriptReader {
         const { bytesRead } = await handle.read(chunk, 0, chunk.length, position);
         if (bytesRead === 0) break;
         position += bytesRead;
-        const data =
-          carry.length > 0 ? Buffer.concat([carry, chunk.subarray(0, bytesRead)]) : chunk.subarray(0, bytesRead);
+        let bytes = chunk.subarray(0, bytesRead);
+        const firstNewline = bytes.indexOf(0x0a);
+        const firstLineBytes = firstNewline === -1 ? bytes.length : firstNewline;
+        if (entry.skippingLongLine || carry.length + firstLineBytes > MAX_TRANSCRIPT_LINE_BYTES) {
+          // Advance the checkpoint through discarded bytes, even when the oversized row is open.
+          // Another poll can resume skipping without rereading the same prefix.
+          carry = Buffer.alloc(0);
+          const skip = firstNewline === -1 ? bytes.length : firstNewline + 1;
+          entry.skippingLongLine = firstNewline === -1;
+          entry.offset = position - bytes.length + skip;
+          entry.check = Buffer.from(bytes.subarray(Math.max(0, skip - CHECK_BYTES), skip));
+          bytes = bytes.subarray(skip);
+          if (bytes.length === 0) continue;
+        }
+        const data = carry.length > 0 ? Buffer.concat([carry, bytes]) : bytes;
         // A newline byte never occurs inside a multi-byte UTF-8 character, so cutting there is safe.
         const newline = data.lastIndexOf(0x0a);
         if (newline === -1) {

@@ -7,16 +7,19 @@
  */
 
 import { randomUUID } from 'node:crypto';
-import { realpathSync } from 'node:fs';
+import { constants as fsConstants, realpathSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { basename, extname, isAbsolute, join } from 'node:path';
 import { isBlockedAttachmentPath, isUnderTree, loadAttachmentGuardConfig } from './config/attachment-guard.js';
 import { EDITABLE_EXTENSIONS } from './config/file-editing.js';
-import { validateSessionFilePath } from './web/route-helpers.js';
 import { remoteProbePaths, RemoteFileAccessError, type RemoteProbe } from './remote-files.js';
+import { isServerLockFile } from './server-lock.js';
 import type { AttachmentDetectedEvent, AttachmentDetectedType } from './types.js';
 import type { SessionRemote } from './types/session.js';
+import { probePathKind } from './utils/bounded-path-probe.js';
+import { imageMagicMatchesExt } from './utils/file-magic.js';
+import { validateSessionFilePath } from './web/route-helpers.js';
 
 /**
  * Playable media extensions, single-sourced here because the WORKSPACE preview
@@ -61,12 +64,10 @@ export const TEXT_ATTACHMENT_EXTENSIONS: ReadonlySet<string> = EDITABLE_EXTENSIO
  */
 export const DOCUMENT_ATTACHMENT_EXTENSIONS: readonly string[] = Object.freeze(['pdf', 'docx', 'pptx', 'xlsx']);
 
+const IMAGE_ATTACHMENT_EXTENSIONS = new Set(['png', 'jpg', 'jpeg', 'gif', 'webp']);
+
 const SUPPORTED_ATTACHMENT_EXTENSIONS = new Set([
-  'png',
-  'jpg',
-  'jpeg',
-  'gif',
-  'webp',
+  ...IMAGE_ATTACHMENT_EXTENSIONS,
   ...DOCUMENT_ATTACHMENT_EXTENSIONS,
   'md',
   'txt',
@@ -88,6 +89,7 @@ export interface AttachmentRecord {
   mtimeMs: number;
   timestamp: number;
   source: AttachmentSource;
+  sentFile?: true;
 }
 
 export interface AttachmentRegistrationResult extends AttachmentDetectedEvent {
@@ -133,11 +135,11 @@ class AttachmentRegistry {
     return this.recordsBySession.get(sessionId)?.get(attachmentId);
   }
 
-  findByFilePath(sessionId: string, filePath: string): AttachmentRecord | undefined {
+  findByFilePath(sessionId: string, filePath: string, sentFile?: true): AttachmentRecord | undefined {
     const records = this.recordsBySession.get(sessionId);
     if (!records) return undefined;
     for (const record of records.values()) {
-      if (record.filePath === filePath) return record;
+      if (record.filePath === filePath && record.sentFile === sentFile) return record;
     }
     return undefined;
   }
@@ -160,7 +162,7 @@ export function isSupportedAttachmentExtension(extension: string): boolean {
 
 export function getAttachmentType(extension: string): AttachmentDetectedType {
   const normalized = extension.toLowerCase().replace(/^\./, '');
-  if (['png', 'jpg', 'jpeg', 'gif', 'webp'].includes(normalized)) return 'image';
+  if (IMAGE_ATTACHMENT_EXTENSIONS.has(normalized)) return 'image';
   if (VIDEO_ATTACHMENT_EXTENSIONS.has(normalized)) return 'video';
   if (AUDIO_ATTACHMENT_EXTENSIONS.has(normalized)) return 'audio';
   if (normalized === 'pdf') return 'pdf';
@@ -212,6 +214,8 @@ export function attachmentRecordToEvent(record: AttachmentRecord): AttachmentReg
 
 /** Options for {@link registerExternalAttachment}. */
 export interface RegisterExternalAttachmentOptions {
+  /** Transcript-derived files use workspace confinement and content checks at every read. */
+  sentFile?: true;
   /**
    * The registering session's working directory. Required to enforce workspace
    * confinement — either when the global mode is enabled
@@ -331,6 +335,80 @@ async function resolveRemoteAttachment(
   };
 }
 
+const SENT_TEXT_EXTENSIONS = new Set(['txt', 'md', 'csv', 'tsv', 'json', 'log', 'yaml', 'yml']);
+const SENT_FILE_PREFIX_BYTES = 4096;
+
+function isSentAttachmentExtension(extension: string): boolean {
+  return (
+    IMAGE_ATTACHMENT_EXTENSIONS.has(extension) ||
+    DOCUMENT_ATTACHMENT_EXTENSIONS.includes(extension) ||
+    SENT_TEXT_EXTENSIONS.has(extension)
+  );
+}
+
+async function probeSentAttachmentPath(path: string, expected: 'file' | 'directory'): Promise<void> {
+  const kind = await probePathKind(path);
+  if (kind === 'unknown') throw new AttachmentRegistrationError('Attachment path is unavailable', 503);
+  if (kind !== expected) throw new AttachmentRegistrationError('Attachment path not found', 404);
+}
+
+/** Apply the same strict policy at registration, history lookup and by-id serving. */
+export async function resolveSentAttachment(
+  requestedPath: string,
+  workingDir?: string
+): Promise<ResolvedAttachmentFile> {
+  const namedExtension = attachmentExtensionOf(requestedPath);
+  if (
+    !workingDir ||
+    !isAbsolute(requestedPath) ||
+    requestedPath.replaceAll('\\', '/').split('/').includes('..') ||
+    !isSentAttachmentExtension(namedExtension)
+  ) {
+    throw new AttachmentRegistrationError('Unsupported sent file');
+  }
+  // Probe the workspace first. This keeps file checks off a stalled mount.
+  await probeSentAttachmentPath(workingDir, 'directory');
+  const root = await fs.realpath(workingDir);
+  if (!isUnderTree(requestedPath, workingDir) && !isUnderTree(requestedPath, root)) {
+    throw new AttachmentRegistrationError('Access to this file is blocked', 403);
+  }
+  await probeSentAttachmentPath(requestedPath, 'file');
+  const [resolvedPath, guard] = await Promise.all([fs.realpath(requestedPath), loadAttachmentGuardConfig()]);
+  if (
+    !isUnderTree(resolvedPath, root) ||
+    isServerLockFile(resolvedPath) ||
+    isBlockedAttachmentPath(requestedPath, guard.blockedTrees) ||
+    isBlockedAttachmentPath(resolvedPath, guard.blockedTrees)
+  ) {
+    throw new AttachmentRegistrationError('Access to this file is blocked', 403);
+  }
+  const extension = attachmentExtensionOf(resolvedPath);
+  if (!isSentAttachmentExtension(extension) || getAttachmentType(namedExtension) !== getAttachmentType(extension)) {
+    throw new AttachmentRegistrationError('Unsupported sent file');
+  }
+
+  const handle = await fs.open(resolvedPath, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK);
+  try {
+    const stat = await handle.stat();
+    if (!stat.isFile() || (await fs.realpath(resolvedPath)) !== resolvedPath) {
+      throw new AttachmentRegistrationError('Attachment path is not a file');
+    }
+    const prefix = Buffer.alloc(SENT_FILE_PREFIX_BYTES);
+    const { bytesRead } = await handle.read(prefix, 0, prefix.length, 0);
+    const bytes = prefix.subarray(0, bytesRead);
+    if (SENT_TEXT_EXTENSIONS.has(extension)) {
+      if (bytes.includes(0)) throw new AttachmentRegistrationError('Unsupported sent file content');
+      // A bounded prefix can end in the middle of a UTF-8 character.
+      new TextDecoder('utf-8', { fatal: true }).decode(bytes, { stream: stat.size > bytesRead });
+    } else if (!imageMagicMatchesExt(bytes, `.${extension}`)) {
+      throw new AttachmentRegistrationError('Unsupported sent file content');
+    }
+    return { resolvedPath, extension, size: stat.size, mtimeMs: stat.mtimeMs, isFile: true };
+  } finally {
+    await handle.close();
+  }
+}
+
 export async function registerExternalAttachment(
   sessionId: string,
   requestedPath: string,
@@ -346,6 +424,53 @@ export async function registerExternalAttachment(
     throw new AttachmentRegistrationError('Attachment path must be an absolute local path');
   }
 
+  if (options.sentFile && options.remote) throw new AttachmentRegistrationError('Unsupported sent file');
+  const resolved = options.sentFile
+    ? await resolveSentAttachment(requestedPath, options.sessionWorkingDir)
+    : await resolveExternalAttachment(requestedPath, options, homeRelative);
+
+  const resolvedPath = resolved.resolvedPath;
+  const extension = resolved.extension;
+  if (!isSupportedAttachmentExtension(extension)) {
+    throw new AttachmentRegistrationError('Unsupported attachment type');
+  }
+
+  if (!resolved.isFile) {
+    throw new AttachmentRegistrationError('Attachment path is not a file');
+  }
+
+  const stat = { size: resolved.size, mtimeMs: resolved.mtimeMs };
+
+  const existing = attachmentRegistry.findByFilePath(sessionId, resolvedPath, options.sentFile);
+  if (existing) {
+    existing.size = stat.size;
+    existing.mtimeMs = stat.mtimeMs ?? 0;
+    existing.timestamp = Date.now();
+    return attachmentRecordToEvent(existing);
+  }
+
+  const record: AttachmentRecord = {
+    attachmentId: `att_${randomUUID()}`,
+    sessionId,
+    filePath: resolvedPath,
+    fileName: basename(resolvedPath),
+    extension,
+    attachmentType: getAttachmentType(extension),
+    size: stat.size,
+    mtimeMs: stat.mtimeMs ?? 0,
+    timestamp: Date.now(),
+    source: 'external',
+    ...(options.sentFile && { sentFile: true }),
+  };
+  attachmentRegistry.register(record);
+  return attachmentRecordToEvent(record);
+}
+
+async function resolveExternalAttachment(
+  requestedPath: string,
+  options: RegisterExternalAttachmentOptions,
+  homeRelative: boolean
+): Promise<ResolvedAttachmentFile> {
   const resolved = await (options.remote
     ? resolveRemoteAttachment(requestedPath, options.remote, options.sessionWorkingDir, options.remoteProbes)
     : resolveLocalAttachment(homeRelative ? join(homedir(), requestedPath.slice(2)) : requestedPath));
@@ -385,38 +510,5 @@ export async function registerExternalAttachment(
     throw new AttachmentRegistrationError('Access to this file is blocked', 403);
   }
 
-  const resolvedPath = resolved.resolvedPath;
-  const extension = resolved.extension;
-  if (!isSupportedAttachmentExtension(extension)) {
-    throw new AttachmentRegistrationError('Unsupported attachment type');
-  }
-
-  if (!resolved.isFile) {
-    throw new AttachmentRegistrationError('Attachment path is not a file');
-  }
-
-  const stat = { size: resolved.size, mtimeMs: resolved.mtimeMs };
-
-  const existing = attachmentRegistry.findByFilePath(sessionId, resolvedPath);
-  if (existing) {
-    existing.size = stat.size;
-    existing.mtimeMs = stat.mtimeMs ?? 0;
-    existing.timestamp = Date.now();
-    return attachmentRecordToEvent(existing);
-  }
-
-  const record: AttachmentRecord = {
-    attachmentId: `att_${randomUUID()}`,
-    sessionId,
-    filePath: resolvedPath,
-    fileName: basename(resolvedPath),
-    extension,
-    attachmentType: getAttachmentType(extension),
-    size: stat.size,
-    mtimeMs: stat.mtimeMs ?? 0,
-    timestamp: Date.now(),
-    source: 'external',
-  };
-  attachmentRegistry.register(record);
-  return attachmentRecordToEvent(record);
+  return resolved;
 }

@@ -53,6 +53,7 @@ import {
   getAttachmentType,
   isSupportedAttachmentExtension,
   registerExternalAttachment,
+  resolveSentAttachment,
   TEXT_ATTACHMENT_EXTENSIONS,
   VIDEO_ATTACHMENT_EXTENSIONS,
   type AttachmentRecord,
@@ -410,6 +411,20 @@ async function resolveServableAttachmentPath(
   record: AttachmentRecord,
   scope: SessionFileScope
 ): Promise<ServableAttachment | null> {
+  if (record.sentFile) {
+    try {
+      const file = scope.remote ? null : await resolveSentAttachment(record.filePath, scope.workingDir);
+      if (file?.resolvedPath === record.filePath) return { path: file.resolvedPath };
+    } catch (err) {
+      if (err instanceof AttachmentRegistrationError && err.statusCode === 503) {
+        reply.code(503).send(createErrorResponse(ApiErrorCode.OPERATION_FAILED, 'Attachment path is unavailable'));
+        return null;
+      }
+      // A sent file can disappear or change type after it was listed.
+    }
+    reply.code(404).send(createErrorResponse(ApiErrorCode.NOT_FOUND, 'Attachment not found'));
+    return null;
+  }
   if (scope.remote) {
     return resolveServableRemoteAttachment(reply, record, scope);
   }
@@ -1356,7 +1371,7 @@ type StoredSessionWithPrivateAttachmentHistory = SessionState & {
   __attachmentHistory?: SessionAttachmentHistoryItem[];
 };
 
-type AttachmentHistoryRouteItem = Omit<SessionAttachmentHistoryItem, 'externalPath'> & {
+type AttachmentHistoryRouteItem = Omit<SessionAttachmentHistoryItem, 'externalPath' | 'sentFile'> & {
   missing: boolean;
   rawUrl?: string;
   url?: string;
@@ -1988,6 +2003,7 @@ async function buildExternalAttachmentRouteItem(
       sessionWorkingDir: scope.workingDir,
       remote: scope.remote,
       remoteProbes: batch ? [batch.byPath.get(item.externalPath) ?? null, batch.root] : undefined,
+      sentFile: item.sentFile,
     });
     return {
       ...safe,
@@ -2005,9 +2021,8 @@ async function buildExternalAttachmentRouteItem(
     };
   } catch (err) {
     if (err instanceof AttachmentRegistrationError) {
-      // 502 is the transport, not the file (see resolveRemoteAttachment): unknown,
-      // like the detected branch. Anything else (404, 403, wrong kind) is missing.
-      return { ...safe, missing: err.statusCode === 502 ? false : true };
+      // Unavailable storage is unknown. Missing and refused files have no openable preview.
+      return { ...safe, missing: err.statusCode !== 502 && err.statusCode !== 503 };
     }
     throw err;
   }
@@ -3611,6 +3626,8 @@ export function registerFileRoutes(app: FastifyInstance, ctx: SessionPort & Even
   // each entry to current metadata + routes. External entries are re-registered.
   app.get('/api/sessions/:id/attachments', async (req, reply) => {
     const { id } = req.params as { id: string };
+    const live = ctx.sessions.get(id);
+    if (live && canAccessOwned(getAuthUser(req), live.owner)) await ctx.syncSentFiles?.(live);
     const sessionHistory = getSessionAttachmentHistory(ctx, id, req);
     if (!sessionHistory) {
       reply.code(404).send(createErrorResponse(ApiErrorCode.NOT_FOUND, `Session ${id} not found`));
