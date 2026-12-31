@@ -46,6 +46,7 @@ FROM_VERSION=""
 NODE="node"
 LOG="/dev/null"
 PREV_SHA=""
+PRE_CHECKOUT_STATUS=""
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -157,6 +158,27 @@ fail() {
   exit 1
 }
 
+# Remove release additions left untracked by a partial checkout.
+remove_added_release_files() {
+  local rel_path parent
+  while IFS= read -r -d '' rel_path; do
+    [[ -n "$rel_path" && "$rel_path" != /* && "/$rel_path/" != */../* ]] || continue
+    # Rollback may have restored a symlink or submodule at a parent path.
+    parent="$rel_path"
+    while [[ "$parent" == */* ]]; do
+      parent=${parent%/*}
+      [[ ! -L "$parent" && ! -e "$parent/.git" ]] || continue 2
+    done
+    [[ -e "$rel_path" || -L "$rel_path" ]] || continue
+    rm -f -- "$rel_path" || continue
+    parent="$rel_path"
+    while [[ "$parent" == */* ]]; do
+      parent=${parent%/*}
+      rmdir -- "$parent" 2>/dev/null || break
+    done
+  done < <(git diff -z --no-renames --name-only --diff-filter=A "$PREV_SHA" "refs/tags/$TAG" || true)
+}
+
 # Restore the previous commit + working build so the still-running server keeps
 # serving good code. We do NOT restart on failure.
 rollback_and_fail() {
@@ -181,9 +203,27 @@ rollback_and_fail() {
         stash_details=". Tracked changes were saved in $rollback_stash."
       fi
     fi
-    [[ "$stash_result" == 0 ]] || fail "$msg - rollback failed" "Could not stash tracked changes$stash_details"
+    if [[ "$stash_result" != 0 ]]; then
+      local current_head restore_note=""
+      if [[ "$stash_first" == 1 ]]; then
+        current_head=$(git rev-parse --verify HEAD 2>/dev/null || true)
+        if [[ "$current_head" == "$PREV_SHA" && -z "$PRE_CHECKOUT_STATUS" ]]; then
+          # Restore the clean pre-checkout worktree without writing Git objects or the index.
+          if git restore --source="$PREV_SHA" --worktree -- .; then
+            remove_added_release_files
+            restore_note=". Restored tracked files to the previous commit"
+          else
+            restore_note=" or restore tracked files"
+          fi
+        fi
+      fi
+      fail "$msg - rollback failed" "Could not stash tracked changes$restore_note$stash_details"
+    fi
     git checkout --detach "$PREV_SHA" \
       || fail "$msg - rollback failed" "Could not check out the previous commit$stash_details"
+    if [[ "$stash_first" == 1 ]]; then
+      remove_added_release_files
+    fi
   fi
   run_step "installing" "Restoring previous dependencies" npm install --no-fund --no-audit --include=dev \
     || install_failed=1

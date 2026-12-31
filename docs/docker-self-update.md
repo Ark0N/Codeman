@@ -186,9 +186,9 @@ in `.env.example`, or the reverse.
    and runs the script.
 3. **Apply** - On Compose, stash only tracked changes. Untracked files stay in
    place. Fetch and check out the release tag, install dependencies with
-   `npm install --include=dev`, and run `npm run build`. An install or build
-   failure triggers a rollback. The status reports whether the previous
-   commit, dependencies, and build were restored.
+   `npm install --include=dev`, and run `npm run build`. A checkout that fails
+   halfway, or an install or build failure, triggers a rollback. The status
+   reports whether the previous commit, dependencies, and build were restored.
 4. **Restart** - when restart by exit is enabled, write the `restarting` marker
    before signalling the server. Docker restarts the container after it exits.
    With an unknown policy and no Compose declaration, report that a manual
