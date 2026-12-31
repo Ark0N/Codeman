@@ -28,6 +28,7 @@ describe('file preview tab folder grid and keyboard navigation', () => {
     mkdirSync(root, { recursive: true });
     writeFileSync(join(root, 'a.md'), '# File A\n\nFirst document.\n');
     writeFileSync(join(root, 'b.md'), '# File B\n\nSecond document.\n');
+    writeFileSync(join(root, 'wiki.md'), '# Wiki\n\n[[b#File B|Read file B]]\n');
 
     // A document long enough to scroll, with a link to a host file outside the workspace and one to
     // the repository's own top-level folder that is named like a host root.
@@ -194,5 +195,30 @@ describe('file preview tab folder grid and keyboard navigation', () => {
     // One step back is the document, not the host path that failed.
     await page.click('#filePreviewBackBtn');
     await page.waitForSelector('#filePreviewBody h1:text-is("Long")');
+  });
+
+  it('opens a middle-clicked wiki link in a browser tab or the desktop overlay', async () => {
+    const wikiLink = (view: Page) => view.locator('#filePreviewBody').getByRole('link', { name: 'Read file B' });
+    await page.goto(previewUrl('wiki.md'), { waitUntil: 'domcontentloaded' });
+    const [tab] = await Promise.all([page.context().waitForEvent('page'), wikiLink(page).click({ button: 'middle' })]);
+    try {
+      await tab.waitForSelector('#filePreviewBody h1:text-is("File B")');
+      expect(new URL(tab.url()).searchParams.get('heading')).toBe('File B');
+      expect(await previewHeading()).toBe('Wiki');
+    } finally {
+      await tab.close();
+    }
+
+    const desktop = await browser.newContext({ viewport: { width: 1100, height: 700 } });
+    try {
+      await desktop.addInitScript(() => Object.assign(window, { CodemanHost: { openWindow: () => false } }));
+      const view = await desktop.newPage();
+      await view.goto(previewUrl('wiki.md'), { waitUntil: 'domcontentloaded' });
+      await wikiLink(view).click({ button: 'middle' });
+      await view.waitForSelector('#filePreviewBody h1:text-is("File B")');
+      expect(desktop.pages()).toHaveLength(1);
+    } finally {
+      await desktop.close();
+    }
   });
 });

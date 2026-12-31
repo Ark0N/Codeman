@@ -404,6 +404,7 @@ function loadCommonJs<T>(name: string): T {
  * file-content route answers for every path.
  */
 function loadShippingApp(content: string, { base = '', search = '' } = {}) {
+  const prefs = new Map<string, string>();
   const createDOMPurify = loadCommonJs<(win: unknown) => unknown>('vendor/dompurify.min.js');
   const { createMarkdownSanitizer } = loadCommonJs<{ createMarkdownSanitizer: (dp: unknown) => unknown }>(
     'sanitize-html.js'
@@ -422,7 +423,13 @@ function loadShippingApp(content: string, { base = '', search = '' } = {}) {
     location: { search },
     URLSearchParams,
     NodeFilter: dom.window.NodeFilter,
-    localStorage: { length: 0, key: vi.fn(), getItem: () => null, setItem: vi.fn(), removeItem: vi.fn() },
+    localStorage: {
+      length: 0,
+      key: vi.fn(),
+      getItem: (key: string) => prefs.get(key) ?? null,
+      setItem: (key: string, value: string) => prefs.set(key, value),
+      removeItem: (key: string) => prefs.delete(key),
+    },
     // _sanitizeHtml fails closed without the page's sanitizer, which would make
     // every assertion below vacuous.
     window: {
@@ -1001,6 +1008,42 @@ describe('file viewer workspace wiki links', () => {
   const anchors = () => Array.from(prose().querySelectorAll('a'));
   const destination = (link: HTMLAnchorElement) => new URL(link.href).searchParams;
 
+  it('preserves defined numeric and named references inside brackets', async () => {
+    const app = loadShippingApp(
+      '[[1]] [[Foo]] [[Multi   Word]] [[guide]] [[constructor]] [[__proto__]]\n\n' +
+        '[1]: https://example.com/one\n[foo]: https://example.com/foo\n[multi word]: https://example.com/multi'
+    );
+    await app.openFilePreview('docs/README.md', 's1');
+
+    expect(anchors().map((link) => [link.textContent, destination(link).get('path') ?? link.href])).toEqual([
+      ['1', 'https://example.com/one'],
+      ['Foo', 'https://example.com/foo'],
+      ['Multi   Word', 'https://example.com/multi'],
+      ['guide', 'docs/guide.md'],
+      ['constructor', 'docs/constructor.md'],
+      ['__proto__', 'docs/__proto__.md'],
+    ]);
+    expect(prose().textContent).toContain('[1] [Foo] [Multi   Word]');
+  });
+
+  it('preserves known preview extensions and adds .md to names and version numbers', async () => {
+    const app = loadShippingApp(
+      '[[diagram.png]] [[config.json]] [[table.CSV]] [[app.rs]] [[settings.env]] [[notes]] [[v1.2]] [[release-2.0]]'
+    );
+    await app.openFilePreview('docs/README.md', 's1');
+
+    expect(anchors().map((link) => destination(link).get('path'))).toEqual([
+      'docs/diagram.png',
+      'docs/config.json',
+      'docs/table.CSV',
+      'docs/app.rs',
+      'docs/settings.env',
+      'docs/notes.md',
+      'docs/v1.2.md',
+      'docs/release-2.0.md',
+    ]);
+  });
+
   it('resolves siblings and relative paths in the preview session', async () => {
     const app = loadShippingApp('[[Guide]] [[./Setup Notes|Set up]] [[../\u8cc7\u6599.markdown]] [[notes.txt#]]', {
       base: '/codeman',
@@ -1022,23 +1065,43 @@ describe('file viewer workspace wiki links', () => {
 
     const link = anchors()[1];
     const open = vi.spyOn(app, 'openFilePreview').mockResolvedValue(undefined);
-    const modified = new dom.window.MouseEvent('click', { bubbles: true, cancelable: true, ctrlKey: true });
     const click = new dom.window.MouseEvent('click', { bubbles: true, cancelable: true });
-    let intercepted = false;
-    link.addEventListener(
-      'click',
-      (event) => {
-        intercepted = event.defaultPrevented;
-        event.preventDefault();
-      },
-      { once: true }
-    );
-    link.dispatchEvent(modified);
-    expect(intercepted).toBe(false);
-    expect(open).not.toHaveBeenCalled();
     link.dispatchEvent(click);
     expect(click.defaultPrevented).toBe(true);
     expect(open).toHaveBeenCalledWith('docs/Setup Notes.md', 's1', null, { heading: '' });
+  });
+
+  it.each([false, true])('handles modified and middle wiki clicks when hasHostWindows is %s', async (hosted) => {
+    const app = loadShippingApp('[[Guide#Install]]');
+    vi.spyOn(app, 'hasHostWindows').mockReturnValue(hosted);
+    await app.openFilePreview('docs/README.md', 's1');
+
+    const [link] = anchors();
+    const open = vi.spyOn(app, 'openFilePreview').mockResolvedValue(undefined);
+    for (const [type, modifiers] of [
+      ['click', { ctrlKey: true }],
+      ['click', { metaKey: true }],
+      ['auxclick', { button: 1 }],
+    ] as const) {
+      let intercepted = false;
+      link.addEventListener(
+        type,
+        (event) => {
+          intercepted = event.defaultPrevented;
+          event.preventDefault();
+        },
+        { once: true }
+      );
+      link.dispatchEvent(new dom.window.MouseEvent(type, { bubbles: true, cancelable: true, ...modifiers }));
+      expect(intercepted, `${type} ${JSON.stringify(modifiers)}`).toBe(hosted);
+    }
+    expect(open).toHaveBeenCalledTimes(hosted ? 3 : 0);
+    if (hosted) expect(open).toHaveBeenLastCalledWith('docs/Guide.md', 's1', null, { heading: 'Install' });
+    else {
+      expect(new URL(link.href).pathname).toBe('/file-preview');
+      expect(destination(link).get('path')).toBe('docs/Guide.md');
+      expect(destination(link).get('heading')).toBe('Install');
+    }
   });
 
   it('keeps fenced, indented, inline and escaped wiki syntax literal', async () => {
@@ -1137,6 +1200,32 @@ describe('file viewer workspace wiki links', () => {
     await standalone._initFilePreviewPage();
     expect(standalone.filePreviewText.filePath).toBe('docs/Other.md');
     expect(standaloneScroll.mock.calls[0]?.[0]).toBe(prose().querySelectorAll('h2')[2]);
+  });
+
+  it('jumps to a linked heading once across MD view toggles', async () => {
+    const app = loadShippingApp('[[Guide#Install]]\n\n## Install');
+    const scroll = vi.spyOn(app, '_scrollFilePreviewToHeading').mockImplementation(() => {});
+    await app.openFilePreview('docs/README.md', 's1');
+    anchors()[0].click();
+    await vi.waitFor(() => expect(app.filePreviewText.filePath).toBe('docs/Guide.md'));
+    expect(scroll).toHaveBeenCalledExactlyOnceWith(prose().querySelector('h2'));
+
+    app.toggleFilePreviewMd();
+    expect(document.querySelector('#filePreviewBody > pre.file-preview-text')).not.toBeNull();
+    app.toggleFilePreviewMd();
+    expect(prose().querySelector('h2')?.textContent).toBe('Install');
+    expect(scroll).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps inner Markdown links active inside nested brackets', async () => {
+    const app = loadShippingApp('[[a](x.md), [b]] [[Guide]]\n\n[b]: https://example.com/b');
+    await app.openFilePreview('docs/README.md', 's1');
+
+    expect(anchors().map((link) => link.textContent)).toEqual(['a', 'b', 'Guide']);
+    expect(anchors()[0].dataset.path).toBe('docs/x.md');
+    expect(anchors()[1].href).toBe('https://example.com/b');
+    expect(destination(anchors()[2]).get('path')).toBe('docs/Guide.md');
+    expect(prose().textContent).toContain('[a, b] Guide');
   });
 
   it('composes with Markdown links, line suffixes, folders, fragments and table cells', async () => {

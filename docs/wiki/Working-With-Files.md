@@ -87,12 +87,13 @@ It renders what it can:
 | PDF and Office documents | Converted for preview when a converter is available.                       |
 | Anything else            | Download.                                                                  |
 
-In workspace Markdown, use `[[Guide]]` to open a sibling file. The viewer adds `.md` when
-you omit the extension. Paths like `[[./setup/Guide.md]]` and `[[../Overview]]` resolve
-from the current file's folder. Use `[[Guide|Read the guide]]` for a custom label,
-`[[Guide#Installation]]` to open at a heading, or `[[Guide#Installation|Install]]`
-to do both. `[[#Installation]]` jumps within the current file. In a table cell, escape the
-alias separator as `[[Guide\|Read the guide]]`.
+In workspace Markdown, use `[[Guide]]` to open a sibling file. The viewer keeps recognized
+file extensions such as `.md`, `.png`, `.pdf`, and `.json`. For other names, including
+version numbers such as `[[v1.2]]`, it adds `.md`. Paths like `[[./setup/Guide.md]]` and
+`[[../Overview]]` resolve from the current file's folder. Use `[[Guide|Read the guide]]`
+for a custom label, `[[Guide#Installation]]` to open at a heading, or
+`[[Guide#Installation|Install]]` to do both. `[[#Installation]]` jumps within the current file.
+In a table cell, escape the alias separator as `[[Guide\|Read the guide]]`.
 
 Wiki syntax stays visible in code and when escaped as `\[\[Guide\]\]`. Absolute paths,
 URLs, and paths that leave the workspace are shown as text.
