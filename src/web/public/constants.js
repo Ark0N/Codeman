@@ -2018,6 +2018,7 @@ const SSE_EVENTS = {
 
   // Transport
   HEARTBEAT: 'sse:heartbeat',
+  NOTES_CHANGED: 'notes:changed',
 
   // Session lifecycle
   SESSION_CREATED: 'session:created',

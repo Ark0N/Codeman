@@ -164,6 +164,11 @@ routes answer `403 FORBIDDEN` naming the setting (`agentCoordinationEnabled`). T
 experimental and may change in any release. See
 [Driving Codeman From An Agent](Driving-Codeman-From-An-Agent#the-codeman-agent-commands).
 
+**Session notebooks** (under **Cross-session features**, synced, off by default)
+adds private Markdown notebooks, a notes browser, and an explicit way to save a
+selected response. Enable `sessionNotesEnabled` and save to use this experimental
+feature. See [Session Notes](https://github.com/Ark0N/Codeman/blob/master/docs/wiki/Session-Notes.md).
+
 **Rename and new folder in the Files panel** (under **Files panel**, synced, on by default)
 puts the pencil on each row and the + on each folder row and in the panel header. Off, they are
 not drawn and `POST /api/sessions/:id/files/rename` and `/files/mkdir` answer `403 FORBIDDEN`

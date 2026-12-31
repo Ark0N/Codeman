@@ -202,6 +202,10 @@ import type { EventLoopMonitorHandle } from '../utils/index.js';
 import { MAX_CONCURRENT_SESSIONS, MAX_SSE_CLIENTS } from '../config/map-limits.js';
 import { MAX_PASTE_IMAGE_BYTES } from '../config/buffer-limits.js';
 import { resolveTerminalHistoryConfig } from '../config/terminal-history.js';
+import { SessionNotesService, type SessionNotesSource } from '../session-notes-service.js';
+import { deliverNotesInput, notesDestination } from './notes-input.js';
+import { listCasesForOwner } from './routes/case-routes.js';
+import { readSessionNotesEnabled, registerSessionNotesRoutes } from './routes/session-notes-routes.js';
 import { SseEvent } from './sse-events.js';
 import { MAX_ROUTE_PARAM_LENGTH } from './route-helpers.js';
 import { mutateSettingsFile } from './settings-writer.js';
@@ -552,6 +556,7 @@ export class WebServer extends EventEmitter {
    */
   private remoteWake: RemoteWakeRegistry | null = null;
   private sse: SseStreamManager;
+  private readonly sessionNotes: SessionNotesService;
   private store = getStore();
   private tabLayouts!: TabLayoutService;
   private port: number;
@@ -725,6 +730,10 @@ export class WebServer extends EventEmitter {
       },
       this.cleanup
     );
+    this.sessionNotes = new SessionNotesService({
+      isEnabled: readSessionNotesEnabled,
+      onChanged: (ownerKey) => this.sse.broadcast(SseEvent.NotesChanged, { ownerKey }, { strictOwnerKey: ownerKey }),
+    });
     this.tabLayouts = new TabLayoutService({
       store: this.store,
       sessions: this.sessions,
@@ -1007,6 +1016,29 @@ export class WebServer extends EventEmitter {
     });
   }
 
+  private listNotesCases(owner?: string) {
+    if (isMultiUserMode() && owner === undefined) return Promise.resolve([]);
+    return listCasesForOwner({ username: owner ?? 'admin', role: 'user' }, true);
+  }
+
+  private async getNotesSource(id: string, owner?: string): Promise<(SessionNotesSource & { owner?: string }) | null> {
+    const session = this.sessions.get(id);
+    const stored = this.store.getSessions();
+    const state = session?.toState() ?? (Object.hasOwn(stored, id) ? stored[id] : undefined);
+    if (!state || (isMultiUserMode() && (owner === undefined || state.owner !== owner))) return null;
+    return {
+      id,
+      owner: state.owner,
+      name: state.name,
+      workingDir: state.workingDir,
+      remote: state.remote,
+      docker: state.docker,
+      sessionAliases: state.claudeSessionChain,
+      claudeSessionId: session?.claudeSessionId ?? undefined,
+      resumeId: state.resumeSessionId,
+    };
+  }
+
   /**
    * Build a route context object satisfying all 5 port interfaces.
    * Single object with zero runtime cost — ISP enforced at the type level.
@@ -1020,6 +1052,16 @@ export class WebServer extends EventEmitter {
       keepWarm: this.keepWarmService,
       addSession: this.registerSessionWithLayout.bind(this),
       tabLayouts: this.tabLayouts,
+      sessionNotes: this.sessionNotes,
+      getNotesSource: this.getNotesSource.bind(this),
+      listNotesCases: this.listNotesCases.bind(this),
+      listNotesDestinations: async (owner?: string) =>
+        [...this.sessions.values()]
+          .filter((session) => notesDestination(session, owner))
+          .map((session) => ({ id: session.id, name: session.name, mode: session.mode })),
+      sendNotesInput: (id: string, owner: string | undefined, text: string) =>
+        deliverNotesInput(this.sessions, this.mux, this.remoteWake, id, owner, text),
+      stopNotesObservers: () => this.sessionNotes.stopObserving(),
       cleanupSession: this.cleanupSession.bind(this),
       reattachDockerSession: this.reattachDockerSession.bind(this),
       forgetEditHistory: this.forgetEditHistory.bind(this),
@@ -1495,6 +1537,7 @@ export class WebServer extends EventEmitter {
     registerStatusTelemetryRoutes(this.app, ctx);
     registerSystemRoutes(this.app, ctx);
     registerCaseRoutes(this.app, ctx);
+    registerSessionNotesRoutes(this.app, ctx);
     registerWorktreeRoutes(this.app, ctx);
     // The registry's lifetime is the server's: it drops per-session wake state on every
     // cleanup path and resolves in-flight wakes on shutdown.
@@ -3098,6 +3141,10 @@ export class WebServer extends EventEmitter {
    * session-scoped prefixes so a missed field starves rather than leaks.
    */
   private deriveSseHint(event: string, data: unknown): import('./sse-stream-manager.js').SseRoutingHint | undefined {
+    if (event === SseEvent.NotesChanged) {
+      const ownerKey = (data as { ownerKey?: unknown } | null)?.ownerKey;
+      return { strictOwnerKey: typeof ownerKey === 'string' ? ownerKey : 'unresolved' };
+    }
     // Machine-level / host-wide: admins only.
     if (
       event.startsWith('docker:') ||
@@ -5083,6 +5130,7 @@ export class WebServer extends EventEmitter {
     // and `app.close()` (at the end of this method) does not abort in-flight requests,
     // so without this a restart during a wake waits out the readiness poll.
     this.remoteWake?.stop();
+    this.sessionNotes.close();
 
     this.lastRecordedTokens.clear();
 

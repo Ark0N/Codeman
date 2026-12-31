@@ -210,6 +210,7 @@ const _SSE_HANDLER_MAP = [
   [SSE_EVENTS.SESSION_STATUS_TELEMETRY, '_onSessionStatusTelemetry'],
   [SSE_EVENTS.SESSION_PROMPT_CACHE, '_onSessionPromptCache'],
   [SSE_EVENTS.SESSION_KEEP_WARM, '_onSessionKeepWarm'],
+  [SSE_EVENTS.NOTES_CHANGED, '_onNotesChanged'],
 
   // Scheduled runs
   [SSE_EVENTS.SCHEDULED_CREATED, '_onScheduledCreated'],
@@ -796,6 +797,7 @@ class CodemanApp {
     this.terminal = null;
     this.fitAddon = null;
     this.activeSessionId = null;
+    this._sessionNotesEnabled = false;
     this._responseViewerMarkdown = '';
 
     // ── Session detach / undock (beta) ───────────────────────────────────
@@ -10741,6 +10743,23 @@ class CodemanApp {
     return typeof KeyboardHandler !== 'undefined' && KeyboardHandler.keyboardVisible;
   }
 
+  _setSessionNotesEnabled(enabled) {
+    this._sessionNotesEnabled = enabled === true;
+    const toggle = this.$('appSettingsSessionNotes');
+    if (toggle) toggle.checked = this._sessionNotesEnabled;
+    for (const id of ['notesBrowserBtn', 'saveResponseNotesBtn']) {
+      const button = this.$(id);
+      if (button) button.style.display = this._sessionNotesEnabled ? '' : 'none';
+    }
+    if (!this._sessionNotesEnabled && (this._notesShell || this._notesShare)) this.closeSessionNotes?.();
+  }
+
+  _sessionNotesRailActions(sessionId) {
+    return this._sessionNotesEnabled === true
+      ? [{ label: 'Notes', run: () => this.openSessionNotes(sessionId) }]
+      : [];
+  }
+
   async selectSession(sessionId, options = {}) {
     // Picking another tab yourself retires a `#session=<id>` link still
     // waiting for its session, which would otherwise take the tab from you
@@ -10774,6 +10793,7 @@ class CodemanApp {
       if (userInitiated) this.markIdleAlertSeen(sessionId);
       return;
     }
+    if (this.activeSessionId !== sessionId && this._notesMode === 'panel') this.closeSessionNotes();
     // Tile grid open (tile-grid.js): a tiled session is FOCUSED in its tile and
     // never loaded into the parked main terminal. Decision 1: only a USER-
     // initiated pick of a session that is not tiled (or an explicit

@@ -16,6 +16,7 @@
  */
 
 import type { FastifyReply } from 'fastify';
+import { sessionNotesOwnerKey } from '../session-notes-projects.js';
 import type { BackgroundTask } from '../session.js';
 import type { SessionOrderProjectionChange } from '../tab-layout-service.js';
 import type { AuthUser } from '../types.js';
@@ -51,6 +52,8 @@ interface SseStreamManagerDeps {
  * before delegation. When absent, an event is delivered to all clients (global).
  */
 export interface SseRoutingHint {
+  /** Deliver only to the exact private notebook scope, including for admins. */
+  strictOwnerKey?: string;
   /** Deliver only to this session's owner (+ admins). */
   owner?: string;
   /** Deliver only to admins (machine-level events: docker builds, tunnel, update). */
@@ -168,13 +171,15 @@ export class SseStreamManager {
 
   /**
    * Whether an SSE event carrying `hint` may be delivered to `reply`. Clients with
-   * no identity (single-user) always receive everything. Admins receive everything.
+   * no identity (single-user) and admins bypass ordinary routing. Private notebook
+   * events require the exact owner key for every client.
    * A non-admin receives an event only when the hint targets them (owner/username)
    * or the event is unrouted/global; session-scoped events with an unresolved owner
    * are withheld (fail closed).
    */
   private canDeliver(reply: FastifyReply, hint?: SseRoutingHint): boolean {
     const identity = this.sseClientIdentity.get(reply);
+    if (hint?.strictOwnerKey !== undefined) return hint.strictOwnerKey === sessionNotesOwnerKey(identity?.username);
     if (!identity || identity.role === 'admin') return true;
     if (!hint) return true;
     if (hint.adminOnly) return false;

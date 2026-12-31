@@ -545,6 +545,7 @@ Object.assign(CodemanApp.prototype, {
     document.getElementById('appSettingsAgentInboxPersist').checked = settings.agentInboxPersistEnabled === true;
     // Experimental agent coordination (inspect/stage/submit routes): synced, default OFF.
     document.getElementById('appSettingsAgentCoordination').checked = settings.agentCoordinationEnabled === true;
+    document.getElementById('appSettingsSessionNotes').checked = settings.sessionNotesEnabled === true;
     // Files panel upload (POST /api/sessions/:id/files/upload): synced, default OFF.
     // Files panel rename + new folder: synced, default ON (absent = on, as the server reads it).
     document.getElementById('appSettingsFilesPanelManage').checked = settings.filesPanelManageEnabled !== false;
@@ -3225,6 +3226,7 @@ Object.assign(CodemanApp.prototype, {
       ...this._configBackupRetentionPayload(_prev),
       agentInboxPersistEnabled: document.getElementById('appSettingsAgentInboxPersist').checked,
       agentCoordinationEnabled: document.getElementById('appSettingsAgentCoordination').checked,
+      sessionNotesEnabled: document.getElementById('appSettingsSessionNotes').checked,
       filesPanelUploadEnabled: document.getElementById('appSettingsFilesPanelUpload').checked,
       filesPanelManageEnabled: document.getElementById('appSettingsFilesPanelManage').checked,
       retitleSessionEnabled: document.getElementById('appSettingsRetitleSession').checked,
@@ -3660,6 +3662,12 @@ Object.assign(CodemanApp.prototype, {
       // evidence the server kept the flags the Apply refresh below reads (a tunnel 403 still
       // here was retried with the whole save and accepted).
       serverSaved = !!res?.ok || tunnelRefused;
+      if (serverSaved) this._setSessionNotesEnabled?.(settings.sessionNotesEnabled);
+      else {
+        settings.sessionNotesEnabled = this._sessionNotesEnabled === true;
+        this.saveAppSettingsToStorage(settings);
+        document.getElementById('appSettingsSessionNotes').checked = settings.sessionNotesEnabled;
+      }
       // Any other failure (a 409 for a settings.json that does not parse, a 400, a 500, a dropped
       // connection) stored nothing on the server, so the save must not say it did. A known
       // non-admin sent nothing (res is null).
@@ -5404,6 +5412,8 @@ Object.assign(CodemanApp.prototype, {
         // installs that had saved `false` (agent-skill-default-migration.ts).
         if (!('agentSkillEnabled' in appSettings)) delete merged.agentSkillEnabled;
         if (!('customLinkSchemes' in appSettings)) delete merged.customLinkSchemes;
+        merged.sessionNotesEnabled = settings.sessionNotesEnabled === true;
+        this._setSessionNotesEnabled?.(merged.sessionNotesEnabled);
         this.saveAppSettingsToStorage(merged);
         this._applyServerCaseSettings?.(settings);
 

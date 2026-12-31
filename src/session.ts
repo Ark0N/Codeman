@@ -31,6 +31,8 @@
 import { EventEmitter } from 'node:events';
 import { basename, isAbsolute } from 'node:path';
 import { realpath } from 'node:fs/promises';
+import { SessionNotesInputBusyError } from './session-notes-delivery.js';
+import { stripControlChars } from './utils/strip-control-chars.js';
 import { execSync, execFileSync } from 'node:child_process';
 import { v4 as uuidv4 } from 'uuid';
 import * as pty from 'node-pty';
@@ -5076,6 +5078,7 @@ export class Session extends EventEmitter {
   private _guardedPaneRevision = 0;
   private _guardedGeometryRevision = 0;
   private _guardedInputRevision = 0;
+  private _notesInputInFlight = false;
   private _guardedPendingWrites = 0;
   private _guardedSubmitInFlight = false;
   /**
@@ -5724,6 +5727,58 @@ export class Session extends EventEmitter {
         return;
       }
       this.applyResize(cols, rows);
+    }
+  }
+
+  get acceptsNotesInput(): boolean {
+    return (
+      !this.guardedInputHeld && !this._isStopped && !this._closing && !this.paneLifecycleInFlight && !this.paneExit
+    );
+  }
+
+  /** Explicit private-note submission preserves literal multiline content using bracketed paste. */
+  async writeNotesInput(text: string, canWrite: () => boolean = () => true): Promise<boolean> {
+    if (this.guardedInputHeld) {
+      this._guardedInputRevision++;
+      return false;
+    }
+    if (!this.acceptsNotesInput || !canWrite()) return false;
+    if (this._notesInputInFlight) throw new SessionNotesInputBusyError();
+    if (this._guardedPendingWrites) return false;
+    const operationRevision = ++this._guardedInputRevision;
+    const mux = this._mux;
+    const muxSession = this._muxSession;
+    this._notesInputInFlight = true;
+    this._guardedPendingWrites++;
+    try {
+      // The transport checks synchronously immediately before paste and Enter.
+      // Revalidate after every await, including a pane/owner change-and-restore.
+      const eligible = () =>
+        this.acceptsNotesInput &&
+        this._guardedInputRevision === operationRevision &&
+        this._mux === mux &&
+        this._muxSession === muxSession &&
+        canWrite();
+      const typed = stripControlChars(text);
+      const paste = '\x1b[200~' + typed + '\x1b[201~';
+      if (this._mux && this._muxSession) {
+        if (!this._mux.sendNotesInput) return false;
+        const sent = await this._mux.sendNotesInput(this.id, typed, eligible);
+        if (sent) this._emitSubmittedPrompt(this._trackSubmit(paste + '\r', { fromUser: true }));
+        return sent;
+      }
+      if (!this.ptyProcess) return false;
+      const transport = this.ptyProcess;
+      if (!eligible()) return false;
+      transport.write(paste);
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      if (this.ptyProcess !== transport || !eligible()) return false;
+      transport.write('\r');
+      this._emitSubmittedPrompt(this._trackSubmit(paste + '\r', { fromUser: true }));
+      return true;
+    } finally {
+      this._guardedPendingWrites--;
+      this._notesInputInFlight = false;
     }
   }
 
