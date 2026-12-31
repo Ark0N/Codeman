@@ -1007,6 +1007,7 @@ describe("antigravity's work-detection descriptor", () => {
   it('matches every frame of the spinner and every label, on screen and on the wire', () => {
     expect(working().test(AGY_WORKING)).toBe(true);
     expect(working().test(stripAnsi(AGY_SPINNER_FRAME))).toBe(true);
+    expect(working().test('⣻  2/5 steps · Running command...')).toBe(true);
     for (const frame of ['⣯', '⡿', '⣻', '⣾', '⣷', '⣟', '⢿', '⣽']) {
       for (const label of ['Generating...', 'Working...', 'Loading...']) {
         expect(working().test(`${frame}  ${label}`)).toBe(true);
