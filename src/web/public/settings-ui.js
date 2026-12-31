@@ -667,6 +667,7 @@ Object.assign(CodemanApp.prototype, {
     document.getElementById('appSettingsCjkHoldUntilEnter').checked =
       settings.cjkInputHoldUntilEnter ?? defaults.cjkInputHoldUntilEnter ?? false;
     document.getElementById('appSettingsExtendedKeyboardBar').checked = settings.extendedKeyboardBar ?? false;
+    document.getElementById('appSettingsKeepKeyboardBarVisible').checked = settings.keepKeyboardBarVisible ?? false;
     document.getElementById('appSettingsTabTwoRows').checked = settings.tabTwoRows ?? defaults.tabTwoRows ?? false;
     document.getElementById('appSettingsShowTabCliLogos').checked = this.tabCliLogosEnabled(settings);
     document.getElementById('appSettingsTabOrientation').value =
@@ -3316,6 +3317,7 @@ Object.assign(CodemanApp.prototype, {
       cjkInputHoldUntilEnter: document.getElementById('appSettingsCjkHoldUntilEnter').checked,
       webglRendererEnabled: document.getElementById('appSettingsWebglRenderer').checked,
       extendedKeyboardBar: document.getElementById('appSettingsExtendedKeyboardBar').checked,
+      keepKeyboardBarVisible: document.getElementById('appSettingsKeepKeyboardBarVisible').checked,
       tabTwoRows: document.getElementById('appSettingsTabTwoRows').checked,
       showTabCliLogos: document.getElementById('appSettingsShowTabCliLogos').checked,
       tabOrientation: document.getElementById('appSettingsTabOrientation').value,
@@ -3542,6 +3544,7 @@ Object.assign(CodemanApp.prototype, {
 
     // Apply keyboard bar mode
     KeyboardAccessoryBar.setMode(settings.extendedKeyboardBar ? 'extended' : 'simple');
+    KeyboardAccessoryBar.setPinned(settings.keepKeyboardBarVisible);
 
     // Save to server (includes notification prefs for cross-browser persistence).
     // Strip device-specific DISPLAY keys so they never sync across devices —
@@ -3570,6 +3573,8 @@ Object.assign(CodemanApp.prototype, {
       cjkInputEnabled: _cjk,
       cjkInputHoldUntilEnter: _cjkHold,
       extendedKeyboardBar: _ekb,
+      // Per-device (this screen's keyboard) and absent from SettingsUpdateSchema.
+      keepKeyboardBarVisible: _kkbv,
       skin: _skin,
       language: _language,
       showPlanUsageLimits: _pul,
@@ -5359,7 +5364,7 @@ Object.assign(CodemanApp.prototype, {
       'showFontControls', 'showSystemStats', 'showGpuStats', 'showCpuMhz', 'headerStatsStyle', 'showTokenCount', 'showCost',
       'showLifecycleLog', 'showResponseViewer', 'showRedrawButton',
       'showMonitor', 'showProjectInsights', 'showFileBrowser', 'showSubagents',
-      'subagentActiveTabOnly', 'tabTwoRows', 'showTabCliLogos', 'tabOrientation', 'tabRailWidth', 'tabRailDetail', 'tabRailSort', 'tabArrangement', 'tabStateOrder', 'sessionListLayout', 'sessionSidebarFontSize', 'localEchoEnabled', 'keyboardHoldsRows', 'cjkInputEnabled', 'cjkInputHoldUntilEnter', 'extendedKeyboardBar',
+      'subagentActiveTabOnly', 'tabTwoRows', 'showTabCliLogos', 'tabOrientation', 'tabRailWidth', 'tabRailDetail', 'tabRailSort', 'tabArrangement', 'tabStateOrder', 'sessionListLayout', 'sessionSidebarFontSize', 'localEchoEnabled', 'keyboardHoldsRows', 'cjkInputEnabled', 'cjkInputHoldUntilEnter', 'extendedKeyboardBar', 'keepKeyboardBarVisible',
       'skin', 'showPlanUsageLimits', 'showAttachmentsButton', 'showFileViewerButton', 'webglRendererEnabled',
       'terminalFontFamily', 'terminalFontWeight', 'terminalFontWeightBold',
       'language',

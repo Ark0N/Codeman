@@ -28,7 +28,7 @@ require a secure context.
 | Tab strip            | Scrolls horizontally. The active tab is always scrolled into view.      |
 | Terminal             | The rest of the screen.                                                |
 | Toolbar              | Bottom: Run, Stop, **Enter**, case picker, voice, settings.             |
-| Keyboard bar         | Above the on-screen keyboard when it is open.                           |
+| Keyboard bar         | Above the on-screen keyboard when it is open (or always, see below).    |
 
 The phone layout applies up to 599px of viewport width, so the Plus and Pro Max iPhones,
 the Pixel Pro and a folded Z Fold get it too; wider devices get the tablet layout. Layout
@@ -81,6 +81,16 @@ arrows, a direct Paste key (shell input is not an agent prompt, so there is no C
 there), and dismiss. Your normal preference is remembered and restored when you
 switch back to an agent session, so a settings change during a shell session cannot strip
 the bar away permanently.
+
+### Keeping the bar with a hardware keyboard
+
+The bar follows the on-screen keyboard, so a tablet typed on with a hardware keyboard never
+shows it. That matters for `Esc`: Android often takes a hardware keyboard's Esc as Back, so
+it never reaches the terminal and cannot interrupt the agent. Turn on **Keep Keyboard Bar
+Visible** in App Settings on that device, and the bar stays on screen in its own row above
+the toolbar, with the terminal shortened to make room. It applies on screens 768px and wider;
+narrower layouts keep the bar with the on-screen keyboard only. When the on-screen keyboard
+does open, the bar moves above it as usual.
 
 ### One-shot Ctrl
 
