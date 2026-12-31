@@ -7,6 +7,15 @@
 import { StaleExpirationMap } from '../../src/utils/stale-expiration-map.js';
 
 describe('StaleExpirationMap', () => {
+  // A simulated clock: real waits fail when the machine stalls or its clock jumps.
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
   describe('basic operations', () => {
     it('should set and get values', () => {
       const map = new StaleExpirationMap<string, number>({ ttlMs: 10000 });
@@ -69,7 +78,7 @@ describe('StaleExpirationMap', () => {
   });
 
   describe('expiration', () => {
-    it('should expire entries after TTL', async () => {
+    it('should expire entries after TTL', () => {
       const map = new StaleExpirationMap<string, number>({
         ttlMs: 100,
         cleanupIntervalMs: 50,
@@ -79,7 +88,7 @@ describe('StaleExpirationMap', () => {
       expect(map.get('a')).toBe(1);
 
       // Wait for expiration
-      await new Promise((r) => setTimeout(r, 150));
+      vi.advanceTimersByTime(150);
 
       expect(map.get('a')).toBeUndefined();
       expect(map.has('a')).toBe(false);
@@ -87,7 +96,7 @@ describe('StaleExpirationMap', () => {
       map.dispose();
     });
 
-    it('should call onExpire callback when entry expires', async () => {
+    it('should call onExpire callback when entry expires', () => {
       const expired: Array<[string, number]> = [];
       const map = new StaleExpirationMap<string, number>({
         ttlMs: 100,
@@ -99,7 +108,7 @@ describe('StaleExpirationMap', () => {
       map.set('b', 2);
 
       // Wait for cleanup
-      await new Promise((r) => setTimeout(r, 200));
+      vi.advanceTimersByTime(200);
 
       expect(expired).toContainEqual(['a', 1]);
       expect(expired).toContainEqual(['b', 2]);
@@ -107,7 +116,7 @@ describe('StaleExpirationMap', () => {
       map.dispose();
     });
 
-    it('should refresh TTL on get when refreshOnGet is true', async () => {
+    it('should refresh TTL on get when refreshOnGet is true', () => {
       const map = new StaleExpirationMap<string, number>({
         ttlMs: 150,
         cleanupIntervalMs: 50,
@@ -117,17 +126,17 @@ describe('StaleExpirationMap', () => {
       map.set('a', 1);
 
       // Access at 75ms (halfway through TTL)
-      await new Promise((r) => setTimeout(r, 75));
+      vi.advanceTimersByTime(75);
       expect(map.get('a')).toBe(1); // This refreshes TTL
 
       // Wait another 100ms (entry should still be valid because TTL was refreshed)
-      await new Promise((r) => setTimeout(r, 100));
+      vi.advanceTimersByTime(100);
       expect(map.get('a')).toBe(1);
 
       map.dispose();
     });
 
-    it('should not refresh TTL on get when refreshOnGet is false', async () => {
+    it('should not refresh TTL on get when refreshOnGet is false', () => {
       const map = new StaleExpirationMap<string, number>({
         ttlMs: 100,
         cleanupIntervalMs: 50,
@@ -137,11 +146,11 @@ describe('StaleExpirationMap', () => {
       map.set('a', 1);
 
       // Access at 50ms
-      await new Promise((r) => setTimeout(r, 50));
+      vi.advanceTimersByTime(50);
       expect(map.get('a')).toBe(1); // Does NOT refresh TTL
 
       // Wait another 75ms (entry should be expired)
-      await new Promise((r) => setTimeout(r, 75));
+      vi.advanceTimersByTime(75);
       expect(map.get('a')).toBeUndefined();
 
       map.dispose();
@@ -149,7 +158,7 @@ describe('StaleExpirationMap', () => {
   });
 
   describe('peek and touch', () => {
-    it('should peek without refreshing TTL', async () => {
+    it('should peek without refreshing TTL', () => {
       const map = new StaleExpirationMap<string, number>({
         ttlMs: 100,
         cleanupIntervalMs: 50,
@@ -159,17 +168,17 @@ describe('StaleExpirationMap', () => {
       map.set('a', 1);
 
       // Peek at 50ms
-      await new Promise((r) => setTimeout(r, 50));
+      vi.advanceTimersByTime(50);
       expect(map.peek('a')).toBe(1); // Does NOT refresh TTL
 
       // Wait another 75ms (entry should be expired)
-      await new Promise((r) => setTimeout(r, 75));
+      vi.advanceTimersByTime(75);
       expect(map.peek('a')).toBeUndefined();
 
       map.dispose();
     });
 
-    it('should touch to refresh TTL', async () => {
+    it('should touch to refresh TTL', () => {
       const map = new StaleExpirationMap<string, number>({
         ttlMs: 150,
         cleanupIntervalMs: 50,
@@ -178,11 +187,11 @@ describe('StaleExpirationMap', () => {
       map.set('a', 1);
 
       // Touch at 75ms
-      await new Promise((r) => setTimeout(r, 75));
+      vi.advanceTimersByTime(75);
       expect(map.touch('a')).toBe(true);
 
       // Wait another 100ms (entry should still be valid)
-      await new Promise((r) => setTimeout(r, 100));
+      vi.advanceTimersByTime(100);
       expect(map.has('a')).toBe(true);
 
       map.dispose();
@@ -198,17 +207,13 @@ describe('StaleExpirationMap', () => {
   });
 
   describe('age and remaining TTL', () => {
-    it('should return age of entry', async () => {
+    it('should return age of entry', () => {
       const map = new StaleExpirationMap<string, number>({ ttlMs: 10000 });
       map.set('a', 1);
 
-      await new Promise((r) => setTimeout(r, 50));
+      vi.advanceTimersByTime(50);
 
-      const age = map.getAge('a');
-      expect(age).toBeDefined();
-      // Tolerate timer jitter on slow/loaded CI runners (setTimeout isn't exact).
-      expect(age!).toBeGreaterThanOrEqual(40);
-      expect(age!).toBeLessThan(500);
+      expect(map.getAge('a')).toBe(50);
 
       map.dispose();
     });
@@ -221,17 +226,13 @@ describe('StaleExpirationMap', () => {
       map.dispose();
     });
 
-    it('should return remaining TTL', async () => {
+    it('should return remaining TTL', () => {
       const map = new StaleExpirationMap<string, number>({ ttlMs: 1000 });
       map.set('a', 1);
 
-      await new Promise((r) => setTimeout(r, 100));
+      vi.advanceTimersByTime(100);
 
-      const remaining = map.getRemainingTtl('a');
-      expect(remaining).toBeDefined();
-      // Allow generous timing variance (setTimeout isn't exact; CI runners are jittery)
-      expect(remaining!).toBeLessThanOrEqual(960);
-      expect(remaining!).toBeGreaterThan(700);
+      expect(map.getRemainingTtl('a')).toBe(900);
 
       map.dispose();
     });
@@ -278,7 +279,7 @@ describe('StaleExpirationMap', () => {
   });
 
   describe('manual cleanup', () => {
-    it('should remove expired entries on cleanup()', async () => {
+    it('should remove expired entries on cleanup()', () => {
       const expired: string[] = [];
       const map = new StaleExpirationMap<string, number>({
         ttlMs: 50,
@@ -290,7 +291,7 @@ describe('StaleExpirationMap', () => {
       map.set('b', 2);
 
       // Wait for expiration
-      await new Promise((r) => setTimeout(r, 100));
+      vi.advanceTimersByTime(100);
 
       // Manual cleanup
       const removed = map.cleanup();
@@ -304,7 +305,7 @@ describe('StaleExpirationMap', () => {
   });
 
   describe('dispose', () => {
-    it('should stop cleanup timer on dispose', async () => {
+    it('should stop cleanup timer on dispose', () => {
       let cleanupCount = 0;
       const originalClearInterval = global.clearInterval;
       let clearedIntervals = 0;
