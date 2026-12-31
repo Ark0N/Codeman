@@ -1,6 +1,6 @@
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -422,17 +422,31 @@ it.each([
   expect(trace.includes(`npm:build:${oldVersion}`)).toBe(rolledBack);
 });
 
-it('rolls back when the install itself changed a tracked file, and keeps that change', () => {
+it.each([false, true])('reports the rollback stash after a failed build (pre-update edits: %s)', (preUpdateEdits) => {
+  const preUpdateStash = `codeman-pre-update-${updateId}`;
+  const rollbackStash = `codeman-failed-update-${updateId}`;
+  if (preUpdateEdits) writeFileSync(join(fixture.repo, 'release'), 'local tracked edit\n');
+
   expect(run({ failAt: 'build-dirty' })).toBe(1);
   expect(git(fixture.repo, 'rev-parse', 'HEAD')).toBe(fixture.previousSha);
   expectApplication(oldVersion);
   expect(git(fixture.repo, 'status', '--porcelain')).toBe('');
+  const stashes = git(fixture.repo, 'stash', 'list', '--format=%s').split('\n');
+  expect(stashes).toHaveLength(preUpdateEdits ? 2 : 1);
+  expect(stashes[0]).toContain(rollbackStash);
   expect(git(fixture.repo, 'show', 'stash@{0}:package-lock.json')).toBe('rewritten');
-  expect(currentStatus()).toMatchObject({
+  const status = currentStatus();
+  expect(status).toMatchObject({
     phase: 'failed',
     message: expect.stringMatching(/Build failed.*rolled back/),
-    stashRef: null,
+    error: expect.stringContaining(rollbackStash),
+    stashRef: preUpdateEdits ? preUpdateStash : null,
   });
+  if (preUpdateEdits) {
+    expect(stashes[1]).toContain(preUpdateStash);
+    expect(status.error).toContain(preUpdateStash);
+    expect(git(fixture.repo, 'show', 'stash@{1}:release')).toBe('local tracked edit');
+  }
 });
 
 it.each(['restore-checkout', 'restore-install', 'restore-build'])(
@@ -485,6 +499,34 @@ it.each([true, false])('keeps tracked and untracked work in the reported stash (
   expect(git(fixture.repo, 'stash', 'list')).toContain(`codeman-pre-update-${updateId}`);
   expect(git(fixture.repo, 'show', 'stash@{0}:release')).toBe('local tracked edit');
   expect(git(fixture.repo, 'show', 'stash@{0}^3:local.txt')).toBe('local untracked edit');
+});
+
+it.each([false, true])('keeps in-repo Docker data in place (tracked edits: %s)', (trackedEdits) => {
+  const data = join(fixture.repo, '.codeman');
+  const localFile = join(data, 'local.txt');
+  const status = join(data, 'update-status.json');
+  mkdirSync(data);
+  writeFileSync(localFile, 'local untracked data\n');
+  renameSync(fixture.status, status);
+  fixture.status = status;
+  fixture.env.CODEMAN_DATA_DIR = data;
+  if (trackedEdits) writeFileSync(join(fixture.repo, 'release'), 'local tracked edit\n');
+
+  expect(run({ supervisor: 'docker-compose', extra: ['--restart-by-exit', '1'] })).toBe(0);
+  expectApplication(newVersion);
+  expect(readFileSync(localFile, 'utf8')).toBe('local untracked data\n');
+  expect(currentStatus()).toMatchObject({
+    phase: 'restarting',
+    startedAt: 123,
+    stashRef: trackedEdits ? `codeman-pre-update-${updateId}` : null,
+  });
+  if (trackedEdits) {
+    expect(git(fixture.repo, 'show', 'stash@{0}:release')).toBe('local tracked edit');
+    expect(git(fixture.repo, 'rev-list', '--parents', '-n1', 'stash@{0}').split(' ')).toHaveLength(3);
+  } else {
+    expect(readTrace()).not.toContain('git:stash');
+    expect(git(fixture.repo, 'stash', 'list')).toBe('');
+  }
 });
 
 it('stops when stashing fails and leaves local edits in place', () => {

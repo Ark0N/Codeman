@@ -161,17 +161,32 @@ fail() {
 # serving good code. We do NOT restart on failure.
 rollback_and_fail() {
   local msg="$1"
+  local rollback_stash="codeman-failed-update-$UPDATE_ID"
+  local stash_before stash_after stash_details="" stash_result=0
   echo "[self-update] $msg - rolling back to $PREV_SHA"
   # The install and the build can change tracked files (the lockfile). Set those
   # changes aside rather than discard them: some may be an edit made meanwhile.
-  git checkout --detach "$PREV_SHA" \
-    || { git stash push -m "codeman-failed-update-$UPDATE_ID" && git checkout --detach "$PREV_SHA"; } \
-    || fail "$msg - rollback failed" "Could not check out the previous commit"
+  if ! git checkout --detach "$PREV_SHA"; then
+    stash_before=$(git rev-parse --verify --quiet refs/stash) || true
+    git stash push -m "$rollback_stash" || stash_result=$?
+    # A successful stash command can be a no-op when there are no tracked edits.
+    stash_after=$(git rev-parse --verify --quiet refs/stash) || true
+    if [[ -n "$stash_after" && "$stash_after" != "$stash_before" ]]; then
+      if [[ -n "$STASH_REF" ]]; then
+        stash_details=". Tracked changes were saved in $rollback_stash, above $STASH_REF in the stash stack."
+      else
+        stash_details=". Tracked changes were saved in $rollback_stash."
+      fi
+    fi
+    [[ "$stash_result" == 0 ]] || fail "$msg - rollback failed" "Could not stash tracked changes$stash_details"
+    git checkout --detach "$PREV_SHA" \
+      || fail "$msg - rollback failed" "Could not check out the previous commit$stash_details"
+  fi
   run_step "installing" "Restoring previous dependencies" npm install --no-fund --no-audit --include=dev \
-    || fail "$msg - rollback failed" "Previous dependency install failed"
+    || fail "$msg - rollback failed" "Previous dependency install failed$stash_details"
   run_step "building" "Rebuilding previous version" npm run build \
-    || fail "$msg - rollback failed" "Previous build failed"
-  fail "$msg — rolled back to the previous version" "$msg"
+    || fail "$msg - rollback failed" "Previous build failed$stash_details"
+  fail "$msg - rolled back to the previous version" "$msg$stash_details"
 }
 
 if [[ ! "$TAG" =~ ^(codeman|aicodeman)@[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
@@ -184,11 +199,20 @@ PREV_SHA=$(git rev-parse --verify HEAD) || fail "Could not identify the installe
 write_status "preparing" "Preparing update to v$TO_VERSION..." || fail "Could not record update status" "preparing"
 
 # 1) Stash local changes (left for the user to pop — never auto-popped).
-DIRTY=$(git status --porcelain --untracked-files=normal) || fail "Could not inspect local changes" "git status"
+# Compose installs can keep untracked app data inside the checkout.
+UNTRACKED_FILES=normal
+if [[ "$SUPERVISOR" == "docker-compose" ]]; then
+  UNTRACKED_FILES=no
+fi
+DIRTY=$(git status --porcelain --untracked-files="$UNTRACKED_FILES") || fail "Could not inspect local changes" "git status"
 if [[ -n "$DIRTY" ]]; then
-  write_status "stashing" "Stashing local changes…"
+  write_status "stashing" "Stashing local changes..."
   STASH_MSG="codeman-pre-update-$UPDATE_ID"
-  git stash push -u -m "$STASH_MSG" || fail "Could not save local changes" "git stash"
+  if [[ "$SUPERVISOR" == "docker-compose" ]]; then
+    git stash push -m "$STASH_MSG" || fail "Could not save local changes" "git stash"
+  else
+    git stash push -u -m "$STASH_MSG" || fail "Could not save local changes" "git stash"
+  fi
   STASH_REF="$STASH_MSG"
   echo "[self-update] stashed local changes as $STASH_MSG"
 fi

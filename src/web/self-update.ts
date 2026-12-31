@@ -289,10 +289,10 @@ export function diffRequiredEnvKeys(targetExample: string, userEnv: string): str
 }
 
 /**
- * True for Docker policies that can relaunch a container after it exits.
+ * True for Docker policies that relaunch a container after a successful exit.
  */
 export function isAutoRestartPolicy(name: string | null | undefined): boolean {
-  return name === 'always' || name === 'unless-stopped' || name === 'on-failure';
+  return name === 'always' || name === 'unless-stopped';
 }
 
 /**
@@ -307,7 +307,7 @@ export function isAutoRestartPolicy(name: string | null | undefined): boolean {
  */
 export function shouldRestartByExit(declared: boolean, restartPolicy: string | null): boolean {
   // The server exits successfully after SIGTERM, so on-failure cannot restart it.
-  return declared || (restartPolicy !== 'on-failure' && isAutoRestartPolicy(restartPolicy));
+  return declared || isAutoRestartPolicy(restartPolicy);
 }
 
 /** The Compose file's declaration that exiting relaunches this container. */
