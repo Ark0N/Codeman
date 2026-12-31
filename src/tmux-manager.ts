@@ -34,6 +34,7 @@ import { execSync, exec, execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 
 const execAsync = promisify(exec);
+const execFileAsync = promisify(execFile);
 import { existsSync, readFileSync, mkdirSync, realpathSync } from 'node:fs';
 import { writeFile, rename } from 'node:fs/promises';
 import { dirname } from 'node:path';
@@ -71,6 +72,9 @@ import {
   type PaneExit,
   type StatusLineExporter,
 } from './types.js';
+import { MAX_INPUT_LENGTH } from './config/terminal-limits.js';
+import { SessionNotesInputBusyError } from './session-notes-delivery.js';
+import { stripControlChars } from './utils/strip-control-chars.js';
 import { getCli } from './config/cli-registry/registry.js';
 import { missingCliMessage, resolveCliBinDir } from './utils/cli-resolver.js';
 import {
@@ -652,6 +656,15 @@ export function buildPasteTextCommands(tmux: string, target: string, text: strin
     set: `${tmux} set-buffer -b ${buffer} -- ${shellescape(escapeTmuxTrailingSemicolon(text))}`,
     paste: `${tmux} paste-buffer -p -d -b ${buffer} -t ${shellescape(target)}`,
     discard: `${tmux} delete-buffer -b ${buffer}`,
+  };
+}
+
+function buildPasteTextArgs(target: string, text: string): Record<keyof PasteTextCommands, string[]> {
+  const buffer = `codeman-submit-${process.pid}-${++submitBufferSeq}`;
+  return {
+    set: ['set-buffer', '-b', buffer, '--', escapeTmuxTrailingSemicolon(text)],
+    paste: ['paste-buffer', '-p', '-d', '-b', buffer, '-t', target],
+    discard: ['delete-buffer', '-b', buffer],
   };
 }
 
@@ -2314,9 +2327,17 @@ export class TmuxManager extends EventEmitter implements TerminalMultiplexer {
   /** tmux 3.7+ can resize pane history after creation; older releases cannot. */
   private liveHistoryResizeSupported: boolean | null = null;
 
-  constructor() {
+  private readonly notesExecutor?: (file: string, args: string[]) => Promise<void>;
+  private readonly notesDelayMs: number;
+  private readonly notesInputsInFlight = new Set<string>();
+
+  constructor(
+    options: { notesExecutor?: (file: string, args: string[]) => Promise<void>; notesDelayMs?: number } = {}
+  ) {
     super();
     this.setMaxListeners(50);
+    this.notesExecutor = options.notesExecutor;
+    this.notesDelayMs = options.notesDelayMs ?? 50;
     if (!IS_TEST_MODE) {
       this.loadSessions();
     }
@@ -4605,6 +4626,51 @@ export class TmuxManager extends EventEmitter implements TerminalMultiplexer {
   protected inputRunner(): ((cmd: string) => Promise<unknown>) | null {
     if (IS_TEST_MODE) return null;
     return (cmd) => execAsync(cmd, { timeout: EXEC_TIMEOUT_MS });
+  }
+
+  /** Paste literal note text, then recheck eligibility before submitting it. */
+  async sendNotesInput(sessionId: string, text: string, canWrite: () => boolean = () => true): Promise<boolean> {
+    const session = this.sessions.get(sessionId);
+    if (
+      !session ||
+      !isValidMuxName(session.muxName) ||
+      !canWrite() ||
+      Buffer.byteLength(text, 'utf8') > MAX_INPUT_LENGTH - 1
+    )
+      return false;
+    if (this.notesInputsInFlight.has(sessionId)) throw new SessionNotesInputBusyError();
+    if (IS_TEST_MODE && !this.notesExecutor) return true;
+    this.notesInputsInFlight.add(sessionId);
+    const execute = async (command: string[]) => {
+      const args = ['-L', this.tmuxSocket, ...command];
+      const file = this.getAttachCommand();
+      if (this.notesExecutor) await this.notesExecutor(file, args);
+      else await execFileAsync(file, args, { timeout: EXEC_TIMEOUT_MS });
+    };
+    const writable = () => this.sessions.get(sessionId) === session && canWrite();
+    const typed = stripControlChars(text).replace(/\r\n?/g, '\n');
+    const paste = buildPasteTextArgs(`=${session.muxName}:`, typed);
+    // tmux deletes the buffer itself once it was pasted.
+    let buffered = false;
+    try {
+      // tmux keeps no empty buffer, so there would be nothing to paste.
+      if (typed) {
+        buffered = true;
+        await execute(paste.set);
+        if (!writable()) return false;
+        await execute(paste.paste);
+        buffered = false;
+        if (this.notesDelayMs > 0) await new Promise((resolve) => setTimeout(resolve, this.notesDelayMs));
+      }
+      if (!writable()) return false;
+      await execute(['send-keys', '-t', `=${session.muxName}:`, 'Enter']);
+      return true;
+    } catch {
+      return false;
+    } finally {
+      if (buffered) await execute(paste.discard).catch(() => undefined);
+      this.notesInputsInFlight.delete(sessionId);
+    }
   }
 
   // ========== Pane Methods (for Agent Team teammate panes) ==========

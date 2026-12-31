@@ -72,6 +72,7 @@ codeman web    # then open http://localhost:3000
 | [Input And Voice](Input-And-Voice)         | How do I talk to an agent, including by voice?             |
 | [Mobile Guide](Mobile-Guide)               | How well does this work on a phone?                        |
 | [Keyboard Shortcuts](Keyboard-Shortcuts)   | What can I drive from the keyboard?                        |
+| [Session Notes](https://github.com/Ark0N/Codeman/blob/master/docs/wiki/Session-Notes.md) | How do I keep a private Markdown notebook for a session? |
 | [Settings Reference](Settings-Reference)   | What does this setting do, and why did it not follow me to my phone? |
 
 ### Keeping agents running

@@ -1766,6 +1766,7 @@ export const SettingsUpdateSchema = z
      * patch release, so automation has to opt in. While OFF, all three routes answer 403.
      */
     agentCoordinationEnabled: z.boolean().optional(),
+    sessionNotesEnabled: z.boolean().optional(),
     /**
      * Files panel upload (`POST /api/sessions/:id/files/upload`, file-routes.ts): a file saved
      * under its own name in a folder the user picks. SYNCED, default OFF: it writes wherever the

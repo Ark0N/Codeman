@@ -328,6 +328,7 @@ Object.assign(CodemanApp.prototype, {
     const settings = this.loadAppSettingsFromStorage();
     const actions = [
       { label: 'Session options', run: () => this.openSessionOptions(sessionId) },
+      ...this._sessionNotesRailActions(sessionId),
       ...(settings?.retitleSessionEnabled === true && this._canRetitleSession?.(sessionId)
         ? [{ label: 'Retitle session', run: () => this.retitleSession(sessionId) }]
         : []),

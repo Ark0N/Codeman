@@ -86,6 +86,14 @@ covered like any other stable behavior. Other agent commands and API routes keep
 their existing guarantees. Promotion to stable requires an explicit documented
 decision.
 
+### Experimental session notebooks
+
+The `/api/session-notes*` routes, their `/api/v1/session-notes*` aliases, and the
+`notes:changed` SSE event are experimental under item 3. The synced
+`sessionNotesEnabled` setting defaults to OFF. While off, the routes return
+`403 FORBIDDEN` naming the setting. When enabled, access and notifications are
+scoped to the notebook owner, including for administrators.
+
 ### Experimental local model routes
 
 `GET /api/v1/local-model`, `POST /api/v1/local-model/install`, `/use`, `/cancel`,

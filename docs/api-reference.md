@@ -1936,6 +1936,38 @@ The same multi-user rule covers the operations that act on the whole server. For
 | `POST` | `/api/auth/revoke`            | Revokes only the caller's own login sessions: the bare form (`{}`) signs them out everywhere, and a `sessionToken` is revoked only when it is theirs. For an admin, and in single-user mode, the bare form still revokes every login session |
 | `GET`  | `/api/tunnel/info`            | `authSessions` lists only the caller's own logins |
 
+## Experimental session notebooks
+
+Set `sessionNotesEnabled: true` through `PUT /api/settings` to opt in. It defaults
+to OFF. All routes below return `403 FORBIDDEN` naming the setting while disabled.
+Each also has an `/api/v1` alias. In multi-user mode each caller sees only their own
+notebooks and destinations, including administrators.
+
+| Method | Path | Request and result |
+| --- | --- | --- |
+| GET | `/api/session-notes/context` | Opaque `instanceKey` and `ownerKey` for scoping drafts. |
+| GET | `/api/session-notes` | List entries. Optional query fields `q`, `projectId`, `sessionId`, and `unfinished=true`. |
+| POST | `/api/session-notes/open` | `{ sessionId }`. Open the bound notebook or allocate a draft for a session you own. |
+| GET | `/api/session-notes/projects` | Sync and list notebook projects. |
+| PATCH | `/api/session-notes/projects/:id` | `{ name }`. Rename a project. |
+| GET | `/api/session-notes/recovery` | List unresolved file recovery entries. |
+| GET | `/api/session-notes/:id` | Read Markdown, metadata, and the current revision. |
+| PUT | `/api/session-notes/:id` | `{ revision, markdown, title? }`. Save against the current revision. |
+| GET | `/api/session-notes/:id/export` | Download the Markdown body as an attachment. |
+| POST | `/api/session-notes/:id/reassign` | `{ revision, projectId }`. Move a notebook to another project. |
+| PATCH | `/api/session-notes/:id/checklist` | `{ revision, line, checked }`. Update one checklist item by its one-based line number. |
+| POST | `/api/session-notes/:id/repair` | `{ revision, markdown }`. Repair a malformed notebook using retained provenance. |
+| POST | `/api/session-notes/:id/resolve-recovery` | `{ revision, projectId, choice }`. Choose `external` or `staged`. |
+| GET | `/api/session-notes/destinations` | List live destinations owned by the caller. |
+| POST | `/api/session-notes/:id/send-preview` | `{ destinationId, text }`. Return the exact text, destination, and a single-use token valid for five minutes. |
+| POST | `/api/session-notes/:id/send` | `{ token }`. Confirm the preview. Delivery is `submitted`, `failed`, or `unknown`. |
+| POST | `/api/session-notes/:id/append-response` | `{ revision, sourceSessionId, text }`. Append selected text with server-recorded source and time. |
+
+Successful JSON responses use the standard `{ success: true, data }` envelope.
+A stale revision returns `409 CONFLICT` with `data.current`. A notebook requiring
+repair returns `422` with the preserved bytes and revision. An expired, replayed,
+or mismatched send token returns `400`.
+
 ## CLI management
 
 Read and write the CLI registry (`docs/cli-registry.md`). Every **write** route answers `403 FORBIDDEN` while `cliManagementEnabled` is off (the default), and for a non-admin in multi-user mode. A write that would overwrite a `clis.json` which does not parse, or which has group/world permission bits, is refused with `409 CONFLICT` and a message naming the fix; the file is left untouched.
@@ -2215,9 +2247,15 @@ answered by the hook before any credential is looked at: plain-text `403` for a 
 `GET /api/events` is a Server-Sent Events stream (`text/event-stream`); each
 message is `event: <name>` + `data: <json>`. The event-name registry
 (`src/web/sse-events.ts`, mirrored in `src/web/public/constants.js`) is part of
-the stable contract — event names are not renamed without a major bump. An
+the stable contract for stable events. Those names require a major release to rename. An
 optional `?sessions=<id,...>` filter suppresses only the high-volume terminal
-stream; lifecycle/metadata events are delivered to all clients regardless.
+stream. Authentication and event-specific owner routing still apply.
+
+### `notes:changed` (experimental, opt-in)
+
+When `sessionNotesEnabled` is on, a change to the owner's notebook index causes
+`notes:changed` with payload `{ ownerKey }`. Clients can re-read their notebook
+list or the open notebook. Only the exact owner receives this event.
 
 ### `transcript:update` (the chat view's re-read)
 

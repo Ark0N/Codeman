@@ -505,6 +505,9 @@ export const WebviewChanged = 'webview:changed' as const;
 /** Owner-scoped layout invalidation. Payload contains only `{ owner, version }`. */
 export const TabLayoutChanged = 'tab:layoutChanged' as const;
 
+/** Invalidate only the authenticated owner's private notebook view. */
+export const NotesChanged = 'notes:changed' as const;
+
 // ─── Namespace Re-export ─────────────────────────────────────────────────────
 
 /**
@@ -517,6 +520,7 @@ export const SseEvent = {
 
   // Transport
   Heartbeat,
+  NotesChanged,
 
   // Session lifecycle
   SessionCreated,

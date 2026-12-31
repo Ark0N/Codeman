@@ -38,4 +38,5 @@ export interface ConfigPort {
   getReadMyMindModel(): Promise<string>;
   /** Synced `readMyMindEnabled` app setting (default OFF); gates intent capture. */
   getReadMyMindEnabled(): Promise<boolean>;
+  stopNotesObservers?(): void;
 }

@@ -1184,6 +1184,8 @@ export function registerSystemRoutes(
       }));
       const merged = after ?? { ...existing, ...plainSettings };
 
+      if (merged.sessionNotesEnabled !== true) ctx.stopNotesObservers?.();
+
       // tmux 3.7+ resizes tracked panes; older versions apply this to new panes.
       // Already-evicted history cannot be recovered on either version.
       if (settings.tmuxHistoryLimit !== undefined) {
