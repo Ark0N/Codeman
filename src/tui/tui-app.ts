@@ -46,11 +46,12 @@
 
 import { spawnSync } from 'node:child_process';
 import { hostname as osHostname } from 'node:os';
+import timers from 'node:timers/promises';
 import chalk from 'chalk';
 import { palette, table, tint, type Tone } from '../cli-style.js';
 import { CODEMAN_INSTANCE, resolveTmuxSocketName } from '../config/instance.js';
 import { getErrorMessage } from '../types/api.js';
-import { dropSeveredEscape, foldPreviewGlyphs, toDisplayLines } from './tui-ansi.js';
+import { dropSeveredEscape, foldPreviewGlyphs, stripStyles, toDisplayLines } from './tui-ansi.js';
 import { approvalAnswerForKey, newApprovalIds } from './tui-approvals.js';
 import { composerScroll, composerStep, composerText, createComposer, type TuiComposerState } from './tui-composer.js';
 import { formatAwayDigest } from './tui-digest.js';
@@ -133,6 +134,8 @@ const RESYNC_MIN_INTERVAL_MS = 3_000;
 const POLL_INTERVAL_MS = 2_000;
 /** Degraded mode re-probes this often, so a server that starts upgrades the TUI live. */
 const REPROBE_INTERVAL_MS = 10_000;
+/** How long the server must stay away before attach-only mode, so a restart keeps the list. */
+const OUTAGE_GRACE_MS = 10_000;
 /** Unified-list page size. RECENT is capped far lower by the model. */
 const UNIFIED_LIMIT = 60;
 /** How often the selected session's tail is re-read while it is producing output. */
@@ -333,7 +336,13 @@ export function fallbackDetachChord(prefix?: string, detachKey?: string, heldAli
 
 /** `#` opens `#[…]`/`#{…}` in a tmux format, so a name carrying one must double it. */
 function escapeTmuxFormat(value: string): string {
-  return value.replace(/#/g, '##');
+  return stripStyles(value).replace(/#/g, '##');
+}
+
+function tmuxAttachFailure(result: ReturnType<typeof spawnSync>): string | null {
+  if (result.error) return getErrorMessage(result.error);
+  if (result.status === 0) return null;
+  return result.signal ?? `exit status ${result.status ?? 1}`;
 }
 
 /**
@@ -374,7 +383,7 @@ export function buildAttachBanner(options: {
   // is the common way to press this, and the bar has to say that it works.
   const held = options.heldAlias && options.detachKey ? escapeTmuxFormat(formatPrefixKey(options.heldAlias)) : '';
   const alias = held ? ` (or ${held})` : '';
-  const label = escapeTmuxFormat(truncateLabel((options.label ?? '').trim(), ATTACH_BANNER_LABEL_MAX));
+  const label = escapeTmuxFormat(truncateLabel(stripStyles(options.label ?? '').trim(), ATTACH_BANNER_LABEL_MAX));
   // ONE option, not `status-left`/`status-right`/`status-style`: `status-format[0]`
   // owns the whole line, which is what removes tmux's window list (`0:bash*`)
   // from the middle of it. The window-status options that would otherwise hide
@@ -446,7 +455,7 @@ export function buildAttachTabs(tabs: readonly TuiAttachTab[], maxTabs = 6, budg
   let start = Math.max(0, Math.min(active - Math.floor(maxTabs / 2), tabs.length - maxTabs));
   if (start < 0) start = 0;
   const shown = tabs.slice(start, start + maxTabs);
-  const shownLabels = shown.map((tab) => truncateLabel(tab.label, ATTACH_TAB_LABEL_MAX));
+  const shownLabels = shown.map((tab) => truncateLabel(stripStyles(tab.label), ATTACH_TAB_LABEL_MAX));
   const parts = shown.map((tab, i) => {
     const label = shownLabels[i];
     const text = escapeTmuxFormat(`${tab.index} ${label}`);
@@ -1059,8 +1068,8 @@ export function buildListLines(rows: readonly TuiRow[], labelWidth = LIST_LABEL_
   return rows.map((row, i) => ({
     index: i + 1,
     state: row.state,
-    label: truncateLabel(rowLabel(row.session), labelWidth),
-    workingDir: row.session.workingDir ?? '',
+    label: truncateLabel(stripStyles(rowLabel(row.session)), labelWidth),
+    workingDir: stripStyles(row.session.workingDir ?? ''),
   }));
 }
 
@@ -1183,6 +1192,7 @@ class TuiApp {
   private detachChordLabel: string = ONE_KEY_DETACH;
   /** True for the length of one resume. The only thing standing between a resume and a loop. */
   private resuming = false;
+  private readonly paneWait = new AbortController();
 
   private stream: TuiEventStream | null = null;
   private tick = 0;
@@ -1199,6 +1209,8 @@ class TuiApp {
   private refreshQueued = false;
   /** When the last refresh STARTED, which is what `resyncDelayMs()` paces off. */
   private lastRefreshAt = 0;
+  /** When refreshes started failing with no server answering, or null while it answers. */
+  private outageSince: number | null = null;
   private picker: PickerRuntime | null = null;
   private pendingSelectId: string | null = null;
   /** Whose tail the preview is currently following; null when nothing is polled. */
@@ -1210,6 +1222,7 @@ class TuiApp {
   private previewQuiet = 0;
   /** Bumped per search so a slow response cannot overwrite a newer query's results. */
   private searchSeq = 0;
+  private approvalSeq = 0;
   /** Approval ids the bell has already rung for. See `newApprovalIds`. */
   private readonly seenApprovals = new Set<string>();
   private exiting = false;
@@ -1225,7 +1238,7 @@ class TuiApp {
   private readonly onProcessExit = (): void => this.screen.leave();
   private readonly onSignal = (): void => this.quit(0);
   private readonly onFatal = (error: unknown): void => {
-    this.screen.leave();
+    this.quit(1);
     process.stderr.write(`codeman tui: ${getErrorMessage(error)}\n`);
     if (error instanceof Error && error.stack) process.stderr.write(`${error.stack}\n`);
     process.exit(1);
@@ -1272,22 +1285,23 @@ class TuiApp {
       this.startProbing();
     }
 
+    const exit = new Promise<number>((resolve) => {
+      this.resolveExit = resolve;
+    });
     this.installSafetyNets();
     this.stdin.on('data', this.onData);
     this.screen.enter();
     this.paint(true);
 
-    await this.refresh();
-    if (server) this.subscribe();
+    void this.refresh().then(() => {
+      if (this.exiting) return;
+      if (server) this.subscribe();
 
-    // Fire and forget: a bar stranded by a previous run is cosmetic, so it must
-    // never delay the first frame or fail a start.
-    void this.client.clearLeakedAttachBanners().catch(() => undefined);
-    void this.client.clearLeakedFollowTyping().catch(() => undefined);
-
-    return new Promise<number>((resolve) => {
-      this.resolveExit = resolve;
+      // Stale tmux decorations should never delay the first frame.
+      void this.client.clearLeakedAttachBanners().catch(() => undefined);
+      void this.client.clearLeakedFollowTyping().catch(() => undefined);
     });
+    return exit;
   }
 
   /** The chip, punctuated with the glyph tier's own separator. */
@@ -1298,6 +1312,7 @@ class TuiApp {
   // ── Data ───────────────────────────────────────────────────────────────────
 
   private subscribe(): void {
+    if (this.exiting || this.model.connection === 'degraded') return;
     this.stream = this.client.subscribeEvents({
       onInit: (state) => {
         if (state.version) this.model.setHeader({ version: state.version });
@@ -1377,6 +1392,8 @@ class TuiApp {
         // its session's creation, which is worse than the list going stale.
         this.client.fetchLiveSessionMetrics().catch(() => [] as TuiLiveSessionMetrics[]),
       ]);
+      if (this.exiting) return;
+      this.outageSince = null;
       this.model.replaceSessions(applyLiveMetrics(applyMuxNames(sessions, tmux), metrics));
       this.model.setApprovals(approvals);
       this.noteApprovals(approvals);
@@ -1384,16 +1401,36 @@ class TuiApp {
       this.updatePreview();
       this.paint();
     } catch (error) {
+      if (this.exiting) return;
       // A failed refresh is a connection symptom, not a reason to lose the list:
-      // the rows on screen stay, the banner explains why they may be stale.
+      // the rows on screen stay until the server has been gone for a while.
       this.model.setConnection('reconnecting');
       this.paint();
       if (this.env.CODEMAN_TUI_DEBUG) process.stderr.write(`refresh failed: ${getErrorMessage(error)}\n`);
+      const server = await this.client.connect().catch(() => null);
+      if (this.exiting) return;
+      if (server && !server.authRequired) {
+        this.outageSince = null;
+        return;
+      }
+      this.outageSince ??= Date.now();
+      if (Date.now() - this.outageSince < OUTAGE_GRACE_MS) {
+        this.scheduleRefresh();
+        return;
+      }
+      this.outageSince = null;
+      this.stream?.close();
+      this.stream = null;
+      this.stopPolling();
+      this.model.setConnection('degraded');
+      this.startProbing();
+      await this.refreshDegraded();
     }
   }
 
   private async refreshDegraded(): Promise<void> {
     const tmux = await this.client.enumerateTmuxSessions().catch(() => [] as TuiTmuxSession[]);
+    if (this.exiting) return;
     this.model.replaceSessions(tmuxRowsToSessions(tmux));
     // Nothing classifies states without a server, so a prompt that was pending
     // when it went down is no longer a fact we can stand behind, and a card
@@ -1439,6 +1476,7 @@ class TuiApp {
   private async probe(): Promise<void> {
     if (this.exiting || this.model.connection !== 'degraded') return;
     const server = await this.client.connect().catch(() => null);
+    if (this.exiting || this.model.connection !== 'degraded') return;
     if (!server || server.authRequired) {
       await this.refresh();
       return;
@@ -1633,6 +1671,7 @@ class TuiApp {
 
   private feed(chunk: Buffer): void {
     for (const event of this.parser.feed(chunk)) this.handle(event);
+    if (this.exiting) return;
     if (this.escTimer) {
       clearTimeout(this.escTimer);
       this.escTimer = null;
@@ -1919,7 +1958,7 @@ class TuiApp {
     switch (step.kind) {
       case 'edit':
         this.model.updateSearch({ composer: step.state });
-        this.scheduleSearch(composerText(step.state));
+        if (composerText(step.state) !== composerText(state.composer)) this.scheduleSearch(composerText(step.state));
         return;
       case 'cancel':
         this.closeSearch();
@@ -1966,6 +2005,7 @@ class TuiApp {
   // ── Actions ────────────────────────────────────────────────────────────────
 
   private message(tone: 'info' | 'warn' | 'err', text: string): void {
+    if (this.exiting) return;
     this.model.setMessage({ tone, text });
     // An overlay hides the preview pane, so stop re-reading the tail behind it.
     // Keystroke-driven overlays get this from `afterInput()`; the ones an async
@@ -1979,6 +2019,7 @@ class TuiApp {
    * for no information.
    */
   private notice(text: string): void {
+    if (this.exiting) return;
     this.model.setMessage({ tone: 'info', text });
     this.updatePreview();
     const shown = this.model.message;
@@ -2000,10 +2041,12 @@ class TuiApp {
   }
 
   private async answerApproval(item: ApprovalItem, answer: TuiApprovalAnswer): Promise<void> {
+    const seq = ++this.approvalSeq;
     let result;
     try {
       result = await this.client.answerApproval(item.id, answer);
     } catch (error) {
+      if (this.exiting || seq !== this.approvalSeq || this.model.mode !== 'list') return;
       this.message('err', `could not answer that prompt: ${getErrorMessage(error)}`);
       this.paint();
       return;
@@ -2011,6 +2054,7 @@ class TuiApp {
     // Answering a dialog unblocks the agent, so the pane starts printing again.
     if (result.ok) this.previewQuiet = 0;
     await this.refresh();
+    if (this.exiting || seq !== this.approvalSeq || this.model.mode !== 'list') return;
     if (result.ok) this.notice(`answered ${item.sessionName || item.sessionId.slice(0, 8)}`);
     // The server re-captures the pane before it types, so this is the normal
     // outcome when the dialog was answered in tmux a moment ago.
@@ -2064,6 +2108,7 @@ class TuiApp {
       this.message('warn', 'search needs the server; only attach works while it is down');
       return;
     }
+    this.searchSeq++;
     this.model.setSearch({ composer: createComposer(), query: '', entries: [], index: -1, status: 'idle' });
   }
 
@@ -2077,27 +2122,24 @@ class TuiApp {
 
   private scheduleSearch(query: string): void {
     if (this.searchTimer) clearTimeout(this.searchTimer);
+    const seq = ++this.searchSeq;
+    this.model.updateSearch({ query: '', entries: [], index: -1, status: 'idle', note: undefined });
     this.searchTimer = setTimeout(() => {
       this.searchTimer = null;
-      void this.runSearch(query);
+      void this.runSearch(query, seq);
     }, SEARCH_DEBOUNCE_MS);
   }
 
-  private async runSearch(query: string): Promise<void> {
+  private async runSearch(query: string, seq: number): Promise<void> {
     if (this.model.mode !== 'search' || !this.model.search) return;
     const needle = query.trim();
-    const seq = ++this.searchSeq;
-    if (needle === '') {
-      this.model.updateSearch({ query: '', entries: [], index: -1, status: 'idle', note: undefined });
-      this.paint();
-      return;
-    }
+    if (needle === '') return;
 
     this.model.updateSearch({ status: 'searching', note: 'searching…' });
     this.paint();
     try {
       const data = await this.client.search(needle, SEARCH_LIMIT);
-      if (seq !== this.searchSeq || this.model.mode !== 'search') return;
+      if (this.exiting || seq !== this.searchSeq || this.model.mode !== 'search') return;
       // Only a session that is on the list can be selected; a history hit has a
       // session id but no row to move the cursor to.
       const live = new Set(
@@ -2118,7 +2160,7 @@ class TuiApp {
             : `${data.totalResults} result${data.totalResults === 1 ? '' : 's'}${data.truncated ? ' (capped)' : ''}`,
       });
     } catch (error) {
-      if (seq !== this.searchSeq || this.model.mode !== 'search') return;
+      if (this.exiting || seq !== this.searchSeq || this.model.mode !== 'search') return;
       this.model.updateSearch({
         status: 'error',
         entries: [],
@@ -2148,7 +2190,8 @@ class TuiApp {
       this.message('warn', 'the digest needs the server; only attach works while it is down');
       return;
     }
-    this.model.setDigest({ title: 'Away digest', lines: ['loading…'], offset: 0 });
+    const loading = { title: 'Away digest', lines: ['loading...'], offset: 0 };
+    this.model.setDigest(loading);
     this.updatePreview();
     this.paint();
     let lines: string[];
@@ -2160,7 +2203,7 @@ class TuiApp {
     }
     // Esc works throughout the round trip, and a digest that lands afterwards
     // must not reopen the overlay the user just closed.
-    if (this.model.mode !== 'digest') return;
+    if (this.exiting || this.model.mode !== 'digest' || this.model.digest !== loading) return;
     this.model.setDigest({ title: 'Away digest', lines, offset: 0 });
     this.paint();
   }
@@ -2223,8 +2266,10 @@ class TuiApp {
    */
   private async awaitResumedRow(sessionId: string): Promise<TuiRow | null> {
     const deadline = Date.now() + RESUME_PANE_TIMEOUT_MS;
-    for (;;) {
-      if (await this.awaitPane(sessionId, 0)) {
+    while (!this.exiting) {
+      const panes = await this.client.enumerateTmuxSessions().catch(() => []);
+      if (this.exiting) return null;
+      if (panes.some((pane) => pane.sessionId === sessionId || sessionId.startsWith(pane.sessionIdPrefix))) {
         await this.refresh();
         if (this.model.select(sessionId)) {
           const row = this.model.selectedSession();
@@ -2232,25 +2277,9 @@ class TuiApp {
         }
       }
       if (Date.now() >= deadline) return null;
-      await new Promise((resolve) => setTimeout(resolve, RESUME_PANE_POLL_MS));
+      await timers.setTimeout(RESUME_PANE_POLL_MS, undefined, { signal: this.paneWait.signal }).catch(() => undefined);
     }
-  }
-
-  /**
-   * Wait for a just-created session's tmux pane to exist, by the same prefix
-   * join `applyMuxNames()` uses. Enumeration is the only honest evidence the
-   * pane is really there; deriving `codeman-<prefix>` by hand would attach to a
-   * name that may not exist yet.
-   */
-  private async awaitPane(sessionId: string, timeoutMs = RESUME_PANE_TIMEOUT_MS): Promise<string | null> {
-    const deadline = Date.now() + timeoutMs;
-    for (;;) {
-      const tmux = await this.client.enumerateTmuxSessions().catch(() => []);
-      const match = tmux.find((entry) => entry.sessionId === sessionId || sessionId.startsWith(entry.sessionIdPrefix));
-      if (match) return match.muxName;
-      if (Date.now() >= deadline) return null;
-      await new Promise((resolve) => setTimeout(resolve, RESUME_PANE_POLL_MS));
-    }
+    return null;
   }
 
   private async attachSelected(): Promise<void> {
@@ -2273,6 +2302,7 @@ class TuiApp {
    * yet. Nothing here looks at `group` again.
    */
   private async attachToSession(row: TuiRow): Promise<void> {
+    if (this.exiting) return;
     const muxName = (row.session.muxName ?? '').trim();
     const plan = planAttach(muxName, {
       socket: this.socket,
@@ -2287,7 +2317,9 @@ class TuiApp {
     // row looks ordinary and the server still calls it idle. Attaching to one
     // hands the terminal to a pane that reads nothing, which a beta tester
     // experienced as the TUI freezing with no way out.
-    if (await this.client.isPaneDead(muxName)) {
+    const dead = await this.client.isPaneDead(muxName);
+    if (this.exiting) return;
+    if (dead) {
       // Its conversation usually survives the pane: tmux's own dead-pane screen
       // says `claude --resume "<name>"`. Offering that turns a dead end into
       // recovery, instead of telling the user to throw the work away.
@@ -2321,16 +2353,14 @@ class TuiApp {
       // dashboard that is gone. The web UI reclaims the size on its next
       // resize, which sets `manual` again on its own.
       await this.client.followAttachingClient(muxName);
+      if (this.exiting) return;
       // The client this TUI draws on is about to show another session, so the
       // dashboard has nothing left to draw and no reason to keep polling.
       this.screen.leave();
       const result = spawnSync(plan.file, plan.args, { stdio: 'inherit' });
-      if (result.error) {
-        process.stderr.write(`codeman tui: ${getErrorMessage(result.error)}\n`);
-        this.quit(1);
-        return;
-      }
-      this.quit(result.status ?? 0);
+      const reason = tmuxAttachFailure(result);
+      if (reason) process.stderr.write(`codeman tui: tmux attach failed: ${reason}\n`);
+      this.quit(result.status ?? 1);
       return;
     }
 
@@ -2345,19 +2375,26 @@ class TuiApp {
       this.currentLayout().cols,
       this.currentLayout().rows
     );
+    if (this.exiting) {
+      await handoff.restore();
+      return;
+    }
     this.detachChordLabel = handoff.chord;
     this.screen.leave();
     this.stdout.write(`${handoff.chord} detaches and brings you back here.\n`);
     const result = spawnSync(plan.file, plan.args, { stdio: 'inherit' });
     await handoff.restore();
+    if (this.exiting) return;
     this.screen.enter();
     // Whatever happened in the pane happened while nobody was reading it, so the
     // first tail after a detach must not be a backed-off one.
     this.previewQuiet = 0;
     this.updatePreview();
     this.paint(true);
-    if (result.error) {
-      this.message('err', `tmux attach failed: ${getErrorMessage(result.error)}`);
+    const reason = tmuxAttachFailure(result);
+    if (reason) {
+      this.message('err', `tmux attach failed: ${reason}`);
+      this.paint();
       return;
     }
     this.notice(`detached from ${rowLabel(row.session)} · it keeps running`);
@@ -2400,7 +2437,8 @@ class TuiApp {
       this.message('warn', 'starting a session needs the server; only attach works while it is down');
       return;
     }
-    this.picker = { stage: 'case', all: [] };
+    const picker: PickerRuntime = { stage: 'case', all: [] };
+    this.picker = picker;
     this.model.setPicker({ title: 'New session', items: [], index: -1, filter: '', hint: 'loading cases…' });
     this.paint();
 
@@ -2413,6 +2451,7 @@ class TuiApp {
         ...(entry.location && entry.location !== 'local' ? { detail: entry.location } : {}),
       }));
     } catch (error) {
+      if (this.exiting || this.picker !== picker) return;
       this.picker = null;
       this.message('err', `could not list cases: ${getErrorMessage(error)}`);
       this.paint();
@@ -2421,8 +2460,8 @@ class TuiApp {
 
     // The picker can be gone already: fetching cases takes a round trip and esc
     // works throughout it.
-    if (!this.picker || this.picker.stage !== 'case') return;
-    this.picker.all = items;
+    if (this.exiting || this.picker !== picker) return;
+    picker.all = items;
     this.showPicker('Pick a case', items.length > 0 ? 'which case should the session run in?' : 'no cases found');
     this.paint();
   }
@@ -2589,6 +2628,7 @@ class TuiApp {
   private quit(code: number): void {
     if (this.exiting) return;
     this.exiting = true;
+    this.paneWait.abort();
     for (const timer of [this.escTimer, this.resyncTimer, this.searchTimer, this.noticeTimer, this.previewTimer]) {
       if (timer) clearTimeout(timer);
     }
@@ -2750,18 +2790,19 @@ export function attachTargetError(
   target: number | string
 ): string {
   const list = palette.info('codeman tui --list');
+  const label = stripStyles(String(target));
   switch (resolved.kind) {
     case 'ambiguous':
       return (
-        `${palette.err(`${resolved.positions.length} live sessions are named ${target} (${resolved.positions.join(', ')} in the list)`)}\n` +
+        `${palette.err(`${resolved.positions.length} live sessions are named ${label} (${resolved.positions.join(', ')} in the list)`)}\n` +
         `Attach by number instead: ${palette.info(`codeman tui ${resolved.positions[0]}`)}, or run ${list}.\n`
       );
     case 'finished':
-      return `${palette.err(`there is no live session named ${target}, only a finished one`)}\nRun ${list} to see the live ones.\n`;
+      return `${palette.err(`there is no live session named ${label}, only a finished one`)}\nRun ${list} to see the live ones.\n`;
     case 'none':
       return typeof target === 'number' || /^\d+$/.test(target)
-        ? `${palette.err(`there is no session ${target}`)}\nRun ${list} to see the numbers.\n`
-        : `${palette.err(`there is no session named ${target}`)}\nNames match exactly. Run ${list} and attach by number instead.\n`;
+        ? `${palette.err(`there is no session ${label}`)}\nRun ${list} to see the numbers.\n`
+        : `${palette.err(`there is no session named ${label}`)}\nNames match exactly. Run ${list} and attach by number instead.\n`;
   }
 }
 
@@ -2812,11 +2853,9 @@ export async function runTuiAttach(target: number | string, options: TuiRunOptio
     if (handoff) stdout.write(`${palette.muted(`${handoff.chord} detaches and leaves the session running.`)}\n`);
     const result = spawnSync(plan.file, plan.args, { stdio: 'inherit' });
     await handoff?.restore();
-    if (result.error) {
-      process.stderr.write(`${palette.err(getErrorMessage(result.error))}\n`);
-      return 1;
-    }
-    return result.status ?? 0;
+    const reason = tmuxAttachFailure(result);
+    if (reason) process.stderr.write(`${palette.err(`tmux attach failed: ${reason}`)}\n`);
+    return result.status ?? 1;
   } finally {
     client.close();
   }
