@@ -33,6 +33,7 @@ import fastifyCookie from '@fastify/cookie';
 import fastifyStatic from '@fastify/static';
 import fastifyWebsocket from '@fastify/websocket';
 import fastifyMultipart from '@fastify/multipart';
+import { documentVersionStore } from '../document-version-store.js';
 import { pasteImageDirInUseByOtherSession, startPasteImageGc, uploadDirs } from './paste-image-gc.js';
 import { CLEAN_EXIT_CLOSE_REASON, shouldCloseCleanlyExitedSession } from '../pane-exit-sweep.js';
 import { findLiveWorktree, type OutsideWorktreeOptions } from '../live-worktree.js';
@@ -2033,6 +2034,8 @@ export class WebServer extends EventEmitter {
         if (this.store.demoteOrRemoveSession(sessionId) !== 'preserved') this.forgetEditHistory(sessionId);
       }
     }
+
+    documentVersionStore.clearSession(sessionId);
 
     // Release anything blocked on this session, in the documented order: 'exit'
     // first so an until=exit caller gets its signal, then cancelAll so everyone
@@ -4298,6 +4301,7 @@ export class WebServer extends EventEmitter {
     const session = this.sessions.get(sessionId);
     if (!session) return;
     this.sessions.delete(sessionId);
+    documentVersionStore.clearSession(sessionId);
 
     // --- the inverse of setupSessionListeners(), in reverse order ---
     // Listeners first: while they are attached, one of them can still reach a

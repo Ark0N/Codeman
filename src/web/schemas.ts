@@ -228,6 +228,17 @@ export const FileWriteSchema = z
   })
   .strict();
 
+export const DocumentVersionsQuerySchema = FileWriteSchema.pick({ path: true });
+const documentVersionId = z.string().regex(/^v[1-9][0-9]{0,15}$/);
+export const DocumentDiffQuerySchema = DocumentVersionsQuerySchema.extend({
+  from: documentVersionId.optional(),
+  to: documentVersionId.optional(),
+});
+export const DocumentRollbackSchema = DocumentVersionsQuerySchema.extend({
+  versionId: documentVersionId,
+  currentVersionId: documentVersionId.optional(),
+});
+
 /**
  * Body validation for `POST /api/sessions/:id/html-view` (render a local HTML file
  * as a sandboxed page). `path` is absolute or relative to the session workspace;
@@ -1779,6 +1790,7 @@ export const SettingsUpdateSchema = z
      * routes answer 403 and the panel draws neither the pencil nor the +.
      */
     filesPanelManageEnabled: z.boolean().optional(),
+    documentHistoryEnabled: z.boolean().optional(),
     /**
      * Read My Mind predictor model override. Empty/absent = the AI-checker
      * default (opus: prediction quality is the product and it runs only on an

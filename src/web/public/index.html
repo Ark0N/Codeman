@@ -703,6 +703,7 @@
             <button class="btn-icon-sm" id="filePreviewReadingBtn" onclick="app.toggleFilePreviewReadingView()" title="Reading view" aria-label="Reading view" aria-pressed="false" hidden><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 4h6a4 4 0 0 1 4 4v13a3 3 0 0 0-3-3H2z"/><path d="M22 4h-6a4 4 0 0 0-4 4v13a3 3 0 0 1 3-3h7z"/></svg></button>
             <button class="btn-icon-sm" id="filePreviewLinesBtn" onclick="app.toggleFilePreviewLines()" title="Line numbers" aria-label="Line numbers" aria-pressed="false" hidden><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="10" y1="6" x2="21" y2="6"/><line x1="10" y1="12" x2="21" y2="12"/><line x1="10" y1="18" x2="21" y2="18"/><path d="M4 6h1v4"/><path d="M4 10h2"/><path d="M6 18H4c0-1 2-2 2-3s-1-1.5-2-1"/></svg></button>
             <button class="btn-icon-sm" id="filePreviewWrapBtn" onclick="app.toggleFilePreviewWrap()" title="Wrap lines" aria-label="Wrap lines" aria-pressed="true" hidden><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="3" y1="6" x2="21" y2="6"/><path d="M3 12h15a3 3 0 1 1 0 6h-4"/><polyline points="16 16 14 18 16 20"/><line x1="3" y1="18" x2="10" y2="18"/></svg></button>
+            <button type="button" class="btn-icon-sm file-preview-pill" id="filePreviewDocumentHistoryBtn" onclick="app.toggleFilePreviewDocumentHistory()" aria-controls="filePreviewDocumentHistory" aria-expanded="false" hidden>History</button>
             <button class="btn-icon-sm file-preview-edit-btn" id="filePreviewEditBtn" onclick="app.enterFilePreviewEdit()" title="Edit file" aria-label="Edit file" hidden><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5z"/></svg></button>
             <button class="btn-icon-sm" onclick="app.copyFilePreviewContent()" title="Copy content">&#x2398;</button>
             <button class="btn-icon-sm" id="filePreviewDetachBtn" onclick="app.detachFilePreview()" title="Open in new tab" aria-label="Open in new tab" hidden><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg></button>
@@ -718,6 +719,16 @@
           </nav>
           <div class="file-preview-body" id="filePreviewBody"></div>
         </div>
+        <section class="file-preview-document-history" id="filePreviewDocumentHistory" aria-label="Document history" hidden>
+          <div class="file-preview-document-history-controls">
+            <label for="filePreviewVersion">Version</label>
+            <select id="filePreviewVersion" onchange="app.selectFilePreviewVersion()" data-i18n-skip disabled></select>
+            <button type="button" class="file-preview-editbar-btn" id="filePreviewDiffBtn" onclick="app.compareFilePreviewVersion()" disabled>Compare with current</button>
+            <button type="button" class="file-preview-editbar-btn" id="filePreviewRestoreBtn" onclick="app.restoreFilePreviewVersion()" hidden disabled>Restore version</button>
+          </div>
+          <div id="filePreviewDocumentHistoryStatus" role="status"></div>
+          <pre id="filePreviewDiff" class="file-preview-diff" aria-labelledby="filePreviewDiffBtn" data-i18n-skip hidden></pre>
+        </section>
         <div class="file-preview-editbar" id="filePreviewEditBar" hidden>
           <span class="file-preview-dirty" id="filePreviewDirty" hidden>Unsaved changes</span>
           <span class="file-preview-editbar-spacer"></span>
@@ -2379,6 +2390,13 @@
                       <span class="set-row-desc">Adds an upload button to the Files panel header and to each folder row. Each picked image or document is saved under its own name in the chosen folder of the session's workspace, never over an existing file. Off by default; while off the upload is refused for every request.</span>
                     </div>
                     <label class="switch switch-sm"><input type="checkbox" id="appSettingsFilesPanelUpload"><span class="slider"></span></label>
+                  </div>
+                  <div class="set-row" data-search="file preview document history versions diff restore rollback">
+                    <div class="set-row-text">
+                      <span class="set-row-label">Document history</span>
+                      <span class="set-row-desc">Experimental. Keep temporary versions of text files opened in File Preview. Compare versions and restore earlier text. Off by default.</span>
+                    </div>
+                    <label class="switch switch-sm"><input type="checkbox" id="appSettingsDocumentHistory" aria-label="Document history"><span class="slider"></span></label>
                   </div>
                 </div>
               </div>

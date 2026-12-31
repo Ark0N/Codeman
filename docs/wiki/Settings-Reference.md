@@ -169,6 +169,11 @@ puts the pencil on each row and the + on each folder row and in the panel header
 not drawn and `POST /api/sessions/:id/files/rename` and `/files/mkdir` answer `403 FORBIDDEN`
 naming the setting (`filesPanelManageEnabled`). Delete is not affected.
 
+**Document history** (`documentHistoryEnabled`, under **Files panel**, synced,
+off by default) enables temporary revisions, comparison and restore in File
+Preview. **Restore version** also requires **Rename and new folder in the Files
+panel**. [Working With Files](Working-With-Files#document-history)
+
 **Upload in the Files panel** (under **Files panel**, synced, off by default) adds an upload
 arrow to the Files panel header and to each folder row. Each picked image or document is saved
 under its own name in that folder of the session's workspace, never over an existing file.

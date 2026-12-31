@@ -506,6 +506,35 @@ The general rule: **any new endpoint that turns a caller-supplied `sessionId` in
 
 Tests: `test/file-editing-policy.test.ts` (pure policy), `test/routes/file-write-routes.test.ts` (deliberately **unmocked fs** against a real temp workspace — symlink/TOCTOU/mode behavior must be exercised for real).
 
+### File Preview document history
+
+`documentHistoryEnabled` is a synced opt-in. The three experimental document
+routes apply the saved setting before looking up a session and use
+`findSessionOrFail(ctx, id, req)` before inspecting its files. The text preview
+advertises history only after a full eligible snapshot under the same setting.
+The visible preview polls the version list and drops its timer and stale
+responses when the file changes, edit mode opens, or the preview closes.
+Diff segments enter the DOM as text nodes and retain their original whitespace.
+
+The store keys by session and confined real path. It keeps at most 50 versions
+and 16 MiB of UTF-8 text per document, 512 KiB per snapshot, and 1,000 versions
+and 64 MiB across the server. It evicts oldest per-file versions and least
+recently used histories under global pressure. IDs stay unique after eviction
+without retaining evicted paths. Closing or detaching a session drops its
+snapshots. In-flight reads check that their session is still registered before
+recording. Snapshots stay in memory.
+
+The diff tokenizes at most 64,000 UTF-16 code units per side. Each longest
+common subsequence table has at most 250,000 cells (500,000 bytes). If words
+exceed the cell budget, it tries lines. If lines or the character count exceed
+their budgets, it returns a whole replacement while preserving both texts.
+
+Rollback also checks `filesPanelManageEnabled`. History uses the Files panel's
+bounded workspace resolution, protected paths and directory guards, and
+rejects symlinks below the workspace root. Restore revalidates the target
+before the editor's atomic replacement and writes the captured UTF-8 bytes
+directly, preserving line endings.
+
 ### Files panel delete
 
 **Files panel delete** (salvaged from contributor PR #529, which was closed; its upload half was dropped because `.codeman-uploads/` and the Attach button already cover it): a × on each file row of the Files panel, tree and search results alike, backed by `DELETE /api/sessions/:id/files?path=` in `file-routes.ts`. It removes ONE regular file and is the only file surface that deletes, so it takes the edit route's confinement whole and adds a rule of its own.

@@ -131,6 +131,9 @@ describe('multi-user auth refusal stops before route handlers', () => {
   it.each([
     ['GET', '/api/sessions'],
     ['GET', '/api/sessions/x/files'],
+    ['GET', '/api/sessions/x/documents/versions?path=draft.md'],
+    ['GET', '/api/sessions/x/documents/diff?path=draft.md'],
+    ['POST', '/api/sessions/x/documents/rollback'],
     ['GET', '/webview/x'],
     ['DELETE', '/api/sessions/x'],
     ['POST', '/api/sessions/x/interactive'],

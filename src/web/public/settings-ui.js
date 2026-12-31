@@ -549,6 +549,7 @@ Object.assign(CodemanApp.prototype, {
     // Files panel rename + new folder: synced, default ON (absent = on, as the server reads it).
     document.getElementById('appSettingsFilesPanelManage').checked = settings.filesPanelManageEnabled !== false;
     document.getElementById('appSettingsFilesPanelUpload').checked = settings.filesPanelUploadEnabled === true;
+    document.getElementById('appSettingsDocumentHistory').checked = settings.documentHistoryEnabled === true;
     // Experimental retitle session route + tab menu item: synced, default OFF.
     document.getElementById('appSettingsRetitleSession').checked = settings.retitleSessionEnabled === true;
     // Custom Model Endpoint Profiles: synced, default OFF. The toggle governs both
@@ -3260,6 +3261,7 @@ Object.assign(CodemanApp.prototype, {
       agentInboxPersistEnabled: document.getElementById('appSettingsAgentInboxPersist').checked,
       agentCoordinationEnabled: document.getElementById('appSettingsAgentCoordination').checked,
       filesPanelUploadEnabled: document.getElementById('appSettingsFilesPanelUpload').checked,
+      documentHistoryEnabled: document.getElementById('appSettingsDocumentHistory').checked,
       filesPanelManageEnabled: document.getElementById('appSettingsFilesPanelManage').checked,
       retitleSessionEnabled: document.getElementById('appSettingsRetitleSession').checked,
       readMyMindEnabled: document.getElementById('appSettingsReadMyMind').checked,
@@ -3735,6 +3737,7 @@ Object.assign(CodemanApp.prototype, {
 
     // Only when the settings PUT landed: after a 400 or a dropped connection the server still has the
     // old flags, and a webhook-only failure still saved the rest, so this runs ahead of that branch.
+    if (serverSaved) this._applyFilePreviewHistorySettings?.(settings);
     if (keepOpen && serverSaved) this._refreshSettingsAfterApply(settings);
 
     // A failed settings PUT keeps the modal open too, with the form as the user left it.
@@ -5439,7 +5442,9 @@ Object.assign(CodemanApp.prototype, {
         // installs that had saved `false` (agent-skill-default-migration.ts).
         if (!('agentSkillEnabled' in appSettings)) delete merged.agentSkillEnabled;
         if (!('customLinkSchemes' in appSettings)) delete merged.customLinkSchemes;
+        if (!('documentHistoryEnabled' in appSettings)) delete merged.documentHistoryEnabled;
         this.saveAppSettingsToStorage(merged);
+        this._applyFilePreviewHistorySettings?.(merged);
         this._applyServerCaseSettings?.(settings);
 
         // Apply notification prefs from server if present (only if localStorage has none)

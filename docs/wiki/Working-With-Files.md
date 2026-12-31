@@ -138,6 +138,22 @@ convenient:
   server reads through its group stays readable. `.npmrc`, `credentials.json`, anything under
   `.ssh/` and Codeman's own `~/.codeman/.env` stay read-only here.
 
+## Document history
+
+Turn on **App Settings > Files panel > Document history**, save, then open a
+local workspace text, Markdown or source file in File Preview. **History**
+lists older revisions. Pick a version and choose **Compare with current** to
+see added and removed text. **Restore version** replaces the file with the
+selected revision after you confirm. Restore is available when **Rename and
+new folder in the Files panel** is on.
+
+The preview captures the full file up to 512 KiB, even when the displayed text
+is shortened. While the preview is visible, it samples the file every three
+seconds. Changes between samples may be missed. Each file keeps up to 50
+revisions per session within the memory budget. Closing the session or
+restarting the server clears its history. The feature works with supported
+UTF-8 workspace files accessed by path. Protected paths and symlinks are refused.
+
 ## Attachments
 
 Attachments are live references to files **outside** the session's workspace: a spec on your
