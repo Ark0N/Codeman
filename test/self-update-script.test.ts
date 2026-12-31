@@ -96,13 +96,18 @@ beforeEach(() => {
   git(seed, 'init', '--initial-branch=local');
   for (const release of [oldVersion, newVersion]) {
     writeFileSync(join(seed, 'release'), release + '\n');
+    writeFileSync(join(seed, 'package.json'), JSON.stringify({ version: release }));
     writeFileSync(join(seed, 'package-lock.json'), JSON.stringify({ version: release }));
     writeFileSync(join(seed, '.gitignore'), '/dist/\n/node_modules/\n');
     if (release === newVersion) {
       writeFileSync(join(seed, 'new-in-release.txt'), 'release content\n');
-      git(seed, 'add', 'new-in-release.txt');
+      // Make the release index exceed the 1 KiB limit used by the checkout test.
+      const indexFixture = join(seed, 'index-fixture');
+      mkdirSync(indexFixture);
+      for (let i = 0; i < 24; i++) writeFileSync(join(indexFixture, `file-${i}`), '');
+      git(seed, 'add', 'new-in-release.txt', 'index-fixture');
     }
-    git(seed, 'add', '.gitignore', 'release', 'package-lock.json');
+    git(seed, 'add', '.gitignore', 'release', 'package.json', 'package-lock.json');
     git(seed, 'commit', '-m', `Fixture release ${release}`);
     git(seed, 'tag', `codeman@${release}`);
     if (release === oldVersion) fixture.previousSha = git(seed, 'rev-parse', 'HEAD');
@@ -149,6 +154,13 @@ case "$1" in
     printf 'git:checkout:%s\\n' "$last" >> "$TRACE"
     if [[ "$FAIL_AT" == checkout && "$last" == *"@$NEW_VERSION" ]]; then exit 1; fi
     if [[ "$FAIL_AT" == restore-checkout && "$last" == "$PREVIOUS_SHA" ]]; then exit 1; fi
+    if [[ "$FAIL_AT" == index-write && "$last" == "refs/tags/codeman@$NEW_VERSION" ]]; then
+      # Limit only the release checkout. Small working files fit, but the index
+      # write returns EFBIG. Ignoring SIGXFSZ lets Git report the write failure.
+      if ( trap '' XFSZ; ulimit -f 1 && exec "$REAL_GIT" "$@" ); then exit 0; fi
+      printf 'checkout:index-write:%s:%s\\n' "$("$REAL_GIT" rev-parse --verify HEAD)" "$(cat package.json)" >> "$TRACE"
+      exit 1
+    fi
     ;;
   rev-parse|status|symbolic-ref) ;;
   *) exit 95 ;;
@@ -195,6 +207,7 @@ esac
     `
 [[ "$#" == 2 && "$1" == -e && -n "\${PHASE:-}" && "$STATUS_FILE" == "$CODEMAN_DATA_DIR/update-status.json" ]] || exit 95
 printf 'status:%s\\n' "$PHASE" >> "$TRACE"
+if [[ "$PHASE" == stashing ]]; then printf 'message:stashing:%s\\n' "$MESSAGE" >> "$TRACE"; fi
 [[ "$FAIL_AT:$PHASE" != marker:restarting ]] || exit 1
 if [[ "$SUPERVISOR:$PHASE" == docker-compose:restarting ]]; then
   [[ -s "$HOME/.codeman/docker-build-source.json" ]] || exit 95
@@ -375,6 +388,7 @@ it('fetches, checks out, installs, builds, then requests restart with a durable 
   expect(currentStatus()).toMatchObject({
     updateId,
     phase: 'restarting',
+    message: 'Restarting Codeman\u2026',
     fromVersion: oldVersion,
     toVersion: newVersion,
     toTag: tag,
@@ -515,6 +529,7 @@ function editCheckout() {
 it.each([true, false])('keeps tracked and untracked work in the reported stash (stash flag %s)', (stashFlag) => {
   editCheckout();
   expect(run({ extra: stashFlag ? ['--stash'] : [] })).toBe(0);
+  expect(readTrace()).toContain('message:stashing:Stashing local changes\u2026');
   expectApplication(newVersion);
   expect(currentStatus().stashRef).toBe(`codeman-pre-update-${updateId}`);
   expect(git(fixture.repo, 'stash', 'list')).toContain(`codeman-pre-update-${updateId}`);
@@ -635,6 +650,82 @@ it('preserves an edit made while fetching if checkout would overwrite it', () =>
   expect(readFileSync(join(fixture.repo, 'release'), 'utf8')).toBe('late edit\n');
   expectApplication(oldVersion);
   expect(currentStatus()).toMatchObject({ phase: 'failed', error: expect.stringMatching(/^git checkout: .*release/s) });
+  expect(readTrace().filter((entry) => /^(git:stash|git:checkout:|npm:)/.test(entry))).toEqual([
+    `git:checkout:refs/tags/${tag}`,
+  ]);
+});
+
+it.each([false, true])('rolls back a partial checkout after an index write failure (prior stash: %s)', (priorStash) => {
+  if (priorStash) editCheckout();
+  const oldPackage = JSON.stringify({ version: oldVersion });
+  const newPackage = JSON.stringify({ version: newVersion });
+  const rollbackStash = `codeman-failed-update-${updateId}`;
+  const preUpdateStash = `codeman-pre-update-${updateId}`;
+
+  expect(run({ failAt: 'index-write' })).toBe(1);
+
+  const trace = readTrace();
+  expect(trace).toContain(`checkout:index-write:${fixture.previousSha}:${newPackage}`);
+  expect(readFileSync(fixture.log, 'utf8')).toMatch(/index\.lock.*File too large|unable to write new index file/i);
+  expect(git(fixture.repo, 'rev-parse', 'HEAD')).toBe(fixture.previousSha);
+  expect(readFileSync(join(fixture.repo, 'package.json'), 'utf8')).toBe(oldPackage);
+  expect(git(fixture.repo, 'status', '--porcelain', '--untracked-files=no')).toBe('');
+  expect(git(fixture.repo, 'stash', 'list', '--format=%s')).toEqual(
+    priorStash ? `On local: ${rollbackStash}\nOn local: ${preUpdateStash}` : `On local: ${rollbackStash}`
+  );
+  expect(git(fixture.repo, 'show', 'stash@{0}:package.json')).toBe(newPackage);
+  expect(trace.filter((entry) => /^(git:stash|git:checkout:|npm:)/.test(entry))).toEqual([
+    ...(priorStash ? ['git:stash'] : []),
+    `git:checkout:refs/tags/${tag}`,
+    'git:stash',
+    `git:checkout:${fixture.previousSha}`,
+    `npm:install:${oldVersion}`,
+    `npm:build:${oldVersion}`,
+  ]);
+  expectApplication(oldVersion);
+  expect(currentStatus()).toMatchObject({
+    phase: 'failed',
+    message: `Could not check out ${tag} - rolled back to the previous version`,
+    error: expect.stringContaining(
+      priorStash ? `${rollbackStash}, above ${preUpdateStash} in the stash stack` : rollbackStash
+    ),
+    stashRef: priorStash ? preUpdateStash : null,
+  });
+  expect(trace).not.toContain('status:restarting');
+});
+
+it.each([false, true])('handles a failed post-checkout hook (fails during rollback: %s)', (alwaysFails) => {
+  writeFileSync(
+    join(fixture.repo, '.git/hooks/post-checkout'),
+    `#!/bin/bash
+printf 'hook:post-checkout:%s:%s\\n' "$2" "$(cat package.json)" >> "$TRACE"
+[[ "$2" != "${fixture.targetSha}" && "$FAIL_AT" != post-checkout ]]
+`,
+    { mode: 0o755 }
+  );
+
+  expect(run({ failAt: alwaysFails ? 'post-checkout' : '' })).toBe(1);
+
+  const oldPackage = JSON.stringify({ version: oldVersion });
+  const newPackage = JSON.stringify({ version: newVersion });
+  const trace = readTrace();
+  expect(trace).toContain(`hook:post-checkout:${fixture.targetSha}:${newPackage}`);
+  expect(trace).toContain(`hook:post-checkout:${fixture.previousSha}:${oldPackage}`);
+  expect(git(fixture.repo, 'rev-parse', 'HEAD')).toBe(fixture.previousSha);
+  expect(readFileSync(join(fixture.repo, 'package.json'), 'utf8')).toBe(oldPackage);
+  expect(git(fixture.repo, 'status', '--porcelain')).toBe('');
+  expect(git(fixture.repo, 'stash', 'list')).toBe('');
+  expect(trace.filter((entry) => entry.startsWith('npm:'))).toEqual(
+    alwaysFails ? [] : [`npm:install:${oldVersion}`, `npm:build:${oldVersion}`]
+  );
+  expectApplication(oldVersion);
+  expect(currentStatus()).toMatchObject({
+    phase: 'failed',
+    message: `Could not check out ${tag} - ${alwaysFails ? 'rollback failed' : 'rolled back to the previous version'}`,
+    error: alwaysFails ? 'Could not check out the previous commit' : `Could not check out ${tag}`,
+    stashRef: null,
+  });
+  expect(trace).not.toContain('status:restarting');
 });
 
 it('preserves an ignored local file that the release would overwrite', () => {

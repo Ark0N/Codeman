@@ -160,14 +160,16 @@ fail() {
 # Restore the previous commit + working build so the still-running server keeps
 # serving good code. We do NOT restart on failure.
 rollback_and_fail() {
-  local msg="$1"
+  local msg="$1" stash_first="${2:-0}"
   local rollback_stash="codeman-failed-update-$UPDATE_ID"
   local stash_before stash_after stash_details="" stash_result=0
   local install_failed=0 build_failed=0
   echo "[self-update] $msg - rolling back to $PREV_SHA"
   # The install and the build can change tracked files (the lockfile). Set those
   # changes aside rather than discard them: some may be an edit made meanwhile.
-  if ! git checkout --detach "$PREV_SHA"; then
+  # A partial checkout can leave new files with the old HEAD. Checking out that
+  # same HEAD would keep those files, so save tracked changes first in that case.
+  if [[ "$stash_first" == 1 ]] || ! git checkout --detach "$PREV_SHA"; then
     stash_before=$(git rev-parse --verify --quiet refs/stash) || true
     git stash push -m "$rollback_stash" || stash_result=$?
     # A successful stash command can be a no-op when there are no tracked edits.
@@ -205,7 +207,7 @@ fi
 cd -- "$REPO" || fail "Install directory not found" "cd $REPO"
 PREV_SHA=$(git rev-parse --verify HEAD) || fail "Could not identify the installed commit" "$REPO"
 
-write_status "preparing" "Preparing update to v$TO_VERSION..." || fail "Could not record update status" "preparing"
+write_status "preparing" "Preparing update to v$TO_VERSION…" || fail "Could not record update status" "preparing"
 
 # 1) Stash local changes (left for the user to pop — never auto-popped).
 # Compose installs can keep untracked app data inside the checkout.
@@ -215,7 +217,7 @@ if [[ "$SUPERVISOR" == "docker-compose" ]]; then
 fi
 DIRTY=$(git status --porcelain --untracked-files="$UNTRACKED_FILES") || fail "Could not inspect local changes" "git status"
 if [[ -n "$DIRTY" ]]; then
-  write_status "stashing" "Stashing local changes..."
+  write_status "stashing" "Stashing local changes…"
   STASH_MSG="codeman-pre-update-$UPDATE_ID"
   if [[ "$SUPERVISOR" == "docker-compose" ]]; then
     git stash push -m "$STASH_MSG" || fail "Could not save local changes" "git stash"
@@ -234,8 +236,18 @@ git fetch --tags --force origin "refs/tags/$TAG:refs/tags/$TAG" 2>/dev/null \
 
 # 3) Check out the release tag (detached HEAD at the release).
 write_status "checkout" "Checking out $TAG…"
-CHECKOUT_OUTPUT=$(git checkout --detach --no-overwrite-ignore "refs/tags/$TAG" 2>&1) \
-  || fail "Could not check out $TAG" "git checkout: ${CHECKOUT_OUTPUT:0:500}"
+PRE_CHECKOUT_HEAD=$(git rev-parse --verify HEAD) || fail "Could not identify the commit before checkout" "git rev-parse HEAD"
+PRE_CHECKOUT_STATUS=$(git status --porcelain --untracked-files=no) \
+  || fail "Could not inspect tracked changes before checkout" "git status"
+if ! CHECKOUT_OUTPUT=$(git checkout --detach --no-overwrite-ignore "refs/tags/$TAG" 2>&1); then
+  if POST_CHECKOUT_HEAD=$(git rev-parse --verify HEAD) \
+    && POST_CHECKOUT_STATUS=$(git status --porcelain --untracked-files=no) \
+    && [[ "$POST_CHECKOUT_HEAD" == "$PRE_CHECKOUT_HEAD" && "$POST_CHECKOUT_STATUS" == "$PRE_CHECKOUT_STATUS" ]]; then
+    fail "Could not check out $TAG" "git checkout: ${CHECKOUT_OUTPUT:0:500}"
+  fi
+  echo "[self-update] git checkout: $CHECKOUT_OUTPUT"
+  rollback_and_fail "Could not check out $TAG" 1
+fi
 
 # 4) Install dependencies (heartbeat keeps the UI live during this slow step).
 # --include=dev: tsc and esbuild are devDependencies, and the Compose image sets
@@ -273,7 +285,7 @@ fi
 #    marker FIRST so the freshly-booted server can reconcile it deterministically.
 echo "[self-update] build OK, restarting via $SUPERVISOR"
 if [[ "$SUPERVISOR" != "docker-compose" || "$RESTART_BY_EXIT" == "1" ]]; then
-  write_status "restarting" "Restarting Codeman..." || fail "Build succeeded but could not record restart status" "restarting"
+  write_status "restarting" "Restarting Codeman…" || fail "Build succeeded but could not record restart status" "restarting"
 fi
 
 case "$SUPERVISOR" in
