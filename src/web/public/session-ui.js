@@ -1496,28 +1496,23 @@ Object.assign(CodemanApp.prototype, {
     document.getElementById('runModeMenu')?.classList.remove('active');
 
     const previousRunMode = this._runMode;
-    const before = this.activeSessionId;
     const tabCountEl = document.getElementById('tabCount');
     const prevTabCount = tabCountEl?.value;
+    let sessionId;
     this._runMode = mode;
     if (tabCountEl) tabCountEl.value = '1';
     try {
-      await this.run();
+      sessionId = await this.run();
     } finally {
       this._runMode = previousRunMode;
       if (tabCountEl && prevTabCount !== undefined) tabCountEl.value = prevTabCount;
     }
 
-    // run() reports its own errors via toast. Every run*() function handles its
-    // own failure internally and returns normally rather than throwing or
-    // leaving activeSessionId null, so a declined/failed launch (missing CLI, a
-    // caught exception, isBusy on the session the launch would have targeted)
-    // falls through to here with the PREVIOUSLY active session still active.
-    // Requiring the id to have actually changed — not just to be non-null — is
-    // what stops that case from silently re-pointing and restarting whatever
-    // session the user was already looking at.
-    const sessionId = this.activeSessionId;
-    if (!sessionId || sessionId === before) return;
+    // run() reports its own errors via toast and returns the id of the session it
+    // created, nothing when it created none. Never activeSessionId here: the user
+    // may have picked another session meanwhile, and that one would be re-pointed
+    // and restarted.
+    if (!sessionId) return;
 
     // Claude just launched on the NATIVE backend and is about to be restarted onto
     // the endpoint — without something saying so, that native boot (which can talk
@@ -2283,7 +2278,7 @@ Object.assign(CodemanApp.prototype, {
           this._reloadCasesAfterRun();
         }
         this.terminal.focus();
-        return;
+        return remoteIds[0];
       }
 
       let firstSessionId = null;
@@ -2363,6 +2358,7 @@ Object.assign(CodemanApp.prototype, {
       }
 
       this.terminal.focus();
+      return firstSessionId;
     } catch (err) {
       this._reportSessionLaunchError(ownsLaunchTerminal, err.message);
     }
