@@ -185,13 +185,18 @@ export function registerAdminRoutes(
   app.post('/api/admin/users/:username/logout', async (req, reply) => {
     if (!gate(req, reply)) return;
     const { username } = req.params as { username: string };
-    const revoked = revokeUserSessions(ctx.authSessions, username);
     // Web-tab proxy capabilities are a second credential the cookie purge does not
     // touch; a forced logout that left them alive would not be a logout.
     const revokedWebviews = webviewCapabilities.revokeOwner(normalizeUsername(username));
     const revokedHtmlViews = htmlViewCapabilities.revokeOwner(normalizeUsername(username));
-    audit(req, 'user.logout', username, { revoked, revokedWebviews, revokedHtmlViews });
-    return { success: true, data: { revoked } };
+    try {
+      const revoked = revokeUserSessions(ctx.authSessions, username);
+      audit(req, 'user.logout', username, { revoked, revokedWebviews, revokedHtmlViews });
+      return { success: true, data: { revoked } };
+    } catch (err) {
+      audit(req, 'user.logout', username, { persisted: false, revokedWebviews, revokedHtmlViews });
+      return storeError(reply, err);
+    }
   });
 
   app.delete('/api/admin/users/:username', async (req, reply) => {

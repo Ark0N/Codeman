@@ -221,6 +221,7 @@ export function registerWsRoutes(
           if (holdsDesktopClaim) session.noteDesktopActivity();
           // Browser keystrokes are the user's own, so they may name the tab.
           delivered = session.write(msg.d, { fromUser: true });
+          if (delivered && authToken) authSessions?.touch(authToken);
           // A session whose PTY is gone swallows the write. ACKing anyway told
           // the client to drop the frame from its durable queue and left the seq
           // burnt, so the retry that reliable delivery exists for was rejected as

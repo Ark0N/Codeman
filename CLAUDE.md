@@ -342,7 +342,7 @@ One module per domain in `src/web/routes/` (plus a barrel; `ls src/web/routes/` 
 
 `auth-sessions.json` is the private browser sign-in store (mode `0600`, under
 `dataPath()`). Active cookies survive a web restart with the same credentials.
-The experimental `codeman auth list` and `codeman auth revoke [id]` commands use
+The experimental `codeman auth list` and `codeman auth revoke <id> | --user <name> | --all` commands use
 the same data directory as the server. The API and CLI show opaque session IDs.
 See [session cookies](docs/security-architecture.md#session-cookies).
 

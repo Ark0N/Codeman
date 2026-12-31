@@ -2608,44 +2608,6 @@ html[data-header-stats] .header-system-stats .stat-item[hidden] {
   font-size: 11px;
 }
 
-.tunnel-panel-session {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 6px 8px;
-  background: var(--bg-input);
-  border-radius: 4px;
-  margin-bottom: 4px;
-  font-size: 11px;
-  color: var(--text-dim);
-}
-
-.tunnel-panel-session-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: #22c55e;
-  flex-shrink: 0;
-}
-
-.tunnel-panel-session-info {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.tunnel-panel-session-method {
-  font-size: 10px;
-  padding: 1px 5px;
-  border-radius: 3px;
-  background: var(--bg-hover);
-  color: var(--text-muted);
-  text-transform: uppercase;
-  flex-shrink: 0;
-}
-
 .tunnel-panel-actions {
   display: flex;
   gap: 6px;

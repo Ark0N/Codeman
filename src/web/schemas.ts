@@ -2328,7 +2328,7 @@ export const SessionOrderUpdateSchema = z.object({
 
 /** POST /api/auth/revoke */
 export const RevokeSessionSchema = z
-  .strictObject({
+  .object({
     sessionToken: z.string().min(1).max(200).optional(),
     sessionId: AuthSessionIdSchema.optional(),
     othersOnly: z.boolean().optional(),

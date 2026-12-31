@@ -162,7 +162,9 @@ context for the audit log. Tokens are **not** client‑signed — they're valida
 by presence in a server‑side map, so they cannot be forged offline.
 
 Active sign-ins are saved in the instance's `auth-sessions.json` (mode `0600`).
-They survive a restart with their saved idle expiry. A salted credential
+They survive a restart with their saved idle expiry. Open terminal WebSockets
+and event streams renew the server-side idle timeout and protect their sign-in
+from eviction at the 100-session cap. A salted credential
 fingerprint binds single-user sessions to the configured username and password.
 Multi-user cookies are bound to their account's password hash and salt. The
 server verifies the live account and role when accepting a cookie, so password
@@ -209,9 +211,8 @@ stale count; a correct password then clears its slot with the rest, and a
 failure is not counted a second time. A verify still in flight therefore holds a
 slot, even one carrying the right password, but identical credentials from the
 same IP that arrive during it share that verify, its slot and its outcome, and
-skip both gates: they add no guess and no scrypt work. So a browser replaying its
-cached login on many parallel requests after a restart (cookie sessions live in
-memory) is not refused by the slots its own password filled.
+skip both gates because they add no guess and no scrypt work. Saved browser
+sessions can authenticate after a restart without re-verifying the password.
 
 ---
 

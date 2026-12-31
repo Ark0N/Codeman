@@ -32,7 +32,7 @@ const FILE_NAME = 'auth-sessions.json';
 const FILE_MODE = 0o600;
 const TOUCH_FLUSH_MS = 60_000;
 const CONNECTION_CHECK_MS = 1_000;
-const LEGACY_LOCK_STALE_MS = 30_000;
+const LOCK_STALE_MS = 30_000;
 
 export const AuthSessionIdSchema = z.string().regex(/^[a-f0-9]{12}$/i);
 
@@ -124,18 +124,22 @@ function removeAbandonedLock(path: string): void {
     const lock = lstatSync(path);
     if (!lock.isDirectory()) {
       // Old releases used an empty regular file. unlink cannot remove a new directory lock.
-      if (lock.isFile() && Date.now() - lock.mtimeMs > LEGACY_LOCK_STALE_MS) unlinkSync(path);
+      if (lock.isFile() && Date.now() - lock.mtimeMs > LOCK_STALE_MS) unlinkSync(path);
       return;
     }
     const [owner] = readdirSync(path);
     if (owner) {
       const pid = Number(/^owner-(\d+)-/.exec(owner)?.[1]);
       if (!Number.isSafeInteger(pid) || pid <= 0) return;
-      try {
-        process.kill(pid, 0);
-        return;
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== 'ESRCH') return;
+      // Read the age after the owner name, in case the directory was replaced.
+      // Our synchronous writer cannot encounter its own lock unless the PID was reused.
+      if (pid !== process.pid && Date.now() - lstatSync(path).mtimeMs <= LOCK_STALE_MS) {
+        try {
+          process.kill(pid, 0);
+          return;
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== 'ESRCH') return;
+        }
       }
       // The unique owner name prevents a second reaper from removing a replacement lock.
       unlinkSync(path + '/' + owner);
@@ -308,15 +312,20 @@ export class PersistentAuthSessionStore extends StaleExpirationMap<string, AuthS
       }
     }
     this.signature = signature;
+    const restored = [...entries.values()]
+      .map((entry) => ({
+        ...entry,
+        lastAccessedAt: Math.max(entry.lastAccessedAt, touched.get(entry.digest)?.lastAccessedAt ?? 0),
+      }))
+      .filter(active)
+      .sort((a, b) => a.createdAt - b.createdAt);
+    let excess = restored.length - MAX_AUTH_SESSIONS;
     this.apply(
-      [...entries.values()]
-        .map((entry) => ({
-          ...entry,
-          lastAccessedAt: Math.max(entry.lastAccessedAt, touched.get(entry.digest)?.lastAccessedAt ?? 0),
-        }))
-        .filter(active)
-        .sort((a, b) => a.createdAt - b.createdAt)
-        .slice(-MAX_AUTH_SESSIONS)
+      restored.filter(({ digest }) => {
+        if (excess <= 0 || this.connections.has(digest)) return true;
+        excess--;
+        return false;
+      })
     );
     for (const [digest, pending] of this.pending) {
       if (pending?.localOnly && !super.getRemainingTtl(digest)) this.pending.delete(digest);
@@ -358,12 +367,14 @@ export class PersistentAuthSessionStore extends StaleExpirationMap<string, AuthS
         this.touchTimer = undefined;
       });
     } catch (error) {
-      if (strict) throw error;
       this.warn('save', error);
       this.refresh();
       const before = this.snapshot();
       const after = change(before);
-      if (!after) return;
+      if (!after) {
+        if (strict) throw error;
+        return;
+      }
       const previous = new Map(before.map((entry) => [entry.digest, entry]));
       for (const entry of after) {
         const old = previous.get(entry.digest);
@@ -381,6 +392,7 @@ export class PersistentAuthSessionStore extends StaleExpirationMap<string, AuthS
       }
       this.apply(after);
       this.scheduleFlush();
+      if (strict) throw error;
     }
   }
 
@@ -432,7 +444,12 @@ export class PersistentAuthSessionStore extends StaleExpirationMap<string, AuthS
 
   override touch(token: string): boolean {
     this.refresh();
-    const touched = super.touch(tokenDigest(token));
+    return this.touchDigest(tokenDigest(token));
+  }
+
+  private touchDigest(digest: string): boolean {
+    if (!super.getRemainingTtl(digest)) return false;
+    const touched = super.touch(digest);
     if (touched) this.scheduleFlush();
     return touched;
   }
@@ -452,8 +469,13 @@ export class PersistentAuthSessionStore extends StaleExpirationMap<string, AuthS
     this.update((entries) => {
       const existing = entries.filter((entry) => entry.digest !== digest);
       if (existing.length >= MAX_AUTH_SESSIONS) {
-        const sameUser = existing.findIndex((entry) => entry.record.username === record.username);
-        existing.splice(Math.max(0, sameUser), 1);
+        const sameUser = existing.findIndex(
+          (entry) => !this.connections.has(entry.digest) && entry.record.username === record.username
+        );
+        const index = sameUser >= 0 ? sameUser : existing.findIndex((entry) => !this.connections.has(entry.digest));
+        // Keep every live sign-in when all slots are occupied by tracked connections.
+        if (index < 0) return undefined;
+        existing.splice(index, 1);
       }
       return [...existing, { digest, record, createdAt: now, lastAccessedAt: now }];
     });
@@ -531,7 +553,7 @@ export class PersistentAuthSessionStore extends StaleExpirationMap<string, AuthS
   private async checkConnections(): Promise<void> {
     this.refresh();
     for (const digest of this.connections.keys()) {
-      if (!this.peekDigest(digest)) this.closeConnections(digest);
+      if (!this.touchDigest(digest)) this.closeConnections(digest);
     }
     if (this.fingerprint !== 'multi' || !this.connections.size) return;
     try {

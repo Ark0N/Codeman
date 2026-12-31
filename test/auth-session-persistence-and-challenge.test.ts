@@ -7,11 +7,16 @@ import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { FastifyInstance } from 'fastify';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { AUTH_SESSION_TTL_MS } from '../src/config/auth-config.js';
+import { AUTH_SESSION_TTL_MS, MAX_AUTH_SESSIONS } from '../src/config/auth-config.js';
+import { userCasesDir } from '../src/config/multiuser.js';
 import WebSocket from 'ws';
 import * as userStore from '../src/user-store.js';
 import { createUser, invalidateUsersCache, setPassword, updateUser } from '../src/user-store.js';
+import { htmlViewCapabilities } from '../src/html-view-capabilities.js';
+import { Session as TerminalSession } from '../src/session.js';
+import { webviewCapabilities } from '../src/webview-capabilities.js';
 import { WebServer } from '../src/web/server.js';
+import { PersistentAuthSessionStore } from '../src/web/auth-session-store.js';
 import { validateSessionFilePath } from '../src/web/route-helpers.js';
 import { isSensitivePath } from '../src/web/sensitive-path.js';
 import type { TunnelManager } from '../src/tunnel-manager.js';
@@ -46,6 +51,7 @@ beforeEach(async () => {
 
 afterEach(async () => {
   await server?.stop();
+  vi.useRealTimers();
   vi.restoreAllMocks();
   await (lifecycleLog as unknown as { writeQueue: Promise<void> }).writeQueue;
   server = undefined;
@@ -156,27 +162,45 @@ describe('persistent auth sessions', () => {
     expect(await readFile(path, 'utf8')).toContain(cookieDigest(cookie));
   });
 
-  it('recovers a dead process lock and preserves a live process lock even when it is old', async () => {
+  it('recovers a leftover session lock with the server PID', async () => {
     await start();
     const lock = path + '.lock';
     await mkdir(lock);
-    const liveOwner = join(lock, `owner-${process.pid}-test`);
+    await writeFile(join(lock, `owner-${process.pid}-test`), '');
+    const cookie = await login();
+    await expect(stat(lock)).rejects.toHaveProperty('code', 'ENOENT');
+    expect(await readFile(path, 'utf8')).toContain(cookieDigest(cookie));
+  });
+
+  it('preserves a fresh live-PID lock and recovers it after the age limit', async () => {
+    await start();
+    const lock = path + '.lock';
+    await mkdir(lock);
+    const liveOwner = join(lock, `owner-${process.ppid}-test`);
     await writeFile(liveOwner, '');
-    const stale = new Date(Date.now() - 120_000);
-    await utimes(lock, stale, stale);
     const local = await login();
     expect((await check(local)).statusCode).toBe(200);
     await expect(stat(liveOwner)).resolves.toBeDefined();
     await expect(stat(path)).rejects.toHaveProperty('code', 'ENOENT');
 
-    await rm(liveOwner);
-    const exited = spawnSync(process.execPath, ['-e', '']);
-    expect(exited.status).toBe(0);
-    await writeFile(join(lock, `owner-${exited.pid}-test`), '');
+    const stale = new Date(Date.now() - 120_000);
+    await utimes(lock, stale, stale);
     const next = await login();
     await expect(stat(lock)).rejects.toHaveProperty('code', 'ENOENT');
     expect(await readFile(path, 'utf8')).toContain(cookieDigest(local));
     expect(await readFile(path, 'utf8')).toContain(cookieDigest(next));
+  });
+
+  it('recovers a fresh lock left by a dead process', async () => {
+    await start();
+    const lock = path + '.lock';
+    await mkdir(lock);
+    const exited = spawnSync(process.execPath, ['-e', '']);
+    expect(exited.status).toBe(0);
+    await writeFile(join(lock, `owner-${exited.pid}-test`), '');
+    const cookie = await login();
+    await expect(stat(lock)).rejects.toHaveProperty('code', 'ENOENT');
+    expect(await readFile(path, 'utf8')).toContain(cookieDigest(cookie));
   });
 
   it('allows login in memory and warns when the data directory is unwritable', async () => {
@@ -224,7 +248,7 @@ describe('persistent auth sessions', () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     await writeFile(path + '.lock', '');
     try {
-      const logout = await app.inject({ method: 'POST', url: '/api/auth/logout', headers: { cookie } });
+      const logout = await app.inject({ method: 'POST', url: '/api/logout', headers: { cookie } });
       expect(logout.statusCode).toBe(200);
       expect(logout.cookies).toContainEqual(expect.objectContaining({ name: 'codeman_session', value: '' }));
       expect((await check(cookie)).statusCode).toBe(401);
@@ -235,23 +259,38 @@ describe('persistent auth sessions', () => {
     }
   });
 
-  it('reports an explicit API and CLI revoke failure without deleting the saved session', async () => {
+  it('returns 404 for the undocumented logout alias', async () => {
     await start();
     const cookie = await login();
+    const result = await app.inject({ method: 'POST', url: '/api/auth/logout', headers: { cookie } });
+    expect(result.statusCode).toBe(404);
+    expect((await check(cookie)).statusCode).toBe(200);
+  });
+
+  it('reports API and CLI revoke save failures and immediately revokes the cookie and streams on the server', async () => {
+    await start();
+    const cookie = await login();
+    const transports = await connectTransports(cookie);
     const activeLock = path + '.lock';
     await writeFile(activeLock, '');
     try {
       const result = await revoke(cookie);
       expect(result.statusCode).toBe(500);
       expect(result.body).toContain('Could not persist session revocation');
+      expect(result.cookies).toContainEqual(expect.objectContaining({ name: 'codeman_session', value: '' }));
+      expect((await check(cookie)).statusCode).toBe(401);
+      await vi.waitFor(() => expect(transports.closed()).toEqual({ wsClose: 4001, ended: true }));
       const cliResult = runCli('revoke', '--all', '--json');
       expect(cliResult.status).toBe(1);
       expect(cliResult.stderr).toContain('Could not persist session revocation');
-      expect((await check(cookie)).statusCode).toBe(200);
       expect(await readFile(path, 'utf8')).toContain(cookieDigest(cookie));
     } finally {
+      transports.dispose();
       await rm(activeLock);
     }
+    await login();
+    await restart();
+    expect((await check(cookie)).statusCode).toBe(401);
   });
 
   it('merges local logins and logouts with external revocation after a failed write', async () => {
@@ -380,6 +419,16 @@ describe('persistent auth sessions', () => {
     expect((await check(target)).statusCode).toBe(401);
   });
 
+  it('ignores unknown fields on the stable revoke route', async () => {
+    await start();
+    const current = await login();
+    const target = await login();
+    const result = await revoke(current, { sessionToken: cookieToken(target), extra: 'ignored' });
+    expect(result.statusCode).toBe(200);
+    expect((await check(target)).statusCode).toBe(401);
+    expect((await check(current)).statusCode).toBe(200);
+  });
+
   it('refuses bare CLI revoke and preserves every session', async () => {
     await start();
     const cookies = [await login(), await login()];
@@ -416,14 +465,14 @@ describe('persistent auth sessions', () => {
   });
 });
 
-async function connectTransports(cookie: string) {
+async function connectTransports(cookie: string, workingDir = directory, mode: 'shell' | 'claude' = 'shell') {
   const created = await app.inject({
     method: 'POST',
     url: '/api/sessions',
     headers: { cookie },
-    payload: { workingDir: directory, mode: 'shell' },
+    payload: { workingDir, mode },
   });
-  expect(created.statusCode).toBe(200);
+  expect(created.statusCode, created.body).toBe(200);
   const { id } = created.json<{ data: { session: { id: string } } }>().data.session;
   const port = server!.boundPort;
   const ws = new WebSocket(`ws://127.0.0.1:${port}/ws/sessions/${id}/terminal`, { headers: { cookie } });
@@ -432,6 +481,11 @@ async function connectTransports(cookie: string) {
     wsClose = code;
   });
   let ended = false;
+  const inputAcks = new Set<number>();
+  ws.on('message', (raw) => {
+    const message = JSON.parse(String(raw));
+    if (message.t === 'ia') inputAcks.add(message.seq);
+  });
   const request = get(`http://127.0.0.1:${port}/api/events`, { headers: { cookie } });
   try {
     const [[stream]] = await Promise.all([once(request, 'response') as Promise<[IncomingMessage]>, once(ws, 'open')]);
@@ -439,9 +493,22 @@ async function connectTransports(cookie: string) {
     stream.once('end', () => {
       ended = true;
     });
-    stream.resume();
+    let events = '';
+    stream.setEncoding('utf8');
+    stream.on('data', (chunk) => {
+      events += chunk;
+    });
     return {
       closed: () => ({ wsClose, ended }),
+      sendInput: async (seq: number) => {
+        ws.send(JSON.stringify({ t: 'i', d: `input ${seq}`, seq }));
+        await vi.waitFor(() => expect(inputAcks.has(seq)).toBe(true));
+      },
+      expectEvent: async (marker: string) => {
+        const broadcaster = server as unknown as { broadcast: (event: string, data: unknown) => void };
+        broadcaster.broadcast('sse:heartbeat', { marker });
+        await vi.waitFor(() => expect(events).toContain(marker));
+      },
       dispose: () => {
         request.destroy();
         ws.terminate();
@@ -455,6 +522,86 @@ async function connectTransports(cookie: string) {
 }
 
 describe('live browser transports', () => {
+  it('keeps the browser socket and event stream usable after cookieless Basic Auth exceeds the session cap', async () => {
+    await start();
+    vi.spyOn(TerminalSession.prototype, 'write').mockReturnValue(true);
+    const browser = await login();
+    const transports = await connectTransports(browser);
+    try {
+      const firstCookieless = await login();
+      for (let i = 0; i < MAX_AUTH_SESSIONS; i++) await login();
+      expect((await check(firstCookieless)).statusCode).toBe(401);
+      expect((await list(browser)).sessions).toHaveLength(MAX_AUTH_SESSIONS);
+      await transports.sendInput(1);
+      await transports.expectEvent('after-cap-pressure');
+      expect(transports.closed()).toEqual({ wsClose: undefined, ended: false });
+    } finally {
+      transports.dispose();
+    }
+  });
+
+  it('refuses a new sign-in when every slot is live and admits it when a slot becomes evictable', async () => {
+    await start();
+    const { authSessions } = server as unknown as { authSessions: PersistentAuthSessionStore };
+    const close = vi.fn();
+    const disconnect = [];
+    for (let i = 0; i < MAX_AUTH_SESSIONS; i++) {
+      disconnect.push(authSessions.trackConnection(cookieToken(await login()), close));
+    }
+    const overflow = await app.inject({ url: '/api/me', headers: { authorization: basic('admin') } });
+    expect(overflow.statusCode).toBe(503);
+    expect(overflow.cookies).toHaveLength(0);
+    expect(close).not.toHaveBeenCalled();
+    disconnect[0]();
+    expect((await check(await login())).statusCode).toBe(200);
+    expect(authSessions.size).toBe(MAX_AUTH_SESSIONS);
+    expect(close).not.toHaveBeenCalled();
+  });
+
+  it('renews hourly socket input and open streams past 24 hours while disconnected sign-ins expire', async () => {
+    await start();
+    vi.spyOn(TerminalSession.prototype, 'write').mockReturnValue(true);
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    let now = Date.now();
+    vi.spyOn(Date, 'now').mockImplementation(() => now);
+    const active = await login();
+    const passive = await login();
+    const disconnected = await login();
+    const activeTransports = await connectTransports(active);
+    try {
+      const passiveTransports = await connectTransports(passive);
+      try {
+        const { authSessions } = server as unknown as { authSessions: PersistentAuthSessionStore };
+        const before = await readFile(path, 'utf8');
+        for (let hour = 1; hour <= 25; hour++) {
+          now += 60 * 60 * 1000;
+          await activeTransports.sendInput(hour);
+          expect(authSessions.getRemainingTtl(cookieToken(active))).toBe(AUTH_SESSION_TTL_MS);
+          if (hour === 1) expect(await readFile(path, 'utf8')).toBe(before);
+          await vi.advanceTimersByTimeAsync(1_000);
+        }
+        expect((await check(disconnected)).statusCode).toBe(401);
+        expect(authSessions.getRemainingTtl(cookieToken(passive))).toBe(AUTH_SESSION_TTL_MS);
+        await activeTransports.expectEvent('active-after-25-hours');
+        await passiveTransports.expectEvent('passive-after-25-hours');
+        expect(activeTransports.closed()).toEqual({ wsClose: undefined, ended: false });
+        expect(passiveTransports.closed()).toEqual({ wsClose: undefined, ended: false });
+        await vi.advanceTimersByTimeAsync(60_000);
+        const saved = JSON.parse(await readFile(path, 'utf8'));
+        expect(saved.sessions).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({ digest: cookieDigest(active), lastAccessedAt: now }),
+            expect.objectContaining({ digest: cookieDigest(passive), lastAccessedAt: now }),
+          ])
+        );
+      } finally {
+        passiveTransports.dispose();
+      }
+    } finally {
+      activeTransports.dispose();
+    }
+  });
+
   it.each(['API revoke', 'CLI revoke', 'external password change'])(
     'closes only the affected terminal socket and SSE stream after %s',
     async (operation) => {
@@ -503,6 +650,44 @@ describe('live browser transports', () => {
 });
 
 describe('multi-user persistent auth sessions', () => {
+  it('returns 500 on a failed forced logout save and revokes the target cookie, streams and capabilities', async () => {
+    await startMultiUser();
+    const admin = await login();
+    const target = await login('alice');
+    const cases = userCasesDir('alice');
+    await mkdir(cases, { recursive: true });
+    const transports = await connectTransports(target, cases, 'claude');
+    const tab = webviewCapabilities.mint('forced-logout-tab', 'alice');
+    const page = htmlViewCapabilities.mint(directory, 'alice');
+    const keepTab = webviewCapabilities.mint('forced-logout-keep-tab', 'admin');
+    const keepPage = htmlViewCapabilities.mint(directory, 'admin');
+    const lock = path + '.lock';
+    await writeFile(lock, '');
+    try {
+      const result = await app.inject({
+        method: 'POST',
+        url: '/api/admin/users/alice/logout',
+        headers: { cookie: admin },
+      });
+      expect(result.statusCode).toBe(500);
+      expect((await check(target)).statusCode).toBe(401);
+      await vi.waitFor(() => expect(transports.closed()).toEqual({ wsClose: 4001, ended: true }));
+      expect(webviewCapabilities.resolve(tab)).toBeUndefined();
+      expect(htmlViewCapabilities.resolve(page)).toBeUndefined();
+      expect(webviewCapabilities.resolve(keepTab)).toBeDefined();
+      expect(htmlViewCapabilities.resolve(keepPage)).toBeDefined();
+      expect((await check(admin)).statusCode).toBe(200);
+      expect(await readFile(path, 'utf8')).toContain(cookieDigest(target));
+    } finally {
+      transports.dispose();
+      webviewCapabilities.revokeWebview('forced-logout-tab');
+      webviewCapabilities.revokeWebview('forced-logout-keep-tab');
+      htmlViewCapabilities.revokeOwner('alice');
+      htmlViewCapabilities.revokeOwner('admin');
+      await rm(lock);
+    }
+  });
+
   it('rejects only the changed account password digest after restart', async () => {
     await startMultiUser();
     const alice = await login('alice');

@@ -728,11 +728,14 @@ export function registerAuthMiddleware(app: FastifyInstance, https: boolean, bas
         createdAt: Date.now(),
         method: 'basic',
       });
-      req.authSessionToken = token;
-
       // Reset failure count on successful auth
       authFailures.delete(clientIp);
 
+      if (!authSessions.has(token)) {
+        reply.code(503).send('Browser sign-in capacity reached');
+        return;
+      }
+      req.authSessionToken = token;
       reply.setCookie(AUTH_COOKIE_NAME, token, {
         httpOnly: true,
         secure: https,
@@ -866,6 +869,10 @@ function registerMultiUserAuthHook(
         mustChangePassword: !!user.mustChangePassword,
         passwordHashDigest: computeUserPasswordDigest(user.password),
       });
+      if (!authSessions.has(token)) {
+        reply.code(503).send('Browser sign-in capacity reached');
+        return 'replied';
+      }
       req.authUser = { username: user.username, role: user.role };
       req.authSessionToken = token;
       setSessionCookie(reply, token);

@@ -376,6 +376,9 @@ export function registerSystemRoutes(
       mustChangePassword: !!identity?.mustChangePassword,
       passwordHashDigest: identity?.passwordHashDigest,
     });
+    if (ctx.authSessions && !ctx.authSessions.has(sessionToken)) {
+      return reply.code(503).send('Browser sign-in capacity reached');
+    }
     ctx.qrAuthFailures?.delete(clientIp);
 
     // Audit log
@@ -471,6 +474,7 @@ export function registerSystemRoutes(
       });
     } catch (error) {
       console.warn('[auth] Could not persist session revocation:', getErrorMessage(error));
+      if (revokedCurrent) reply.clearCookie(AUTH_COOKIE_NAME, { path: '/' });
       return reply
         .code(500)
         .send(createErrorResponse(ApiErrorCode.OPERATION_FAILED, 'Could not persist session revocation'));

@@ -1190,7 +1190,6 @@ export function registerSessionRoutes(
     return {};
   };
   app.post('/api/logout', logout);
-  app.post('/api/auth/logout', logout);
 
   // ═══════════════════════════════════════════════════════════════
   // Session CRUD (list, create, rename, color, delete, detail)
