@@ -32,6 +32,16 @@ const TEXT_PREVIEW_MAX_LINES = 500;
 // cap: a rendered README cut mid-way reads as the whole document.
 const MARKDOWN_PREVIEW_MAX_LINES = 10000;
 const MARKDOWN_EXTS = new Set(['md', 'markdown']);
+const FILE_PREVIEW_WIKI_LABEL_EXT = /\.(?:md|markdown|mdx|txt)$/i;
+// Source and text files can open in a preview even when their links normally
+// go to the tail viewer. FILE_PREVIEW_EXTENSIONS covers media and Markdown.
+const FILE_PREVIEW_WIKI_TEXT_EXTS = new Set(
+  (
+    'mdx txt rst adoc json jsonc yaml yml toml csv tsv xml sql log ini conf cfg properties env ' +
+    'js jsx mjs cjs ts tsx css scss less html htm sh bash zsh fish py rb go rs java kt swift ' +
+    'c h cpp hpp cc cs php graphql proto lua pl r jl tf gradle diff patch'
+  ).split(' ')
+);
 // File Viewer text-view prefs: per-device, in their own localStorage keys for
 // the same reason as FILE_BROWSER_SHOW_HIDDEN_KEY (the app-settings object is
 // rebuilt from the settings modal on save, so a key toggled from the viewer
@@ -4461,6 +4471,7 @@ Object.assign(CodemanApp.prototype, {
    *   paging through 300 renders never touches the attachment registry.
    * @param {string} [options.fallbackPath] The workspace reading of a Markdown link that names a
    *   host path (`/data/schema.md`), opened when the host has no such file.
+   * @param {string} [options.heading] A heading to scroll to in rendered Markdown.
    */
   async openFilePreview(filePath, sessionId = this.activeSessionId, attachmentId = null, options = {}) {
     if (!sessionId || !filePath) return;
@@ -4587,7 +4598,7 @@ Object.assign(CodemanApp.prototype, {
     // paths its `popout_kind()` lists, and `/file-preview` is not one of them.
     this.filePreviewDetachUrl =
       MARKDOWN_EXTS.has(ext) && !this.hasHostWindows?.()
-        ? this._filePreviewPageUrl(filePath, sessionId, attachmentId, folderFile)
+        ? this._filePreviewPageUrl(filePath, sessionId, attachmentId, folderFile, options.heading)
         : CodemanBase.url(
             byIdBase
               ? `${byIdBase}/${officeDoc ? 'preview' : 'raw'}`
@@ -4660,6 +4671,8 @@ Object.assign(CodemanApp.prototype, {
             sessionId,
             filePath,
             attachmentId: attachmentId || folderFile?.folderId,
+            folderFile,
+            heading: options.heading,
             truncated: clippedByLines || clippedByBytes,
           };
           this._renderFilePreviewText();
@@ -4751,7 +4764,7 @@ Object.assign(CodemanApp.prototype, {
       } else {
         // Text content: rendered markdown or plain text, per the viewer's toggles.
         this.filePreviewContent = data.content;
-        this.filePreviewText = { ext, sessionId, filePath, truncated: !!data.truncated };
+        this.filePreviewText = { ext, sessionId, filePath, heading: options.heading, truncated: !!data.truncated };
         this._renderFilePreviewText();
         const truncNote = data.truncated ? ` (showing ${lineCap}/${data.totalLines} lines)` : '';
         footerEl.textContent = `${data.totalLines} lines \u2022 ${this.formatFileSize(data.size)}${truncNote}`;
@@ -5237,10 +5250,11 @@ Object.assign(CodemanApp.prototype, {
    * overlay read, through the same session-scoped routes. `path` is kept beside
    * an id because the rendered document resolves its relative refs from it.
    */
-  _filePreviewPageUrl(filePath, sessionId, attachmentId, folderFile) {
+  _filePreviewPageUrl(filePath, sessionId, attachmentId, folderFile, heading) {
     const params = { session: sessionId, path: filePath };
     if (attachmentId) params.attachment = attachmentId;
     else if (folderFile) Object.assign(params, { folder: folderFile.folderId, name: folderFile.name });
+    if (heading) params.heading = heading;
     const query = Object.entries(params)
       .map(([key, value]) => `${key}=${encodeURIComponent(value)}`)
       .join('&');
@@ -5385,10 +5399,19 @@ Object.assign(CodemanApp.prototype, {
       // data-i18n-skip: the translator's MutationObserver would otherwise
       // rewrite the document's own headings and paragraphs.
       const tmpl = document.createElement('template');
-      tmpl.innerHTML = `<div class="rv-text file-preview-md" data-i18n-skip>${this._renderMarkdown(this.filePreviewContent, { breaks: false })}</div>`;
+      const markdownOptions = { breaks: false };
+      const hasWikiSyntax = this.filePreviewContent.includes('[[') || this.filePreviewContent.includes('[\\[');
+      const wiki = hasWikiSyntax && this._filePreviewWikiLinks(info);
+      if (wiki) markdownOptions.extensions = [wiki.extension];
+      tmpl.innerHTML = `<div class="rv-text file-preview-md" data-i18n-skip>${this._renderMarkdown(this.filePreviewContent, markdownOptions)}</div>`;
       const doc = tmpl.content.firstElementChild;
       this._rebaseFilePreviewMarkdownRefs(doc, info);
-      this._linkifyFilePaths(doc);
+      if (wiki) {
+        this._linkifyFilePaths(doc, { filterTextLinks: wiki.filterTextLinks });
+        wiki.replaceTokens(doc);
+      } else {
+        this._linkifyFilePaths(doc);
+      }
       this._applyBlockDirection(doc);
       // The linkifier's absolute paths name no session; give them the
       // preview's, like the rebased links, or they open in the active tab's.
@@ -5421,6 +5444,10 @@ Object.assign(CodemanApp.prototype, {
     if (this._filePreviewOutline && this._filePreviewPref('outline') && !this._isFilePreviewOutlineOverlay()) {
       this._showFilePreviewOutline(true);
     }
+    if (rendered && info.heading) {
+      this._jumpToFilePreviewHeading(bodyEl.firstElementChild, info.heading);
+      info.heading = '';
+    }
     const stats = this._filePreviewStatsEl();
     if (stats) {
       if (info.truncated) {
@@ -5435,6 +5462,190 @@ Object.assign(CodemanApp.prototype, {
         stats.hidden = !info.words;
       }
     }
+  },
+
+  // Use the same root that serves this document, including a followed worktree.
+  // A relative preview path already starts at the session's workspace root.
+  _filePreviewWikiSource({ filePath, sessionId, attachmentId, folderFile }) {
+    if ((attachmentId && !folderFile) || filePath.startsWith('~/')) return null;
+    let root = '';
+    if (filePath.startsWith('/')) {
+      const session = this.sessions.get(sessionId);
+      const directory = this._isOutsideWorktreePath(filePath, sessionId)
+        ? session.outsideWorktree.path
+        : session?.workingDir;
+      if (!directory?.startsWith('/')) return null;
+      root = directory.endsWith('/') ? directory : directory + '/';
+      if (!filePath.startsWith(root)) return null;
+    }
+    const parts = [];
+    for (const segment of filePath.slice(root.length).split('/')) {
+      if (!segment || segment === '.') continue;
+      if (segment === '..') {
+        if (!parts.length) return null;
+        parts.pop();
+      } else {
+        parts.push(segment);
+      }
+    }
+    return parts.length ? { root, parts } : null;
+  },
+
+  _filePreviewWikiTarget(reference, source) {
+    const [namePart, ...headingParts] = reference.split('#');
+    const name = namePart.trim();
+    const heading = headingParts.join('#').trim();
+    if (!name) return heading ? { path: source.root + source.parts.join('/'), heading } : null;
+    if (name.startsWith('/') || name.startsWith('~/') || /[:\\<>\x00-\x1f\x7f]/.test(name)) return null;
+
+    const parts = source.parts.slice(0, -1);
+    const segments = name.split('/');
+    if (segments.at(-1) === '.' || segments.at(-1) === '..') return null;
+    for (const segment of segments) {
+      if (segment === '.') continue;
+      if (segment === '..') {
+        if (!parts.length) return null;
+        parts.pop();
+      } else {
+        if (!segment || segment.startsWith('.')) return null;
+        parts.push(segment);
+      }
+    }
+    const basename = parts.at(-1);
+    const dot = basename.lastIndexOf('.');
+    const ext = dot === -1 ? '' : basename.slice(dot + 1).toLowerCase();
+    if (!FILE_PREVIEW_EXTENSIONS.has(ext) && !FILE_PREVIEW_WIKI_TEXT_EXTS.has(ext)) parts[parts.length - 1] += '.md';
+    return { path: source.root + parts.join('/'), heading };
+  },
+
+  _jumpToFilePreviewHeading(doc, heading) {
+    const target = window.CodemanMarkdownAnchors?.find(doc, '#' + encodeURIComponent(heading));
+    this._scrollFilePreviewToHeading(target);
+  },
+
+  _filePreviewWikiLinks(info) {
+    const source = this._filePreviewWikiSource(info);
+    if (!source) return null;
+    const app = this;
+    const currentPath = source.root + source.parts.join('/');
+    const hosted = this.hasHostWindows?.();
+    // Only parser-generated placeholders can be upgraded after sanitizing.
+    // getRandomValues also works on plain HTTP, where randomUUID may be absent.
+    const marker = 'fp-wiki-' + crypto.getRandomValues(new Uint32Array(4)).join('-');
+    const entries = [];
+    const nestedEnds = new WeakMap();
+    const extension = {
+      name: 'filePreviewWiki',
+      level: 'inline',
+      tokenizer(text, tokens) {
+        if (this.lexer.state.inLink || this.lexer.state.inRawBlock) return;
+        const opener = /^(?:!?\[\[|\\\[\\?\[|\[\\\[)/.exec(text)?.[0];
+        if (!opener || tokens.at(-1)?.raw.endsWith('[')) return;
+        if (text.length > (nestedEnds.get(tokens) ?? Infinity)) return;
+
+        let end = opener.length;
+        let depth = 2;
+        let nested = false;
+        let previous = '[';
+        const escaped = opener.includes('\\');
+        // Bound nested scans. A longer flat reference can be read once and
+        // left literal, so even an oversized alias cannot turn into HTML.
+        const limit = end + 1026;
+        for (; end < text.length && depth; end++) {
+          if (escaped && text[end] === '\\' && text[end + 1] === ']') end++;
+          const char = text[end];
+          if (char === '\n' || char === '\r' || char === '\x60') return;
+          if (end >= limit && (nested || char === '[' || (depth === 1 && char !== ']'))) return;
+          if (char === '[') {
+            depth++;
+            nested = true;
+          }
+          if (char === ']' && --depth === 0 && previous !== ']') return;
+          previous = char;
+        }
+        if (depth) return;
+        // Leave complete Markdown links and images to their normal tokenizers.
+        if (text[end] === '(') {
+          const link = this.lexer.tokenizer.link(text);
+          if (link) return link;
+        }
+        if (text[end] === '[') {
+          const link = this.lexer.tokenizer.reflink(text, this.lexer.tokens.links);
+          if (link && link.type !== 'text') return link;
+        }
+        if (nested) {
+          // Let Marked advance past the opening bracket and parse inner links.
+          // Suppress wiki tokens until this inline run reaches the closing brackets.
+          nestedEnds.set(tokens, text.length - end);
+          return;
+        }
+        const raw = text.slice(0, end);
+        if (opener !== '[[' || text[end] === ']' || end > limit) {
+          const literal = escaped ? raw.replace(/\\([[\]])/g, '$1') : raw;
+          return { type: 'filePreviewWiki', raw, literal };
+        }
+        const label = raw.slice(2, -2);
+        const refKey = label.trim().replace(/\s+/g, ' ').toLowerCase();
+        if (Object.prototype.hasOwnProperty.call(this.lexer.tokens.links, refKey)) return;
+        const [reference, ...labels] = label.split('|');
+        const target = app._filePreviewWikiTarget(reference, source);
+        return { type: 'filePreviewWiki', raw, literal: raw, target, alias: labels.join('|').trim() };
+      },
+      renderer(token) {
+        const index = entries.push(token) - 1;
+        return '<span class="' + marker + '" title="' + index + '">' + escapeHtml(token.literal) + '</span>';
+      },
+    };
+    return {
+      extension,
+      filterTextLinks: (node, links) => {
+        if (node.parentElement?.classList.contains(marker)) return [];
+        if (!links.length || !node.parentElement?.closest('pre, code, kbd')) return links;
+        // The ordinary path linkifier also runs in code. Keep its links
+        // outside wiki examples, while leaving the examples themselves literal.
+        const text = node.data;
+        let start = text.indexOf('[[');
+        let end = start === -1 ? -1 : text.indexOf(']]', start + 2);
+        return links.filter(({ index, path, url }) => {
+          while (start !== -1 && end !== -1 && end + 2 <= index) {
+            start = text.indexOf('[[', end + 2);
+            end = start === -1 ? -1 : text.indexOf(']]', start + 2);
+          }
+          return start === -1 || end === -1 || index + (path || url).length <= start;
+        });
+      },
+      replaceTokens: (doc) => {
+        for (const span of doc.querySelectorAll('span.' + marker)) {
+          const { target, alias, literal } = entries[Number(span.title)];
+          if (!target || span.closest('a, pre, code, kbd')) {
+            span.replaceWith(literal);
+            continue;
+          }
+          const link = document.createElement('a');
+          const name = target.path.split('/').pop().replace(FILE_PREVIEW_WIKI_LABEL_EXT, '');
+          link.textContent = alias || target.heading || name;
+          link.title = target.path + (target.heading ? '#' + target.heading : '');
+          link.href = this._filePreviewPageUrl(target.path, info.sessionId, null, null, target.heading);
+          const open = (event) => {
+            if (event.defaultPrevented) return;
+            event.preventDefault();
+            event.stopPropagation();
+            if (target.path === currentPath && target.heading) this._jumpToFilePreviewHeading(doc, target.heading);
+            else void this.openFilePreview(target.path, info.sessionId, null, { heading: target.heading });
+          };
+          link.addEventListener('click', (event) => {
+            if (event.button !== 0 || event.shiftKey || event.altKey) return;
+            if (hosted || !(event.ctrlKey || event.metaKey)) open(event);
+          });
+          if (hosted) {
+            link.addEventListener('auxclick', (event) => {
+              if (event.button === 1) open(event);
+            });
+          }
+          span.replaceWith(link);
+        }
+      },
+    };
   },
 
   /**
