@@ -329,7 +329,81 @@ export function isExternalCliTranscriptMode(mode: string | null | undefined): bo
  * stripping the escapes from the stream concatenates every row into one run of text.
  */
 export function transcriptNeedsScreenCapture(mode: string | null | undefined): boolean {
-  return Object.prototype.hasOwnProperty.call(PANE_DIALECTS, String(mode || ''));
+  return mode === 'antigravity' || Object.prototype.hasOwnProperty.call(PANE_DIALECTS, String(mode || ''));
+}
+
+/** Segment AGY's rendered pane, including its retained tmux scrollback. */
+function parseAntigravityTranscript(cleaned: string): ResponseViewerTranscriptBlock[] {
+  const rows = cleaned.split('\n');
+  const blocks: ResponseViewerTranscriptBlock[] = [];
+  let kind: ResponseViewerTranscriptKind | null = null;
+  let current: string[] = [];
+  const flush = () => {
+    pushBlock(blocks, kind, current);
+    kind = null;
+    current = [];
+  };
+  let composer = -1;
+  for (let i = rows.length - 2; i > 0; i--) {
+    if (/^>/.test(rows[i] ?? '') && isDividerOnlyLine(rows[i - 1] ?? '') && isDividerOnlyLine(rows[i + 1] ?? '')) {
+      composer = i;
+      break;
+    }
+  }
+  const firstPrompt = rows.findIndex((line, i) => i !== composer && /^>\s+\S/.test(line));
+  const startup = rows.some((line) => /Antigravity CLI \d/.test(line));
+  let started = firstPrompt < 0 && !startup;
+  for (let i = 0; i < rows.length; i++) {
+    const line = rows[i] ?? '';
+    if (composer >= 0 && (i === composer || i === composer - 1 || i === composer + 1)) {
+      flush();
+      continue;
+    }
+    if (/^>\s+\S/.test(line)) {
+      flush();
+      started = true;
+      kind = 'prompt';
+      current = [line.replace(/^>\s+/, '')];
+      continue;
+    }
+    if (!started) continue;
+    if (isDividerOnlyLine(line) || /^\s*─+\s*Conversation compacted\s*─+\s*$/.test(line)) {
+      flush();
+      continue;
+    }
+    if (/^\s*(?:\? for shortcuts|esc to cancel)\b/i.test(line)) {
+      flush();
+      continue;
+    }
+    if (/^[○▸]\s+Thought\b/.test(line) || /^[⠁-⣿]\s+/.test(line)) {
+      flush();
+      kind = 'status';
+      current = [line];
+      continue;
+    }
+    if (/^●\s+/.test(line) || /^…\s+\d+ more actions\b/.test(line)) {
+      if (kind !== 'tool') flush();
+      kind = 'tool';
+      current.push(line);
+      continue;
+    }
+    if (!line.trim()) {
+      if (kind) current.push('');
+      continue;
+    }
+    if (kind === 'prompt' && current.at(-1) === '') flush();
+    if (kind === 'tool' || kind === 'status') {
+      if (current.at(-1) !== '' || !/^\s{2,}/.test(line)) {
+        current.push(line);
+        continue;
+      }
+      flush();
+    }
+    if (!kind) kind = 'response';
+    current.push(line);
+  }
+  flush();
+  return blocks;
 }
 
 /**
@@ -437,6 +511,8 @@ export function parseExternalCliTranscript(
 
   const cleaned = cleanTerminalTranscript(buffer);
   if (!cleaned) return [];
+
+  if (resolvedMode === 'antigravity') return parseAntigravityTranscript(cleaned);
 
   const dialect = PANE_DIALECTS[resolvedMode];
   if (dialect) return parseDialectTranscript(cleaned, dialect);
