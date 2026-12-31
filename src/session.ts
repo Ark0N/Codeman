@@ -4284,7 +4284,7 @@ export class Session extends EventEmitter {
     // Only a finished turn proves omp has written its session file; a pane that is
     // merely ready has nothing to resolve yet and could claim a neighbour's file.
     if (turnEnded) this._maybeCaptureOmpSessionId();
-    this.emit('idle');
+    this.emit('idle', { turnEnded });
   }
 
   /**
