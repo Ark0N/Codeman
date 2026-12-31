@@ -374,7 +374,7 @@
    *  - Ungrouped rows are level-1 items. Their "Ungrouped" heading is a visual
    *    divider only, hidden from assistive tech, and its rows are not a group.
    */
-  function renderProjection(projection, renderRef, escapeHtml) {
+  function renderProjection(projection, renderRef, escapeHtml, renderGroupBadge) {
     const sections = projection && Array.isArray(projection.sections) ? projection.sections : [];
     return sections
       .map((section, index) => {
@@ -392,10 +392,12 @@
         const leaf = section.count === 0;
         const expanded = !section.collapsed && !leaf;
         const expandedAttr = leaf ? '' : ` aria-expanded="${expanded ? 'true' : 'false'}"`;
+        const badge = renderGroupBadge?.(section) || '';
         return (
-          `<section class="tab-layout-group${section.collapsed ? ' tab-layout-group--collapsed' : ''}" role="presentation" data-tab-group-id="${id}">` +
+          `<section class="tab-layout-group${section.collapsed ? ' tab-layout-group--collapsed' : ''}" role="presentation" data-tab-group-id="${id}"${badge ? ' data-group-case-badge="1"' : ''}>` +
           `<div class="tab-layout-group-header tab-layout-group-toggle" role="treeitem" tabindex="-1" data-tab-group-header="${id}"${expandedAttr}${expanded ? ` aria-owns="${refsId}"` : ''} onclick="app.toggleTabGroupCollapsed(this.dataset.tabGroupHeader)" oncontextmenu="event.preventDefault(); app.openTabGroupMenu(event, this.dataset.tabGroupHeader)">` +
           '<span class="tab-layout-group-chevron" aria-hidden="true"></span>' +
+          badge +
           `<span class="tab-layout-group-name" id="${nameId}" data-i18n-skip>${escapeHtml(section.name)}</span>` +
           `<span class="tab-layout-group-count">${section.count}</span>` +
           // Pointer path to the group menu (right-click on the header works too).

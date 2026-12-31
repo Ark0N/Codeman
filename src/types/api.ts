@@ -146,6 +146,15 @@ export function createErrorResponse(code: ApiErrorCode, details?: string): ApiRe
 /**
  * Information about a case folder
  */
+export type CaseBadgeTone = 'violet' | 'sky' | 'amber' | 'emerald' | 'rose' | 'indigo';
+
+export interface CaseBadge {
+  /** Optional 1-3 character monogram override, stored uppercase. */
+  code?: string;
+  /** Optional palette tone override. */
+  tone?: CaseBadgeTone;
+}
+
 export interface CaseInfo {
   /** Case name */
   name: string;
@@ -153,6 +162,8 @@ export interface CaseInfo {
   path: string;
   /** Whether CLAUDE.md exists */
   hasClaudeMd?: boolean;
+  /** Optional per-case sidebar monogram/color override. */
+  badge?: CaseBadge;
   /** Case storage/execution location */
   location?: 'local' | 'linked-local' | 'remote' | 'docker';
   /** Whether this is a linked local folder */

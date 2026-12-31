@@ -1,0 +1,158 @@
+/* Shared project monogram badges, slot-preserving names, and adaptive rail queries. */
+
+.pb-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  flex: 0 0 18px;
+  border-radius: 5px;
+  font-size: 9px;
+  font-weight: 800;
+  letter-spacing: 0.02em;
+  line-height: 1;
+  text-transform: uppercase;
+  user-select: none;
+  background: #312548;
+  color: #c4b5fd;
+  border: 1px solid rgba(196, 181, 253, 0.26);
+}
+.pb-badge--3ch {
+  font-size: 7.5px;
+  letter-spacing: 0;
+  width: 21px;
+  flex-basis: 21px;
+}
+.pb-badge--group {
+  width: 16px;
+  height: 16px;
+  flex-basis: 16px;
+  font-size: 8px;
+  border-radius: 4px;
+  margin-inline-end: 2px;
+}
+.pb-badge--group.pb-badge--3ch {
+  width: 19px;
+  flex-basis: 19px;
+  font-size: 7px;
+}
+
+.pb-badge--violet {
+  background: #312548;
+  color: #c4b5fd;
+  border-color: rgba(196, 181, 253, 0.26);
+}
+.pb-badge--sky {
+  background: #17324d;
+  color: #7dd3fc;
+  border-color: rgba(125, 211, 252, 0.26);
+}
+.pb-badge--amber {
+  background: #3b2618;
+  color: #fdba74;
+  border-color: rgba(253, 186, 116, 0.26);
+}
+.pb-badge--emerald {
+  background: #133529;
+  color: #6ee7b7;
+  border-color: rgba(110, 231, 183, 0.26);
+}
+.pb-badge--rose {
+  background: #3d1d28;
+  color: #fda4af;
+  border-color: rgba(253, 164, 175, 0.26);
+}
+.pb-badge--indigo {
+  background: #20284c;
+  color: #a5b4fc;
+  border-color: rgba(165, 180, 252, 0.26);
+}
+
+/* Slot prefix (w10, w12, s1) kept prominent while <case> is stripped. */
+.pb-slot {
+  flex: 0 0 auto;
+  display: inline-block;
+  margin-inline-end: 5px;
+  padding: 0 4px;
+  border-radius: 4px;
+  font-family: var(--font-mono, 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 15px;
+  letter-spacing: 0.01em;
+  color: var(--text-muted, #9fb0c9);
+  background: rgba(255, 255, 255, 0.07);
+}
+.pb-slot--solo {
+  margin-inline-end: 0;
+  color: var(--text-primary, #edf0fa);
+  background: rgba(255, 255, 255, 0.1);
+}
+.pb-topic {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* A single-case group header carries the badge for its rows. */
+.tab-rail .tab-layout-group[data-group-case-badge='1'] .session-tab .pb-badge {
+  display: none;
+}
+
+html[data-tab-orientation='vertical'] .tab-rail .tabs-project-badges .session-tab .tab-name:not(.tab-name-renaming),
+.command-palette-title:has(.pb-topic, .pb-slot) {
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+  overflow: hidden;
+}
+
+@container tab-rail-groups (max-width: 259px) {
+  .tabs-project-badges .session-tab .tab-folder {
+    display: none;
+  }
+  .tabs-project-badges .session-tab .tab-name-row {
+    gap: 2px;
+  }
+}
+
+@container tab-rail-groups (max-width: 169px) {
+  .tabs-project-badges .session-tab :is(.tab-harness, .tab-mode) {
+    display: none;
+  }
+  .tabs-project-badges .session-tab .pb-slot {
+    margin-inline-end: 2px;
+    padding-inline: 2px;
+  }
+}
+
+/* Case Manage list badge button & Edit Case badge editor */
+.case-manage-badge-btn {
+  appearance: none;
+  padding: 0;
+  background: transparent;
+  border: 0;
+  cursor: pointer;
+  flex-shrink: 0;
+  margin-inline-end: 8px;
+}
+.case-manage-badge-btn:hover .pb-badge {
+  filter: brightness(1.16);
+}
+
+.case-badge-editor-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.case-badge-code-input {
+  width: 72px;
+  text-transform: uppercase;
+  font-family: var(--font-mono, 'JetBrains Mono', ui-monospace, monospace);
+  font-weight: 700;
+  text-align: center;
+  letter-spacing: 0.06em;
+}

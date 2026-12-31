@@ -35,6 +35,19 @@ It is the same list either way, just re-hosted: tab order, drag-to-reorder, the 
 to `Alt+9` numbers and every status colour below behave identically in both. The setting is
 per device, so a sidebar on your desktop does not force one onto your phone.
 
+### Project badges
+
+Enable **Project Badges** in **App Settings > Appearance > Tabs** to show a colored
+case monogram in the vertical rail and in the Quick Switcher (Ctrl/Cmd/Alt+K).
+A session such as `w12-api-gateway: Review routing` displays as `w12 Review routing`.
+The full name remains available for search and editing. A group whose sessions share a
+case shows its badge in the group header. A narrower rail gives the name more room by
+reducing spacing and hiding secondary details.
+
+In **Cases > Manage**, select a badge to set a 1-3 character code or a palette color.
+Clearing both restores the automatic badge. In multi-user mode, admins can see and edit
+the shared overrides. Other users see automatic badges when the setting is enabled.
+
 ## Tab layouts
 
 **App Settings → Appearance → Tabs → Tab Layout** picks how the tabs are arranged. Per device.

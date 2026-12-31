@@ -694,6 +694,10 @@ html[data-tab-orientation='vertical'] .tab-rail {
   flex-direction: column;
 }
 
+html[data-tab-orientation='vertical'] .tab-rail:has(> .tabs-project-badges) {
+  container: tab-rail-groups / inline-size;
+}
+
 html[data-tab-orientation='vertical'] .tab-rail .session-tabs {
   --lineage-vertical-gutter: 24px;
   flex-direction: column;

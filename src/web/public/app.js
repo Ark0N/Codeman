@@ -1517,6 +1517,10 @@ class CodemanApp {
           this.closeLocalModelWindow();
           return;
         }
+        if (this._caseBadgeEdit) {
+          this.closeCaseBadgeEditor();
+          return;
+        }
         this.closeAllPanels();
         this.closeHelp();
         if (this.attachmentHistoryDrawerOpen) this.closeAttachmentHistory();
@@ -6475,6 +6479,44 @@ class CodemanApp {
     return escapeHtml(name);
   }
 
+  _projectBadgeApi() {
+    if (this._projectBadgesEnabled !== true || typeof window === 'undefined') return null;
+    return window.CodemanProjectBadge || null;
+  }
+
+  _resolveSessionProjectBadge(badges, session, id) {
+    const caseName =
+      this._tabCaseOf(session)?.name ||
+      this._tabClusterIdentity(session, id).label ||
+      'codeman';
+    return badges.resolveCaseBadge(caseName, this.cases, session.color);
+  }
+
+  _railProjectBadges(ids) {
+    const api = this._projectBadgeApi?.();
+    if (!api || this._tabOrientation() !== 'vertical') return null;
+    const byId = new Map(ids.map((id) => [id, this._resolveSessionProjectBadge(api, this.sessions.get(id), id)]));
+    const signature = JSON.stringify([...byId].map(([id, badge]) => [id, badge.caseName, badge.code, badge.tone]));
+    return { api, byId, signature };
+  }
+
+  _renderProjectGroupBadge(projectBadges, section) {
+    const { api, byId } = projectBadges;
+    const names = new Set([...section.refs, ...(section.hidden || [])].flatMap((ref) => {
+      const badge = ref.kind === 'session' ? byId.get(ref.id) : null;
+      return badge ? [badge.caseName] : [];
+    }));
+    const caseName = names.size === 1 ? names.values().next().value : null;
+    return caseName ? api.createBadgeEl(document, api.resolveCaseBadge(caseName, this.cases), { group: true }).outerHTML : '';
+  }
+
+  _refreshProjectBadgeViews() {
+    this.renderSessionTabs?.({ immediate: true });
+    if (document.getElementById('commandPaletteModal')?.classList.contains('active')) {
+      this.renderCommandPalette?.();
+    }
+  }
+
   /**
    * The arrangement classes on #sessionTabs that are not owned by a sync of
    * their own (`tabs-triage` is `_syncTabTriageChrome()`'s): `tabs-clusters`
@@ -7374,11 +7416,14 @@ class CodemanApp {
       this.sessionOrder.filter((sid) => this.sessions.has(sid)),
       groupProjection
     );
+    const projectBadges = this._railProjectBadges?.(this.sessionOrder.filter((id) => this.sessions.has(id)));
+    const badgeSig = projectBadges?.signature ?? '';
     const canIncremental = existingIds.size === currentIds.size &&
       [...existingIds].every(id => currentIds.has(id)) &&
       webTabsUnchanged &&
       !this._isTabGroupStructureStale(groupProjection) &&
-      (clusterLayout ? clusterLayout.key : null) === (this._lastTabClusterKey ?? null);
+      (clusterLayout ? clusterLayout.key : null) === (this._lastTabClusterKey ?? null) &&
+      badgeSig === (this._lastCaseBadgesSig ?? '');
 
     let activeBandMoved = false;
     if (canIncremental) {
@@ -7505,24 +7550,31 @@ class CodemanApp {
           const _p = parseSessionPrefix(name);
           if (nameEl.dataset.fullName !== name) {
             nameEl.replaceChildren();
-            const _split = _p && _p.suffix ? null : window.CodemanTabClusters?.nameSplit(name, clusterLayout?.labelFor.get(id));
-            if (_p && _p.suffix) {
-              const prefix = document.createElement('span');
-              prefix.className = 'tab-name-prefix';
-              prefix.textContent = `${_p.prefix}: `;
-              nameEl.append(prefix, document.createTextNode(_p.suffix));
-            } else if (_split) {
-              const caseSpan = document.createElement('span');
-              caseSpan.className = 'tab-name-case';
-              caseSpan.textContent = _split.hidden;
-              nameEl.append(document.createTextNode(_split.shown), caseSpan);
+            const badge = projectBadges?.byId.get(id);
+            if (badge) {
+              const formatted = projectBadges.api.formatSessionDisplayName(name, badge.caseName, badge.code);
+              nameEl.append(...projectBadges.api.renderSessionNameNodes(document, formatted));
+              tab.title = session.workingDir ? `${name} (${session.workingDir})` : name;
             } else {
-              nameEl.textContent = name;
+              const _split = _p && _p.suffix ? null : window.CodemanTabClusters?.nameSplit(name, clusterLayout?.labelFor.get(id));
+              if (_p && _p.suffix) {
+                const prefix = document.createElement('span');
+                prefix.className = 'tab-name-prefix';
+                prefix.textContent = `${_p.prefix}: `;
+                nameEl.append(prefix, document.createTextNode(_p.suffix));
+              } else if (_split) {
+                const caseSpan = document.createElement('span');
+                caseSpan.className = 'tab-name-case';
+                caseSpan.textContent = _split.hidden;
+                nameEl.append(document.createTextNode(_split.shown), caseSpan);
+              } else {
+                nameEl.textContent = name;
+              }
+              tab.title = _p && _p.suffix
+                ? (session.workingDir ? `${_p.prefix} (${session.workingDir})` : _p.prefix)
+                : (session.workingDir || '');
             }
             nameEl.dataset.fullName = name;
-            tab.title = _p && _p.suffix
-              ? (session.workingDir ? `${_p.prefix} (${session.workingDir})` : _p.prefix)
-              : (session.workingDir || '');
           }
         }
 
@@ -7916,6 +7968,7 @@ class CodemanApp {
     // Clustered by case: rows are wrapped in one box per case below, and a tab
     // in a cluster with company drops the `-<case>` from its name.
     const clusterLayout = this._tabClusterLayout(liveIds, groupProjection);
+    const projectBadges = this._railProjectBadges?.(liveIds);
     // One row per session, in tab order. The flat strip emits them as-is; the
     // grouped rail places the SAME markup into its sections, so a row never
     // differs between the two (badge = Alt+N slot in sessionOrder either way).
@@ -7957,10 +8010,19 @@ class CodemanApp {
       // JUST the description on the tab; the generated w<n>-<case> id moves to the
       // tooltip and stays visible in the session settings modal.
       const parsedName = parseSessionPrefix(name);
-      const tabLabel = this._tabNameHtml(name, clusterLayout?.labelFor.get(id));
-      const tabTooltip = parsedName && parsedName.suffix
-        ? (session.workingDir ? `${parsedName.prefix} (${session.workingDir})` : parsedName.prefix)
-        : (session.workingDir || '');
+      const projectBadge = projectBadges?.byId.get(id);
+      const projectBadgeHtml = projectBadge ? projectBadges.api.createBadgeEl(document, projectBadge).outerHTML : '';
+      const tabLabel = projectBadge
+        ? projectBadges.api.renderSessionNameHtml(
+            document,
+            projectBadges.api.formatSessionDisplayName(name, projectBadge.caseName, projectBadge.code)
+          )
+        : this._tabNameHtml(name, clusterLayout?.labelFor.get(id));
+      const tabTooltip = projectBadge
+        ? (session.workingDir ? `${name} (${session.workingDir})` : name)
+        : parsedName && parsedName.suffix
+          ? (session.workingDir ? `${parsedName.prefix} (${session.workingDir})` : parsedName.prefix)
+          : (session.workingDir || '');
 
       // Rich rows only (the detailed sidebar OR the vertical tab rail): the home
       // screen's created/state stamps and a status pill. richRow is null in every
@@ -8000,7 +8062,7 @@ class CodemanApp {
           <span class="tab-status ${status}" aria-hidden="true"></span>
           <span class="tab-info">
             <span class="tab-name-row">
-              ${tabModeHtml}
+              ${projectBadgeHtml}${tabModeHtml}
               <span class="tab-name" data-session-id="${id}" data-full-name="${escapeHtml(name)}">${tabLabel}</span>
               ${paneExitBadge ? `<span class="tab-exited-badge" data-label="${escapeHtml(paneExitBadge)}" aria-hidden="true">${escapeHtml(paneExitBadge)}</span>` : ''}
               ${inlineSessionActions ? tabActionsHtml : ''}
@@ -8035,7 +8097,8 @@ class CodemanApp {
             ref.kind === 'session'
               ? rowHtml.get(ref.id) || ''
               : this.renderWebviewTab?.(ref.id, webviewSlots.get(ref.id) ?? Infinity) || '',
-          escapeHtml
+          escapeHtml,
+          projectBadges ? (section) => this._renderProjectGroupBadge(projectBadges, section) : undefined
         )
       );
       this._hiddenTabGroupByRef = new Map(Object.entries(groupProjection.hiddenTabGroupByRef));
@@ -8049,6 +8112,8 @@ class CodemanApp {
     }
     this._lastTabGroupStructureKey = this._tabGroupStructureKey(groupProjection);
     this._lastTabClusterKey = clusterLayout ? clusterLayout.key : null;
+    this._lastCaseBadgesSig = projectBadges?.signature ?? '';
+    container.classList.toggle('tabs-project-badges', !!projectBadges);
 
     container.innerHTML = parts.join('');
     container.classList.toggle('session-tabs--grouped', !!groupProjection);
