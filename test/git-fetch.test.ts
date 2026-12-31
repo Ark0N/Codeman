@@ -529,8 +529,8 @@ describe.skipIf(!gitPresent)('runFetch (the whole tree, not just the git parent)
 
         // The answer went out before the tree died: that is the whole point of the fix, and it is why the
         // escalation is given its own time here instead of being cancelled when the promise settles.
-        const deadline = Date.now() + FETCH_KILL_ESCALATION_MS + 2_000;
-        while (Date.now() < deadline && scanProc().some((p) => p.pgrp === parent!.pgrp)) await sleep(50);
+        const deadline = performance.now() + FETCH_KILL_ESCALATION_MS + 2_000;
+        while (performance.now() < deadline && scanProc().some((p) => p.pgrp === parent!.pgrp)) await sleep(50);
         expect(scanProc().some((p) => p.pgrp === parent!.pgrp)).toBe(false);
 
         // Nothing of this test's own is left running either.
@@ -579,12 +579,12 @@ describe.skipIf(process.platform === 'win32')('runFetch (one bound for the confi
     const savedPath = process.env.PATH;
     process.env.PATH = `${bin}:${savedPath ?? ''}`;
     try {
-      const started = Date.now();
+      const started = performance.now();
       const err = (await runFetch(dir, buildFetchArgs(), { timeoutMs: 1_000 }).catch((e) => e)) as {
         code?: unknown;
         killed?: boolean;
       };
-      const elapsed = Date.now() - started;
+      const elapsed = performance.now() - started;
 
       expect(err.code).toBe('ETIMEDOUT');
       expect(err.killed).toBe(true);
