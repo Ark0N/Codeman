@@ -276,6 +276,11 @@ export interface PaneCaptureOptions {
   capturedAlternateOn?: boolean;
 }
 
+export interface PaneMouseState {
+  tmuxMouse: boolean;
+  paneTracking: boolean;
+}
+
 /**
  * Terminal multiplexer interface.
  *
@@ -287,6 +292,7 @@ export interface PaneCaptureOptions {
  * - `sessionDied` (data: { sessionId: string }) - Session died unexpectedly
  * - `statsUpdated` (sessions: MuxSessionWithStats[]) - Stats refreshed
  * - `paneExitsUpdated` () - A pane read finished; ask `getPaneExit()` (and `getPaneCurrentPath()`) per session
+ * - `paneMouseStateUpdated` (data: { sessionId: string; tmuxMouse: boolean; paneTracking: boolean }) - Internal pane mouse state update
  */
 export interface TerminalMultiplexer extends EventEmitter {
   /** Which backend this instance uses */
@@ -402,8 +408,8 @@ export interface TerminalMultiplexer extends EventEmitter {
   /** Check if the pane in a session is dead (command exited but remain-on-exit keeps it alive) */
   isPaneDead(muxName: string): boolean;
 
-  /** Whether the live pane has enabled terminal mouse tracking, or null when tmux cannot report it. */
-  getPaneMouseTracking?(muxName: string): Promise<boolean | null>;
+  /** Read tmux's mouse option and the pane program's mouse_any_flag, or null when unavailable. */
+  getPaneMouseState?(muxName: string): Promise<PaneMouseState | null>;
 
   /**
    * What the last pane read saw of this session's agent, or `undefined` for

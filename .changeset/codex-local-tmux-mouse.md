@@ -2,4 +2,4 @@
 'aicodeman': patch
 ---
 
-Keep tmux mouse mode enabled for local Codex sessions and probe `#{mouse_any_flag}` on reattach to seed mouse tracking for `strip-full` modes.
+Set `mouse on` before `respawn-pane` when launching local Codex and use the pane's `#{mouse_any_flag}` for `cliMouseTracking` while tmux mouse mode is on.

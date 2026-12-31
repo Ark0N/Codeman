@@ -245,7 +245,9 @@ Measured 2026-10-11 against the installed builds or their source: every CLI in t
 
 ## Local tmux mouse mode
 
-`capabilities.localTmuxMouse: true` keeps tmux mouse mode enabled for a local session whose CLI follows that option, even with one pane. Codex is the only stock CLI that declares it. Remote, Docker, and adopted sessions use the usual split-pane rule.
+`capabilities.localTmuxMouse: true` opts a CLI into local tmux mouse mode at startup. Codex is the only stock CLI that declares it. Codex 0.162.0 and 0.180.0 read tmux's `mouse` option at startup. Codex 0.180.0 also drops tracking on the next resize if `mouse` is turned off later.
+
+`createSession` and `respawnPane` synchronously set `mouse on` before `respawn-pane` for eligible local sessions. With one pane, `runMouseModeSyncTick` keeps mouse mode on while `#{mouse_any_flag}=1` or during the 10-second startup grace period. Already-running untracked panes with mouse mode off stay off. Remote, Docker, and adopted sessions use the usual split-pane rule.
 
 ## Arg-template safety
 

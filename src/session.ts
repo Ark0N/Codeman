@@ -80,7 +80,7 @@ import { PATH_PROBE_TIMEOUT_MS, WORKSPACE_REALPATH_RETRY_MS } from './config/pat
 import { matchesPattern } from './config/cli-registry/patterns.js';
 import { probeDockerCliVersion } from './docker-hosts.js';
 import { probeRemoteCliVersion } from './remote-hosts.js';
-import type { TerminalMultiplexer, MuxSession } from './mux-interface.js';
+import type { TerminalMultiplexer, MuxSession, PaneMouseState } from './mux-interface.js';
 import { TaskTracker, type BackgroundTask } from './task-tracker.js';
 import { RalphTracker } from './ralph-tracker.js';
 import { BashToolParser } from './bash-tool-parser.js';
@@ -627,8 +627,11 @@ export class Session extends EventEmitter {
    */
   private _cliMouseModes = new Set<number>();
   private _cliMouseTracking = false;
+  private _muxMouseAuthoritative = false;
   private _muxMouseTracking: boolean | undefined;
   private _cliMouseModeObserved = false;
+  private _muxMouseRefreshTimer: NodeJS.Timeout | null = null;
+  private _initialMuxMouseProbe: Promise<PaneMouseState | null> | undefined;
   private resolvePromise: ((value: { result: string; cost: number }) => void) | null = null;
   private rejectPromise: ((reason: Error) => void) | null = null;
   private _promptResolved: boolean = false; // Guard against race conditions in runPrompt
@@ -3116,8 +3119,10 @@ export class Session extends EventEmitter {
     if (!match) return;
     const mode = Number(match[1]);
     if (mode !== 1000 && mode !== 1001 && mode !== 1002 && mode !== 1003) return;
-    // tmux mouse_any_flag seeds the initial reattach state. Live DECSET and
-    // DECRST sequences take precedence once observed.
+    if (this._muxMouseAuthoritative) {
+      this._scheduleMuxMouseStateRefresh();
+      return;
+    }
     this._cliMouseModeObserved = true;
     this._muxMouseTracking = undefined;
     if (match[2] === 'h') this._cliMouseModes.add(mode);
@@ -3125,15 +3130,56 @@ export class Session extends EventEmitter {
     this._syncCliMouseTracking();
   }
 
-  setMuxMouseTracking(active: boolean): void {
-    if (this._cliMouseModeObserved || this._isStopped) return;
-    this._muxMouseTracking = active;
+  setMuxMouseState(state: PaneMouseState): void {
+    if (this._isStopped || (!isAltScreenStripMode(this.mode) && !isMuxMouseStripMode(this.mode, this._useMux))) return;
+    if (state.tmuxMouse) {
+      this._muxMouseAuthoritative = true;
+      this._muxMouseTracking = state.paneTracking;
+      this._syncCliMouseTracking();
+      return;
+    }
+    if (this._muxMouseAuthoritative) {
+      this._muxMouseAuthoritative = false;
+      this._cliMouseModes.clear();
+      this._cliMouseModeObserved = false;
+      this._muxMouseTracking = state.paneTracking;
+    } else if (!this._cliMouseModeObserved) {
+      this._muxMouseTracking = state.paneTracking;
+    }
     this._syncCliMouseTracking();
+  }
+
+  private _scheduleMuxMouseStateRefresh(): void {
+    const muxName = this._muxSession?.muxName;
+    if (!this._mux?.getPaneMouseState || !muxName || this._isStopped || this._muxMouseRefreshTimer) return;
+
+    const attachedPty = this.ptyProcess;
+    this._muxMouseRefreshTimer = setTimeout(() => {
+      this._muxMouseRefreshTimer = null;
+      if (this._isStopped || this.ptyProcess !== attachedPty || !this._mux?.getPaneMouseState) return;
+      void this._mux
+        .getPaneMouseState(muxName)
+        .then((state) => {
+          if (state && !this._isStopped && this.ptyProcess === attachedPty) this.setMuxMouseState(state);
+        })
+        .catch(() => {});
+    }, 250);
+    this._muxMouseRefreshTimer.unref?.();
+  }
+
+  private _cancelMuxMouseRefresh(): void {
+    if (this._muxMouseRefreshTimer) {
+      clearTimeout(this._muxMouseRefreshTimer);
+      this._muxMouseRefreshTimer = null;
+    }
+    this._initialMuxMouseProbe = undefined;
   }
 
   private _resetCliMouseTracking(): void {
     // A new pane starts with no mouse mode until it asks for one.
+    this._cancelMuxMouseRefresh();
     this._cliMouseModes.clear();
+    this._muxMouseAuthoritative = false;
     this._muxMouseTracking = undefined;
     this._cliMouseModeObserved = false;
     this._syncCliMouseTracking();
@@ -3141,7 +3187,13 @@ export class Session extends EventEmitter {
 
   /** Emit only on a real transition: a TUI re-emitting its enable on every repaint costs nothing. */
   private _syncCliMouseTracking(): void {
-    const active = this._cliMouseModeObserved ? this._cliMouseModes.size > 0 : this._muxMouseTracking === true;
+    // Hold attach-time DECSETs until the initial probe identifies who sent them.
+    if (this._initialMuxMouseProbe && !this._muxMouseAuthoritative) return;
+    const active = this._muxMouseAuthoritative
+      ? this._muxMouseTracking === true
+      : this._cliMouseModeObserved
+        ? this._cliMouseModes.size > 0
+        : this._muxMouseTracking === true;
     if (active === this._cliMouseTracking) return;
     this._cliMouseTracking = active;
     this.emit('mouseTrackingChanged', active);
@@ -3389,7 +3441,7 @@ export class Session extends EventEmitter {
     // AFTER the mux branch and would otherwise stomp the restored conversation
     // straight back to the launch id.
     let restoredConversation: string | undefined;
-    let mouseTrackingProbe: Promise<boolean | null> | undefined;
+    let mouseStateProbe: Promise<PaneMouseState | null> | undefined;
 
     // If mux wrapping is enabled, create or attach to a mux session
     if (this._useMux && this._mux) {
@@ -3434,9 +3486,18 @@ export class Session extends EventEmitter {
         });
 
         const muxName = this._muxSession?.muxName;
-        if (isRestored && isAltScreenStripMode(this.mode) && muxName && this._mux.getPaneMouseTracking) {
-          // Register the PTY listeners before awaiting the probe so startup output is read.
-          mouseTrackingProbe = this._mux.getPaneMouseTracking(muxName).catch(() => null);
+        if (isAltScreenStripMode(this.mode) && muxName) {
+          const wantsLocalMouse =
+            !this._remote && !this._docker && !this._adopt && getCli(this.mode)?.capabilities.localTmuxMouse === true;
+          if (!isRestored && wantsLocalMouse) {
+            this._muxMouseAuthoritative = true;
+            this._muxMouseTracking = false;
+          }
+          if ((isRestored || wantsLocalMouse) && this._mux.getPaneMouseState) {
+            // Register the PTY listeners before awaiting the probe so startup output is read.
+            mouseStateProbe = this._mux.getPaneMouseState(muxName).catch(() => null);
+            this._initialMuxMouseProbe = mouseStateProbe;
+          }
         }
 
         // Set claudeSessionId — when resuming, the Claude conversation ID is the
@@ -3703,10 +3764,16 @@ export class Session extends EventEmitter {
       this.emit('exit', exitCode);
     });
 
-    if (mouseTrackingProbe) {
+    if (mouseStateProbe) {
       const attachedPty = this.ptyProcess;
-      const mouseTracking = await mouseTrackingProbe;
-      if (mouseTracking !== null && this.ptyProcess === attachedPty) this.setMuxMouseTracking(mouseTracking);
+      const mouseState = await mouseStateProbe;
+      if (this._initialMuxMouseProbe === mouseStateProbe) {
+        this._initialMuxMouseProbe = undefined;
+        if (!this._isStopped && this.ptyProcess === attachedPty) {
+          if (mouseState) this.setMuxMouseState(mouseState);
+          else this._syncCliMouseTracking();
+        }
+      }
     }
   }
 
@@ -4788,6 +4855,7 @@ export class Session extends EventEmitter {
   }
 
   private _clearAllTimers(): void {
+    this._cancelMuxMouseRefresh();
     // Stop re-sending Enter for a prompt this session will never take now
     this._submitVerifier?.cancel();
     this._submitVerifier = null;
