@@ -679,6 +679,8 @@ export interface CliCapabilities {
    * (`jcode server stop`). Absent = every descendant is killed, as for every other CLI.
    */
   sharedDaemon?: boolean;
+  /** Keep tmux mouse mode enabled for a local pane whose CLI follows that option. */
+  localTmuxMouse?: boolean;
   keyboardAccessory: 'agent' | 'shell';
   /** Multi-user: this CLI is a raw shell, so its commands need the privileged gate. */
   privilegedCommandGate: boolean;

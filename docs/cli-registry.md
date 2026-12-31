@@ -243,6 +243,10 @@ Measured 2026-10-11 against the installed builds or their source: every CLI in t
 
 `capabilities.sharedDaemon: true` says the CLI's TUI is a client of one per-user daemon that its first client starts (in its own session and process group) and every later session shares. jcode is the one stock entry that declares it. A session kill normally signals every descendant of the pane by parent pid, and the daemon is still a descendant of the pane that started it, so closing that one tab cut every other session of the CLI off (measured with jcode). With the flag set, `killSession` signals only the descendants still in the pane's own process group (`descendantsInPaneGroup()` in `src/proc-tree.ts`, one bounded `ps -o pid=,pgid=` lookup; a lookup that fails keeps the full kill). `test/proc-walk-bounds.test.ts` pins that jcode alone declares it, so no other CLI's kill changes.
 
+## Local tmux mouse mode
+
+`capabilities.localTmuxMouse: true` keeps tmux mouse mode enabled for a local session whose CLI follows that option, even with one pane. Codex is the only stock CLI that declares it. Remote, Docker, and adopted sessions use the usual split-pane rule.
+
 ## Arg-template safety
 
 The composed command line is interpolated into `bash -c "…"` inside tmux, which makes command construction a security boundary. Four independent layers keep config out of it:

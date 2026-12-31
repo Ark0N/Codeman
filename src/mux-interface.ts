@@ -402,6 +402,9 @@ export interface TerminalMultiplexer extends EventEmitter {
   /** Check if the pane in a session is dead (command exited but remain-on-exit keeps it alive) */
   isPaneDead(muxName: string): boolean;
 
+  /** Whether the live pane has enabled terminal mouse tracking, or null when tmux cannot report it. */
+  getPaneMouseTracking?(muxName: string): Promise<boolean | null>;
+
   /**
    * What the last pane read saw of this session's agent, or `undefined` for
    * UNKNOWN (Ark0N/Codeman#446). Unlike `isPaneDead()` this costs nothing: it

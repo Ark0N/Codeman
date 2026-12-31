@@ -1,10 +1,13 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Session, isAltScreenStripMode, isMuxAltScreenOnlyStripMode, isMuxMouseStripMode } from '../src/session.js';
 import { STOCK_CLIS } from '../src/config/cli-registry/stock.js';
 import { stripReplayBuffer } from '../src/web/routes/session-routes.js';
+import type { MuxSession, TerminalMultiplexer } from '../src/mux-interface.js';
 
 type SessionInternals = {
   _handleTerminalOutput(data: string): void;
+  _muxMouseTracking: boolean | undefined;
+  _cliMouseModeObserved: boolean;
 };
 
 function handleOutput(session: Session, data: string): void {
@@ -325,6 +328,121 @@ describe('stripped mouse-tracking state', () => {
 
     expect(trackingOf(session)).toBeUndefined();
     expect(session.terminalBuffer).toBe('\x1b[?1002hhtop');
+  });
+});
+
+describe('tmux mouse tracking on reattach', () => {
+  const muxName = 'codeman-aaaabbbb';
+  let session: Session | undefined;
+
+  function restoredSession(mode: MuxSession['mode']) {
+    const getPaneMouseTracking = vi.fn(async (): Promise<boolean | null> => true);
+    const mux = {
+      backend: 'tmux',
+      isAvailable: () => true,
+      muxSessionExists: () => true,
+      isPaneDead: () => false,
+      setAttached: () => {},
+      killSession: async () => true,
+      respawnPane: async () => 4242,
+      getPaneMouseTracking,
+    } as unknown as TerminalMultiplexer;
+    const muxSession: MuxSession = {
+      muxName,
+      sessionId: 'aaaabbbb',
+      pid: 4242,
+      createdAt: Date.now(),
+      workingDir: '/tmp',
+      mode,
+      attached: false,
+    };
+    session = new Session({ id: muxSession.sessionId, workingDir: '/tmp', mode, useMux: true, mux, muxSession });
+    return { session, getPaneMouseTracking };
+  }
+
+  afterEach(async () => {
+    await session?.stop();
+    session = undefined;
+  });
+
+  it.each(['codex', 'claude', 'gemini'] as const)(
+    'seeds tracking for reattached %s until a live change',
+    async (mode) => {
+      const { session, getPaneMouseTracking } = restoredSession(mode);
+      const changes = vi.fn();
+      session.on('mouseTrackingChanged', changes);
+
+      await session.startInteractive({ attachOnly: true });
+
+      expect(getPaneMouseTracking).toHaveBeenCalledExactlyOnceWith(muxName);
+      expect(session.toState().cliMouseTracking).toBe(true);
+
+      handleOutput(session, '\x1b[?1003l');
+
+      expect(session.toState().cliMouseTracking).toBeUndefined();
+      expect(changes.mock.calls).toEqual([[true], [false]]);
+    }
+  );
+
+  it.each(['opencode', 'antigravity'] as const)('skips the probe for reattached %s', async (mode) => {
+    const { session, getPaneMouseTracking } = restoredSession(mode);
+
+    await session.startInteractive({ attachOnly: true });
+
+    expect(getPaneMouseTracking).not.toHaveBeenCalled();
+    expect(session.toState().cliMouseTracking).toBeUndefined();
+  });
+
+  it('ignores a positive probe result after a live mouse disable', async () => {
+    const { session } = restoredSession('codex');
+    const changes = vi.fn();
+    session.on('mouseTrackingChanged', changes);
+
+    handleOutput(session, '\x1b[?1003l');
+    session.setMuxMouseTracking(true);
+
+    expect(session.toState().cliMouseTracking).toBeUndefined();
+    expect(changes).not.toHaveBeenCalled();
+    expect((session as unknown as SessionInternals)._muxMouseTracking).toBeUndefined();
+  });
+
+  it('ignores a positive probe result after stop', async () => {
+    const session = new Session({ workingDir: '/tmp', mode: 'codex' });
+    const changes = vi.fn();
+    session.on('mouseTrackingChanged', changes);
+
+    await session.stop();
+    session.setMuxMouseTracking(true);
+
+    expect(session.toState().cliMouseTracking).toBeUndefined();
+    expect(changes).not.toHaveBeenCalled();
+  });
+
+  it.each(['null', 'rejection'] as const)('leaves tracking off when the probe returns %s', async (result) => {
+    const { session, getPaneMouseTracking } = restoredSession('codex');
+    if (result === 'null') getPaneMouseTracking.mockResolvedValue(null);
+    else getPaneMouseTracking.mockRejectedValue(new Error('tmux query failed'));
+
+    await session.startInteractive({ attachOnly: true });
+
+    expect(getPaneMouseTracking).toHaveBeenCalledExactlyOnceWith(muxName);
+    expect(session.toState().cliMouseTracking).toBeUndefined();
+  });
+
+  it.each(['tmux probe', 'live mouse enable'] as const)('clears tracking set by %s on CLI restart', async (source) => {
+    const { session } = restoredSession('codex');
+    if (source === 'tmux probe') session.setMuxMouseTracking(true);
+    else handleOutput(session, '\x1b[?1003h');
+    expect(session.toState().cliMouseTracking).toBe(true);
+
+    expect(await session.restartCli()).toBe(true);
+
+    expect(session.toState().cliMouseTracking).toBeUndefined();
+    const internal = session as unknown as SessionInternals;
+    expect(internal._muxMouseTracking).toBeUndefined();
+    expect(internal._cliMouseModeObserved).toBe(false);
+    session.setMuxMouseTracking(true);
+    expect(session.toState().cliMouseTracking).toBe(true);
   });
 });
 

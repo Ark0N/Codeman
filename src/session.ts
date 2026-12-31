@@ -627,6 +627,8 @@ export class Session extends EventEmitter {
    */
   private _cliMouseModes = new Set<number>();
   private _cliMouseTracking = false;
+  private _muxMouseTracking: boolean | undefined;
+  private _cliMouseModeObserved = false;
   private resolvePromise: ((value: { result: string; cost: number }) => void) | null = null;
   private rejectPromise: ((reason: Error) => void) | null = null;
   private _promptResolved: boolean = false; // Guard against race conditions in runPrompt
@@ -2838,6 +2840,7 @@ export class Session extends EventEmitter {
       return false;
     }
     this._pendingEnvUnsets.clear();
+    this._resetCliMouseTracking();
     // A relaunch in the same pane, so any exit observed of the previous command
     // is history. Without this the caller's persist-and-broadcast writes the old
     // exit straight back onto a session that is running again.
@@ -3113,14 +3116,32 @@ export class Session extends EventEmitter {
     if (!match) return;
     const mode = Number(match[1]);
     if (mode !== 1000 && mode !== 1001 && mode !== 1002 && mode !== 1003) return;
+    // tmux mouse_any_flag seeds the initial reattach state. Live DECSET and
+    // DECRST sequences take precedence once observed.
+    this._cliMouseModeObserved = true;
+    this._muxMouseTracking = undefined;
     if (match[2] === 'h') this._cliMouseModes.add(mode);
     else this._cliMouseModes.delete(mode);
     this._syncCliMouseTracking();
   }
 
+  setMuxMouseTracking(active: boolean): void {
+    if (this._cliMouseModeObserved || this._isStopped) return;
+    this._muxMouseTracking = active;
+    this._syncCliMouseTracking();
+  }
+
+  private _resetCliMouseTracking(): void {
+    // A new pane starts with no mouse mode until it asks for one.
+    this._cliMouseModes.clear();
+    this._muxMouseTracking = undefined;
+    this._cliMouseModeObserved = false;
+    this._syncCliMouseTracking();
+  }
+
   /** Emit only on a real transition: a TUI re-emitting its enable on every repaint costs nothing. */
   private _syncCliMouseTracking(): void {
-    const active = this._cliMouseModes.size > 0;
+    const active = this._cliMouseModeObserved ? this._cliMouseModes.size > 0 : this._muxMouseTracking === true;
     if (active === this._cliMouseTracking) return;
     this._cliMouseTracking = active;
     this.emit('mouseTrackingChanged', active);
@@ -3368,6 +3389,7 @@ export class Session extends EventEmitter {
     // AFTER the mux branch and would otherwise stomp the restored conversation
     // straight back to the launch id.
     let restoredConversation: string | undefined;
+    let mouseTrackingProbe: Promise<boolean | null> | undefined;
 
     // If mux wrapping is enabled, create or attach to a mux session
     if (this._useMux && this._mux) {
@@ -3410,6 +3432,12 @@ export class Session extends EventEmitter {
           spawnErrLabel: 'mux attachment',
           attachOnly,
         });
+
+        const muxName = this._muxSession?.muxName;
+        if (isRestored && isAltScreenStripMode(this.mode) && muxName && this._mux.getPaneMouseTracking) {
+          // Register the PTY listeners before awaiting the probe so startup output is read.
+          mouseTrackingProbe = this._mux.getPaneMouseTracking(muxName).catch(() => null);
+        }
 
         // Set claudeSessionId — when resuming, the Claude conversation ID is the
         // resumed one. `_pinOmpRespawnId()` (called just above, inside
@@ -3674,6 +3702,12 @@ export class Session extends EventEmitter {
       }
       this.emit('exit', exitCode);
     });
+
+    if (mouseTrackingProbe) {
+      const attachedPty = this.ptyProcess;
+      const mouseTracking = await mouseTrackingProbe;
+      if (mouseTracking !== null && this.ptyProcess === attachedPty) this.setMuxMouseTracking(mouseTracking);
+    }
   }
 
   /**
@@ -4746,11 +4780,7 @@ export class Session extends EventEmitter {
     this._messages = [];
     this._lineBuffer = '';
     this._altScreenSeqCarry = '';
-    // A restarted pane starts with no mouse mode: the new program has not asked
-    // for one yet, and carrying the old CLI's state over would report clicks
-    // into a program that never enabled tracking.
-    this._cliMouseModes.clear();
-    this._syncCliMouseTracking();
+    this._resetCliMouseTracking();
     // Nor does it start inside a dialog. Announced, so a pending alert for the old
     // pane's dialog is resolved rather than left behind it.
     this._clearScreenBlocked();

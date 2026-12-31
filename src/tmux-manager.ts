@@ -1155,6 +1155,23 @@ function isValidMuxName(name: string): boolean {
   return SAFE_MUX_NAME_PATTERN.test(name) || LEGACY_MUX_NAME_PATTERN.test(name);
 }
 
+function wantsLocalTmuxMouse(session: Pick<MuxSession, 'mode' | 'remote' | 'docker' | 'adopt'>): boolean {
+  return (
+    !session.remote && !session.docker && !session.adopt && getCli(session.mode)?.capabilities.localTmuxMouse === true
+  );
+}
+
+export function buildPaneMouseTrackingCommand(tmux: string, muxName: string): string {
+  return `${tmux} display-message -p -t ${shellescape('=' + muxName + ':0.0')} '#{mouse_any_flag}'`;
+}
+
+export function parsePaneMouseTrackingFlag(stdout: string): boolean | null {
+  const flag = stdout.trim();
+  if (flag === '1') return true;
+  if (flag === '0') return false;
+  return null;
+}
+
 function isValidTerminalDimension(value: number): boolean {
   return Number.isSafeInteger(value) && value > 0 && value <= 1000;
 }
@@ -2911,9 +2928,9 @@ export class TmuxManager extends EventEmitter implements TerminalMultiplexer {
       await new Promise((resolve) => setTimeout(resolve, TMUX_CREATION_WAIT_MS));
 
       // Non-critical tmux config — run in parallel to avoid blocking event loop.
-      // These configure UX niceties (no status bar, true color).
-      // Mouse mode is OFF by default so xterm.js handles text selection natively.
-      // It gets enabled dynamically when panes are split (agent teams).
+      // Configure the status bar, true color, and mouse mode in parallel.
+      // Local CLIs that follow tmux mouse mode start with it on. For other
+      // sessions, the sync tick enables it when panes are split.
       const configPromises: Promise<void>[] = [
         // Disable tmux status bar — Codeman's web UI provides session info
         execAsync(`${this.tmux()} set-option -t "${muxName}" status off`, { timeout: EXEC_TIMEOUT_MS })
@@ -2928,6 +2945,14 @@ export class TmuxManager extends EventEmitter implements TerminalMultiplexer {
             /* Already set globally as fallback */
           }),
       ];
+
+      if (wantsLocalTmuxMouse({ mode, remote, docker, adopt })) {
+        configPromises.push(
+          execAsync(`${this.tmux()} set-option -t "${muxName}" mouse on`, { timeout: EXEC_TIMEOUT_MS })
+            .then(() => {})
+            .catch(() => {})
+        );
+      }
 
       // Enable 24-bit true color passthrough — server-wide, set once per lifetime
       if (!this.trueColorConfigured) {
@@ -3052,6 +3077,19 @@ export class TmuxManager extends EventEmitter implements TerminalMultiplexer {
       return output === '1';
     } catch {
       return false;
+    }
+  }
+
+  async getPaneMouseTracking(muxName: string): Promise<boolean | null> {
+    if (IS_TEST_MODE || !isValidMuxName(muxName)) return null;
+    try {
+      const { stdout } = await execAsync(buildPaneMouseTrackingCommand(this.tmux(), muxName), {
+        encoding: 'utf-8',
+        timeout: EXEC_TIMEOUT_MS,
+      });
+      return parsePaneMouseTrackingFlag(stdout);
+    } catch {
+      return null;
     }
   }
 
@@ -4188,9 +4226,8 @@ export class TmuxManager extends EventEmitter implements TerminalMultiplexer {
 
   /**
    * Start periodic mouse mode sync for all tracked sessions.
-   * Polls pane counts every 5s and toggles mouse on/off as needed.
-   * Polls every 5s. On pane count change, toggles mouse on (>1 pane) or off (1 pane).
-   * If enableMouseMode/disableMouseMode fails, lastPaneCount is NOT updated so it retries next poll.
+   * Polls every 5s by default. Mouse mode is on for split panes and local CLIs
+   * that follow the option, and off for other single-pane sessions.
    */
   startMouseModeSync(intervalMs: number = 5000): void {
     if (this.mouseSyncInterval) {
@@ -4199,28 +4236,25 @@ export class TmuxManager extends EventEmitter implements TerminalMultiplexer {
 
     this.mouseSyncInterval = setInterval(async () => {
       if (IS_TEST_MODE) return;
-
-      for (const session of this.sessions.values()) {
-        const panes = await this.listPanes(session.muxName);
-        const count = panes.length;
-        if (count === 0) continue;
-
-        const prev = this.lastPaneCount.get(session.muxName);
-        if (prev === count) continue;
-
-        // Pane count changed — toggle mouse mode
-        if (count > 1) {
-          if (await this.enableMouseMode(session.muxName)) {
-            this.lastPaneCount.set(session.muxName, count);
-          }
-          // If enableMouseMode fails, DON'T update lastPaneCount — retry next poll
-        } else {
-          if (await this.disableMouseMode(session.muxName)) {
-            this.lastPaneCount.set(session.muxName, count);
-          }
-        }
-      }
+      await this.runMouseModeSyncTick();
     }, intervalMs);
+  }
+
+  async runMouseModeSyncTick(): Promise<void> {
+    for (const session of this.sessions.values()) {
+      const panes = await this.listPanes(session.muxName);
+      const count = panes.length;
+      if (count === 0 || count === this.lastPaneCount.get(session.muxName)) continue;
+
+      const updated =
+        count > 1 || wantsLocalTmuxMouse(session)
+          ? await this.enableMouseMode(session.muxName)
+          : await this.disableMouseMode(session.muxName);
+      // Only cache a successful update so a failed command is retried.
+      if (updated) {
+        this.lastPaneCount.set(session.muxName, count);
+      }
+    }
   }
 
   stopMouseModeSync(): void {
