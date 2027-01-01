@@ -134,16 +134,14 @@ block updates on settings you are meant to leave alone.
 ### 4. A restart policy that would not bring the container back
 
 Before signalling the server, the updater asks the Docker daemon for its own
-container's restart policy. If it is `no`, the update is refused: applying it
-would take Codeman down and leave no UI to recover from.
+container's restart policy. A known `no` or `on-failure` policy blocks the
+update because Codeman exits successfully when signalled.
 
-If the policy cannot be read at all (no Docker socket mounted) the update is
-still allowed, but the final step changes: the server exits only when the
-Compose file declared `CODEMAN_RESTART_BY_EXIT=1` (the shipped one does, because
-it is the file that sets `restart: unless-stopped`) or the daemon confirmed an
-auto-restart policy. Otherwise the build completes and the panel asks you to
-restart the container by hand. A container started by plain `docker run` with no
-restart policy therefore gets a staged update, never an outage.
+If the policy cannot be read, the update can proceed. A confirmed `always` or
+`unless-stopped` policy or a Compose declaration of `CODEMAN_RESTART_BY_EXIT=1`
+allows the server to exit. The shipped Compose file declares the flag and sets
+`restart: unless-stopped`. With unknown policy and no declaration, the update is
+staged and the panel asks you to restart the container by hand.
 
 ### What the gate deliberately does not do
 
@@ -183,21 +181,24 @@ in `.env.example`, or the reverse.
 
 1. **Check** — `GET /api/system/update/check` finds the latest release tag, fetches
    that one ref so the gate can read the target's files, and returns any blockers.
-2. **Start** — `POST /api/system/update` re-evaluates the gate, writes `queued` to
-   `update-status.json`, stages `self-update.sh` outside the repo and runs it.
-3. **Apply** — stash if dirty, fetch the tag, check it out, `npm install
-   --include=dev`, `npm run build`. A failure at any step rolls back to the
-   previous commit, rebuilds it and reports `failed`; the server is never
-   restarted into a broken build.
-4. **Restart** — write the terminal `restarting` marker, then signal the server.
-   The container exits and Docker restarts it.
+2. **Start** - `POST /api/system/update` re-evaluates the gate, stages
+   `self-update.sh` outside the repo, writes `queued` to `update-status.json`,
+   and runs the script.
+3. **Apply** - On Compose, stash only tracked changes. Untracked files stay in
+   place. Fetch and check out the release tag, install dependencies with
+   `npm install --include=dev`, and run `npm run build`. A checkout that fails
+   halfway, or an install or build failure, triggers a rollback. The status
+   reports whether the previous commit, dependencies, and build were restored.
+4. **Restart** - when restart by exit is enabled, write the `restarting` marker
+   before signalling the server. Docker restarts the container after it exits.
+   With an unknown policy and no Compose declaration, report that a manual
+   restart is needed.
 5. **Reconcile** — the rebooted server compares its own version against the target
    and flips the status to `completed` or `failed`. The browser, still polling,
    picks that up.
 
-Step 4 kills the updater script along with the container — unlike the systemd
-path, it does not outlive the restart. That is safe only because the terminal
-marker is written first, which is why nothing may be appended after the kill.
+When the container exits, it kills the updater script. The rebooted server
+uses the marker written before the signal to reconcile the update.
 
 ## Troubleshooting
 

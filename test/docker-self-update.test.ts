@@ -77,10 +77,10 @@ describe('isAutoRestartPolicy', () => {
   it('accepts the policies that relaunch the container after the server exits', () => {
     expect(isAutoRestartPolicy('unless-stopped')).toBe(true);
     expect(isAutoRestartPolicy('always')).toBe(true);
-    expect(isAutoRestartPolicy('on-failure')).toBe(true);
   });
 
-  it('rejects "no" and unknown values', () => {
+  it('rejects policies that do not relaunch after a successful exit and unknown values', () => {
+    expect(isAutoRestartPolicy('on-failure')).toBe(false);
     expect(isAutoRestartPolicy('no')).toBe(false);
     expect(isAutoRestartPolicy('')).toBe(false);
     expect(isAutoRestartPolicy(null)).toBe(false);
@@ -102,6 +102,7 @@ describe('shouldRestartByExit', () => {
   // nothing restarts would otherwise go down with no UI left to recover it.
   it('does NOT exit on an unknown or non-restarting policy without the declaration', () => {
     expect(shouldRestartByExit(false, null)).toBe(false);
+    expect(shouldRestartByExit(false, 'on-failure')).toBe(false);
     expect(shouldRestartByExit(false, 'no')).toBe(false);
     expect(shouldRestartByExit(false, '')).toBe(false);
   });

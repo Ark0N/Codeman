@@ -46,7 +46,8 @@ FROM_VERSION=""
 NODE="node"
 LOG="/dev/null"
 PREV_SHA=""
-DO_STASH=0
+PRE_CHECKOUT_STATUS=""
+ADDED_PATH_EXISTED=0
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -61,7 +62,7 @@ while [[ $# -gt 0 ]]; do
     --prev-sha) PREV_SHA="$2"; shift 2 ;;
     --server-pid) SERVER_PID="$2"; shift 2 ;;
     --restart-by-exit) RESTART_BY_EXIT="$2"; shift 2 ;;
-    --stash) DO_STASH=1; shift ;;
+    --stash) shift ;; # Older callers pass this; the runner checks the live tree.
     *) shift ;;
   esac
 done
@@ -116,7 +117,10 @@ write_status() {
     const tmp = f + ".tmp-" + process.pid;
     fs.writeFileSync(tmp, JSON.stringify(s, null, 2));
     fs.renameSync(tmp, f);
-  ' || echo "[self-update] WARN: status write failed ($phase)"
+  ' || {
+    echo "[self-update] WARN: status write failed ($phase)"
+    return 1
+  }
 }
 
 # Run a slow step with a heartbeat so the status file (and the UI polling it) keeps
@@ -155,32 +159,116 @@ fail() {
   exit 1
 }
 
+# Remove release additions left untracked by a partial checkout.
+remove_added_release_files() {
+  [[ "$ADDED_PATH_EXISTED" == 0 ]] || return 0
+  local rel_path parent
+  while IFS= read -r -d '' rel_path; do
+    [[ -n "$rel_path" && "$rel_path" != /* && "/$rel_path/" != */../* ]] || continue
+    # Rollback may have restored a symlink or submodule at a parent path.
+    parent="$rel_path"
+    while [[ "$parent" == */* ]]; do
+      parent=${parent%/*}
+      [[ ! -L "$parent" && ! -e "$parent/.git" ]] || continue 2
+    done
+    [[ -e "$rel_path" || -L "$rel_path" ]] || continue
+    rm -f -- "$rel_path" || continue
+    parent="$rel_path"
+    while [[ "$parent" == */* ]]; do
+      parent=${parent%/*}
+      rmdir -- "$parent" 2>/dev/null || break
+    done
+  done < <(git diff -z --no-renames --name-only --diff-filter=A "$PREV_SHA" "refs/tags/$TAG" || true)
+}
+
 # Restore the previous commit + working build so the still-running server keeps
 # serving good code. We do NOT restart on failure.
 rollback_and_fail() {
-  local msg="$1"
-  echo "[self-update] $msg — rolling back to ${PREV_SHA:-<none>}"
-  if [[ -n "$PREV_SHA" ]]; then
-    git checkout --force "$PREV_SHA" >/dev/null 2>&1 || true
-    npm install --no-fund --no-audit --include=dev >/dev/null 2>&1 || true
-    npm run build >/dev/null 2>&1 || true
+  local msg="$1" stash_first="${2:-0}"
+  local rollback_stash="codeman-failed-update-$UPDATE_ID"
+  local stash_before stash_after stash_details="" stash_result=0
+  local install_failed=0 build_failed=0
+  echo "[self-update] $msg - rolling back to $PREV_SHA"
+  # The install and the build can change tracked files (the lockfile). Set those
+  # changes aside rather than discard them: some may be an edit made meanwhile.
+  # A partial checkout can leave new files with the old HEAD. Checking out that
+  # same HEAD would keep those files, so save tracked changes first in that case.
+  if [[ "$stash_first" == 1 ]] || ! git checkout --detach "$PREV_SHA"; then
+    stash_before=$(git rev-parse --verify --quiet refs/stash) || true
+    git stash push -m "$rollback_stash" || stash_result=$?
+    # A successful stash command can be a no-op when there are no tracked edits.
+    stash_after=$(git rev-parse --verify --quiet refs/stash) || true
+    if [[ -n "$stash_after" && "$stash_after" != "$stash_before" ]]; then
+      if [[ -n "$STASH_REF" ]]; then
+        stash_details=". Tracked changes were saved in $rollback_stash, above $STASH_REF in the stash stack."
+      else
+        stash_details=". Tracked changes were saved in $rollback_stash."
+      fi
+    fi
+    if [[ "$stash_result" != 0 ]]; then
+      local current_head restore_note=""
+      if [[ "$stash_first" == 1 ]]; then
+        current_head=$(git rev-parse --verify HEAD 2>/dev/null || true)
+        if [[ "$current_head" == "$PREV_SHA" && -z "$PRE_CHECKOUT_STATUS" ]]; then
+          # Restore the clean pre-checkout worktree without writing Git objects or the index.
+          # Files the release added hold the space the previous files need, so remove them first.
+          remove_added_release_files
+          if git restore --source="$PREV_SHA" --worktree -- .; then
+            restore_note=". Restored tracked files to the previous commit"
+          else
+            restore_note=" or restore tracked files"
+          fi
+        fi
+      fi
+      fail "$msg - rollback failed" "Could not stash tracked changes$restore_note$stash_details"
+    fi
+    git checkout --detach "$PREV_SHA" \
+      || fail "$msg - rollback failed" "Could not check out the previous commit$stash_details"
+    if [[ "$stash_first" == 1 ]]; then
+      remove_added_release_files
+    fi
   fi
-  fail "$msg — rolled back to the previous version" "$msg"
+  run_step "installing" "Restoring previous dependencies" npm install --no-fund --no-audit --include=dev \
+    || install_failed=1
+  # A failed install can leave enough dependencies to rebuild a damaged dist/.
+  run_step "building" "Rebuilding previous version" npm run build || build_failed=1
+  if [[ "$install_failed" == 1 && "$build_failed" == 1 ]]; then
+    fail "$msg - rollback failed" "Previous dependency install and build failed$stash_details"
+  elif [[ "$install_failed" == 1 ]]; then
+    fail "$msg - rollback failed" "Previous dependency install failed$stash_details"
+  elif [[ "$build_failed" == 1 ]]; then
+    fail "$msg - rollback failed" "Previous build failed$stash_details"
+  else
+    fail "$msg - rolled back to the previous version" "$msg$stash_details"
+  fi
 }
 
-cd "$REPO" || fail "Install directory not found" "cd $REPO"
-git rev-parse --git-dir >/dev/null 2>&1 || fail "Not a git repository" "$REPO"
+if [[ ! "$TAG" =~ ^(codeman|aicodeman)@[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+  fail "Refusing an unrecognized release tag" "$TAG"
+fi
 
-write_status "preparing" "Preparing update to v$TO_VERSION…"
+cd -- "$REPO" || fail "Install directory not found" "cd $REPO"
+PREV_SHA=$(git rev-parse --verify HEAD) || fail "Could not identify the installed commit" "$REPO"
+
+write_status "preparing" "Preparing update to v$TO_VERSION…" || fail "Could not record update status" "preparing"
 
 # 1) Stash local changes (left for the user to pop — never auto-popped).
-if [[ "$DO_STASH" == "1" ]]; then
+# Compose installs can keep untracked app data inside the checkout.
+UNTRACKED_FILES=normal
+if [[ "$SUPERVISOR" == "docker-compose" ]]; then
+  UNTRACKED_FILES=no
+fi
+DIRTY=$(git status --porcelain --untracked-files="$UNTRACKED_FILES") || fail "Could not inspect local changes" "git status"
+if [[ -n "$DIRTY" ]]; then
   write_status "stashing" "Stashing local changes…"
   STASH_MSG="codeman-pre-update-$UPDATE_ID"
-  if git stash push -u -m "$STASH_MSG" >/dev/null 2>&1; then
-    STASH_REF="$STASH_MSG"
-    echo "[self-update] stashed local changes as $STASH_MSG"
+  if [[ "$SUPERVISOR" == "docker-compose" ]]; then
+    git stash push -m "$STASH_MSG" || fail "Could not save local changes" "git stash"
+  else
+    git stash push -u -m "$STASH_MSG" || fail "Could not save local changes" "git stash"
   fi
+  STASH_REF="$STASH_MSG"
+  echo "[self-update] stashed local changes as $STASH_MSG"
 fi
 
 # 2) Fetch the target tag.
@@ -191,7 +279,24 @@ git fetch --tags --force origin "refs/tags/$TAG:refs/tags/$TAG" 2>/dev/null \
 
 # 3) Check out the release tag (detached HEAD at the release).
 write_status "checkout" "Checking out $TAG…"
-git -c advice.detachedHead=false checkout --force "$TAG" || rollback_and_fail "Could not check out $TAG"
+PRE_CHECKOUT_HEAD=$(git rev-parse --verify HEAD) || fail "Could not identify the commit before checkout" "git rev-parse HEAD"
+PRE_CHECKOUT_STATUS=$(git status --porcelain --untracked-files=no) \
+  || fail "Could not inspect tracked changes before checkout" "git status"
+while IFS= read -r -d '' ADDED_PATH; do
+  if [[ -e "$ADDED_PATH" || -L "$ADDED_PATH" ]]; then
+    ADDED_PATH_EXISTED=1
+    break
+  fi
+done < <(git diff -z --no-renames --name-only --diff-filter=A "$PREV_SHA" "refs/tags/$TAG" || true)
+if ! CHECKOUT_OUTPUT=$(git checkout --detach --no-overwrite-ignore "refs/tags/$TAG" 2>&1); then
+  if POST_CHECKOUT_HEAD=$(git rev-parse --verify HEAD) \
+    && POST_CHECKOUT_STATUS=$(git status --porcelain --untracked-files=no) \
+    && [[ "$POST_CHECKOUT_HEAD" == "$PRE_CHECKOUT_HEAD" && "$POST_CHECKOUT_STATUS" == "$PRE_CHECKOUT_STATUS" ]]; then
+    fail "Could not check out $TAG" "git checkout: ${CHECKOUT_OUTPUT:0:500}"
+  fi
+  echo "[self-update] git checkout: $CHECKOUT_OUTPUT"
+  rollback_and_fail "Could not check out $TAG" 1
+fi
 
 # 4) Install dependencies (heartbeat keeps the UI live during this slow step).
 # --include=dev: tsc and esbuild are devDependencies, and the Compose image sets
@@ -227,8 +332,10 @@ fi
 
 # 6) Restart the service so the new code loads. Write the terminal pre-restart
 #    marker FIRST so the freshly-booted server can reconcile it deterministically.
-write_status "restarting" "Restarting Codeman…"
 echo "[self-update] build OK, restarting via $SUPERVISOR"
+if [[ "$SUPERVISOR" != "docker-compose" || "$RESTART_BY_EXIT" == "1" ]]; then
+  write_status "restarting" "Restarting Codeman…" || fail "Build succeeded but could not record restart status" "restarting"
+fi
 
 case "$SUPERVISOR" in
   systemd)
@@ -272,7 +379,7 @@ case "$SUPERVISOR" in
       exit 0
     fi
     if [[ -n "$SERVER_PID" ]] && kill "$SERVER_PID" 2>/dev/null; then
-      : # container exit + restart policy take it from here
+      exit 0
     else
       MANUAL_CMD="docker restart \$(hostname)  # from the Docker host"
       write_status "completed-needs-manual-restart" "Update staged — restart the Codeman container to apply v$TO_VERSION."
