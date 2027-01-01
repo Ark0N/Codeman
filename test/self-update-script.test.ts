@@ -171,6 +171,10 @@ case "$1" in
     last="\${!#}"
     printf 'git:checkout:%s\\n' "$last" >> "$TRACE"
     if [[ "$FAIL_AT" == checkout && "$last" == *"@$NEW_VERSION" ]]; then exit 1; fi
+    if [[ "$FAIL_AT" == checkout-late-edit && "$last" == "refs/tags/codeman@$NEW_VERSION" ]]; then
+      printf '# late edit\\n' >> .gitignore
+      exit 1
+    fi
     if [[ "$FAIL_AT" == restore-checkout && "$last" == "$PREVIOUS_SHA" ]]; then exit 1; fi
     if [[ "$FAIL_AT" == index-write* && "$last" == "refs/tags/codeman@$NEW_VERSION" ]]; then
       # Limit only the release checkout. Small working files fit, but the index
@@ -678,6 +682,23 @@ it('preserves an edit made while fetching if checkout would overwrite it', () =>
   expect(readTrace().filter((entry) => /^(git:stash|git:checkout:|npm:)/.test(entry))).toEqual([
     `git:checkout:refs/tags/${tag}`,
   ]);
+});
+
+it('preserves a pre-existing untracked file when a late edit triggers Compose checkout rollback', () => {
+  const localFile = join(fixture.repo, 'new-in-release.txt');
+  const previousIgnore = readFileSync(join(fixture.repo, '.gitignore'), 'utf8');
+  writeFileSync(localFile, 'user file\n');
+
+  expect(run({ failAt: 'checkout-late-edit', supervisor: 'docker-compose' })).toBe(1);
+
+  expect(currentStatus()).toMatchObject({
+    phase: 'failed',
+    message: `Could not check out ${tag} - rolled back to the previous version`,
+    error: expect.stringContaining(`codeman-failed-update-${updateId}`),
+  });
+  expect(git(fixture.repo, 'rev-parse', 'HEAD')).toBe(fixture.previousSha);
+  expect(git(fixture.repo, 'show', 'stash@{0}:.gitignore')).toBe(`${previousIgnore}# late edit`);
+  expect(readFileSync(localFile, 'utf8')).toBe('user file\n');
 });
 
 it.each([false, true])('rolls back a partial checkout after an index write failure (prior stash: %s)', (priorStash) => {

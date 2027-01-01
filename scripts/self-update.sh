@@ -47,6 +47,7 @@ NODE="node"
 LOG="/dev/null"
 PREV_SHA=""
 PRE_CHECKOUT_STATUS=""
+ADDED_PATH_EXISTED=0
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -160,6 +161,7 @@ fail() {
 
 # Remove release additions left untracked by a partial checkout.
 remove_added_release_files() {
+  [[ "$ADDED_PATH_EXISTED" == 0 ]] || return 0
   local rel_path parent
   while IFS= read -r -d '' rel_path; do
     [[ -n "$rel_path" && "$rel_path" != /* && "/$rel_path/" != */../* ]] || continue
@@ -209,7 +211,7 @@ rollback_and_fail() {
         current_head=$(git rev-parse --verify HEAD 2>/dev/null || true)
         if [[ "$current_head" == "$PREV_SHA" && -z "$PRE_CHECKOUT_STATUS" ]]; then
           # Restore the clean pre-checkout worktree without writing Git objects or the index.
-          # They hold the space the previous files need, so remove them first.
+          # Files the release added hold the space the previous files need, so remove them first.
           remove_added_release_files
           if git restore --source="$PREV_SHA" --worktree -- .; then
             restore_note=". Restored tracked files to the previous commit"
@@ -280,6 +282,12 @@ write_status "checkout" "Checking out $TAG…"
 PRE_CHECKOUT_HEAD=$(git rev-parse --verify HEAD) || fail "Could not identify the commit before checkout" "git rev-parse HEAD"
 PRE_CHECKOUT_STATUS=$(git status --porcelain --untracked-files=no) \
   || fail "Could not inspect tracked changes before checkout" "git status"
+while IFS= read -r -d '' ADDED_PATH; do
+  if [[ -e "$ADDED_PATH" || -L "$ADDED_PATH" ]]; then
+    ADDED_PATH_EXISTED=1
+    break
+  fi
+done < <(git diff -z --no-renames --name-only --diff-filter=A "$PREV_SHA" "refs/tags/$TAG" || true)
 if ! CHECKOUT_OUTPUT=$(git checkout --detach --no-overwrite-ignore "refs/tags/$TAG" 2>&1); then
   if POST_CHECKOUT_HEAD=$(git rev-parse --verify HEAD) \
     && POST_CHECKOUT_STATUS=$(git status --porcelain --untracked-files=no) \
