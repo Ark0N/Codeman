@@ -209,8 +209,9 @@ rollback_and_fail() {
         current_head=$(git rev-parse --verify HEAD 2>/dev/null || true)
         if [[ "$current_head" == "$PREV_SHA" && -z "$PRE_CHECKOUT_STATUS" ]]; then
           # Restore the clean pre-checkout worktree without writing Git objects or the index.
+          # They hold the space the previous files need, so remove them first.
+          remove_added_release_files
           if git restore --source="$PREV_SHA" --worktree -- .; then
-            remove_added_release_files
             restore_note=". Restored tracked files to the previous commit"
           else
             restore_note=" or restore tracked files"

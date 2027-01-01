@@ -180,7 +180,13 @@ case "$1" in
       exit 1
     fi
     ;;
-  restore) printf 'git:restore:%s\\n' "$*" >> "$TRACE" ;;
+  restore)
+    printf 'git:restore:%s\\n' "$*" >> "$TRACE"
+    if [[ "$FAIL_AT" == index-write-stash && -e new-in-release.txt ]]; then
+      echo "error: unable to write file: No space left on device" >&2
+      exit 1
+    fi
+    ;;
   diff|rev-parse|status|symbolic-ref) ;;
   *) exit 95 ;;
 esac
